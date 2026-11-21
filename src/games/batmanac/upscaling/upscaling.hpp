@@ -30,6 +30,7 @@
 #include <system_error>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include <embed/shaders.h>
 #include <include/reshade.hpp>

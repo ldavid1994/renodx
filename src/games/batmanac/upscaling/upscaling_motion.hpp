@@ -717,7 +717,6 @@ template <typename IssueDraw>
   // Without motion it takes the mask, except a static mesh moved only by its transform: it keeps the camera's motion, which
   // held until it began to move.
   const bool takes_mask = moving_object == 0u || animates_vertices;
-  bool has_motion = false;
   // Its motion or mask joined the batch drawn at the end of the frame.
   bool batched = false;
   // Gives back what the draw holds before it returns without its mask.
@@ -1077,6 +1076,8 @@ template <typename IssueDraw>
         context->OMGetBlendState(&saved_blend_state, saved_blend_factor.data(), &saved_sample_mask);
         ID3D11PixelShader* saved_pixel_shader = nullptr;
         context->PSGetShader(&saved_pixel_shader, nullptr, nullptr);
+        ID3D11ShaderResourceView* saved_factor_slot = nullptr;
+        context->HSGetShaderResources(TESSELLATION_FACTOR_SLOT, 1u, &saved_factor_slot);
 
         // The factor pass: the game's hull shader with this frame's inputs, each patch's factors written into its texel of
         // the factor target, cleared so that the patches the hull shader culls stay culled.
@@ -1122,15 +1123,14 @@ template <typename IssueDraw>
           captured.statistics_pending = true;
         }
 
-        ID3D11ShaderResourceView* no_factors = nullptr;
-        context->HSSetShaderResources(TESSELLATION_FACTOR_SLOT, 1u, &no_factors);
+        context->HSSetShaderResources(TESSELLATION_FACTOR_SLOT, 1u, &saved_factor_slot);
         context->HSSetShader(hull_shader, nullptr, 0u);
         context->OMSetRenderTargets(static_cast<UINT>(saved_render_targets.size()), saved_render_targets.data(), depth_view);
         context->RSSetViewports(saved_viewport_count, saved_viewports.data());
         context->RSSetState(saved_rasterizer_state);
         context->OMSetBlendState(saved_blend_state, saved_blend_factor.data(), saved_sample_mask);
         context->PSSetShader(saved_pixel_shader, nullptr, 0u);
-        for (IUnknown* saved : std::initializer_list<IUnknown*>{saved_rasterizer_state, saved_blend_state, saved_pixel_shader}) {
+        for (IUnknown* saved : std::initializer_list<IUnknown*>{saved_rasterizer_state, saved_blend_state, saved_pixel_shader, saved_factor_slot}) {
           if (saved != nullptr) {
             saved->Release();
           }
@@ -1155,7 +1155,6 @@ template <typename IssueDraw>
         captured.latest_positions = 1u - captured.latest_positions;
         captured.positions_frame = resolve_state.frame_index;
       }
-      has_motion = has_previous;
       // A draw without last frame's positions marks only its mask, batched with the motion so that later draws in front
       // hide it as they hide motion.
       batched = has_previous || takes_mask;

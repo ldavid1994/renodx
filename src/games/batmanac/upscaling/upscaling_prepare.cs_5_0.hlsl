@@ -94,12 +94,20 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
       neighborhood_max = max(neighborhood_max, neighbor);
     }
   }
-  const int2 history_pixel = int2(floor(float2(pixel) + 0.5f + motion));
+  // Filtered at the fractional position, so sub-pixel motion moves the history too.
+  const float2 history_position = float2(pixel) + motion;
   float accumulated_alpha = scene.a;
-  if (depth_history_valid != 0.f && (has_character_motion || camera_reprojected) && all(history_pixel >= 0)
-      && all(history_pixel < int2(width, height))) {
-    const float history = clamp(depth_history_texture.Load(int3(history_pixel, 0)), neighborhood_min, neighborhood_max);
-    accumulated_alpha = lerp(history, scene.a, 0.1f);
+  if (depth_history_valid != 0.f && (has_character_motion || camera_reprojected) && all(history_position >= -0.5f)
+      && all(history_position <= screen_size - 0.5f)) {
+    const float2 sample_pixel = clamp(history_position, 0.f, screen_size - 1.f);
+    const int2 base = int2(floor(sample_pixel));
+    const float2 weight = sample_pixel - float2(base);
+    const int2 last_pixel = int2(width, height) - 1;
+    const float filtered_history =
+        lerp(lerp(depth_history_texture.Load(int3(base, 0)), depth_history_texture.Load(int3(min(base + int2(1, 0), last_pixel), 0)), weight.x),
+             lerp(depth_history_texture.Load(int3(min(base + int2(0, 1), last_pixel), 0)), depth_history_texture.Load(int3(min(base + 1, last_pixel), 0)), weight.x),
+             weight.y);
+    accumulated_alpha = lerp(clamp(filtered_history, neighborhood_min, neighborhood_max), scene.a, 0.1f);
   }
   depth_history_output[pixel] = accumulated_alpha;
   if (CUSTOM_DLAA_DEBUG_VIEW == 0.f || CUSTOM_DLAA_DEBUG_VIEW == CUSTOM_DLAA_DEBUG_VIEW_UPSCALER_TRACKED_MOTION) return;
