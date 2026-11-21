@@ -10,6 +10,7 @@
 
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -68,8 +69,9 @@ constexpr UINT CAPTURED_VERTEX_BUFFER_SLOTS = 4u;
 struct CapturedConstants {
   std::array<std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>, 2> buffers = {};
   std::array<std::array<ID3D11Buffer*, CAPTURED_VERTEX_BUFFER_SLOTS>, 2> vertex_buffers = {};
-  // The offsets the copied vertex buffers were bound at: a ring buffer moves the mesh between frames.
+  // The offsets and strides the copied vertex buffers were bound at: a ring buffer moves the mesh between frames.
   std::array<std::array<UINT, CAPTURED_VERTEX_BUFFER_SLOTS>, 2> vertex_offsets = {};
+  std::array<std::array<UINT, CAPTURED_VERTEX_BUFFER_SLOTS>, 2> vertex_strides = {};
   // A tessellated draw's domain shader view buffer (b5), which projects its world positions.
   std::array<ID3D11Buffer*, 2> domain_views = {};
   std::uint32_t latest = 0u;
@@ -109,13 +111,14 @@ static void ReleaseCapturedConstants(CapturedConstants* captured) {
   }
 }
 
-// A non-tessellated draw with motion: this frame's and last frame's streamed-out clip positions.
+// A non-tessellated draw's streamed-out clip positions: this frame's and last frame's.
 struct MotionObject {
   ID3D11Buffer* current = nullptr;
+  // Null for a draw without last frame's positions, which marks only its mask.
   ID3D11Buffer* previous = nullptr;
 };
 
-// Draws with motion that share a depth target, viewport and rasterizer state.
+// Draws with motion, or only a mask, that share a depth target, viewport and rasterizer state.
 struct MotionBatch {
   ID3D11DepthStencilView* depth_view = nullptr;
   D3D11_VIEWPORT viewport = {};
@@ -125,6 +128,92 @@ struct MotionBatch {
   D3D11_RASTERIZER_DESC rasterizer_desc = {};
   std::vector<MotionObject> objects;
 };
+
+// A static mesh as drawn: its local-to-world rotation rows, its translation in world space, an id that follows it across
+// frames, the last frame it moved and the frame until which it takes the stream-out path.
+struct StaticObject {
+  std::array<float, 12> rotation = {};
+  std::array<double, 3> translation = {};
+  std::uint32_t id = 0u;
+  std::uint64_t moved_frame = UINT64_MAX;
+  std::uint64_t routed_until_frame = 0u;
+  // Last frame's object already taken by a draw this frame.
+  bool claimed = false;
+};
+
+// The frames of a vertex or index buffer's last two uploads.
+struct BufferUploads {
+  std::uint64_t last = UINT64_MAX;
+  std::uint64_t earlier = UINT64_MAX;
+};
+// A buffer uploaded again within this many frames is rewritten by the CPU; one uploaded within it may come from a pool.
+constexpr std::uint64_t REWRITE_WINDOW = 16u;
+
+// The first four rows of a constant buffer as the CPU last uploaded them, and the frame of that upload.
+struct ConstantRows {
+  std::array<float, 16> rows = {};
+  std::uint64_t frame = UINT64_MAX;
+};
+
+// Why a draw got no motion, mask or replay, or a frame no resolve: the game's own draw or scene stays.
+enum class Skip : std::uint8_t {
+  AFTER_UPSCALER,
+  NOT_MOTION_SHADER,
+  STATIC_SHADER,
+  NO_DEPTH,
+  OTHER_DEPTH,
+  NO_TRANSFORM,
+  NOT_MOVING,
+  NO_DEPTH_WRITES,
+  NO_OUTPUT,
+  NO_STREAM_OUT,
+  HISTORY_NOT_LAST_FRAME,
+  HISTORY_VERTEX_COUNT,
+  HISTORY_NO_VIEW_COPY,
+  PARTICLE_AFTER_RESOLVE,
+  PARTICLE_NO_RESOLVE,
+  PARTICLE_PAUSE_MENU,
+  PARTICLE_NOT_REPLAYED,
+  PARTICLE_NOT_QUALIFYING,
+  FOG_AFTER_ATTEMPT,
+  NO_UPSCALER_FRAME,
+  NO_VIEW_YET,
+  HOST_STARTING,
+  COUNT,
+};
+
+// A skip's text for the debug log, the shader stage named with its first case (null: none), and whether that first case
+// is logged (not for the skips nearly every draw takes).
+struct SkipInfo {
+  const char* text;
+  const char* shader_stage;
+  bool logs_first;
+};
+
+constexpr std::array<SkipInfo, static_cast<std::size_t>(Skip::COUNT)> SKIP_INFO = {{
+    {.text = "motion: drawn after the upscaler or with anti-aliasing off", .shader_stage = nullptr, .logs_first = false},
+    {.text = "motion: not a moving mesh's vertex shader", .shader_stage = nullptr, .logs_first = false},
+    {.text = "motion: a static mesh's shader reads no cb7 transform and does not animate", .shader_stage = "vertex shader", .logs_first = true},
+    {.text = "motion: no depth target", .shader_stage = "vertex shader", .logs_first = true},
+    {.text = "motion: not the main depth", .shader_stage = "vertex shader", .logs_first = true},
+    {.text = "motion: no cb7 transform uploaded this frame", .shader_stage = "vertex shader", .logs_first = true},
+    {.text = "motion: a static mesh not moving, or waiting for its second move", .shader_stage = "vertex shader", .logs_first = true},
+    {.text = "motion: writes no depth (a decal)", .shader_stage = "vertex shader", .logs_first = true},
+    {.text = "motion: a CPU-built mesh writes neither color nor depth", .shader_stage = "vertex shader", .logs_first = true},
+    {.text = "motion: the vertex shader cannot stream out", .shader_stage = "vertex shader", .logs_first = true},
+    {.text = "motion history: no positions from last frame", .shader_stage = "vertex shader", .logs_first = true},
+    {.text = "motion history: the vertex count differs from last frame's", .shader_stage = "vertex shader", .logs_first = true},
+    {.text = "motion history: no view buffer copy for both frames", .shader_stage = "vertex shader", .logs_first = true},
+    {.text = "particle replay: drawn after this frame's resolve", .shader_stage = nullptr, .logs_first = false},
+    {.text = "particle replay: last frame did not resolve, or the replay is off", .shader_stage = nullptr, .logs_first = false},
+    {.text = "particle replay: pause menu", .shader_stage = nullptr, .logs_first = false},
+    {.text = "particle replay: not a replayed pixel shader", .shader_stage = nullptr, .logs_first = false},
+    {.text = "particle replay: no blending, writes depth, not the main scene target, or tessellated", .shader_stage = "pixel shader", .logs_first = true},
+    {.text = "resolve: fog pass with anti-aliasing off or after this frame's attempt", .shader_stage = nullptr, .logs_first = false},
+    {.text = "resolve: the upscaler returned no frame", .shader_stage = nullptr, .logs_first = true},
+    {.text = "resolve: no camera view yet", .shader_stage = nullptr, .logs_first = true},
+    {.text = "resolve: the host is still starting", .shader_stage = nullptr, .logs_first = true},
+}};
 
 // Render-thread state of the upscaling pass.
 struct ResolveState {
@@ -166,6 +255,16 @@ struct ResolveState {
   std::size_t max_present_queue_size = 0u;
   std::uint32_t motion_draws = 0u;
   std::uint32_t motion_fallbacks = 0u;
+  std::array<std::uint32_t, static_cast<std::size_t>(Skip::COUNT)> skips = {};
+  // Skip and shader pairs whose first case the debug log already named.
+  std::unordered_set<std::uint64_t> logged_skips;
+  // Debug log: static meshes seen moved (and routed), how far, and CPU-built draws captured and with last frame's positions.
+  std::uint32_t static_moves = 0u;
+  std::uint32_t static_routes = 0u;
+  double static_move_sum = 0.0;
+  double static_move_max = 0.0;
+  std::uint32_t cpu_built_captures = 0u;
+  std::uint32_t cpu_built_with_history = 0u;
   std::uint32_t recorded_particle_draws = 0u;
   // Per-object motion of skinned draws: previous minus current NDC, cleared to CHARACTER_MOTION_UNKNOWN.
   ID3D11Texture2D* character_motion = nullptr;
@@ -181,6 +280,10 @@ struct ResolveState {
   // A tessellated draw's streamed-out clip positions: this frame's, then the previous frame's.
   std::array<ID3D11Buffer*, 2> stream_out_positions = {};
   UINT stream_out_capacity = 0u;
+  // Clip positions of draws that keep nothing, streamed out for their mask only: reused every frame, the first
+  // mask_positions_used taken this frame.
+  std::vector<ID3D11Buffer*> mask_positions;
+  std::size_t mask_positions_used = 0u;
   // The view buffer (b1) of the main view by frame parity, for taking each frame's jitter out of the motion.
   std::array<ID3D11Buffer*, 2> view_copies = {};
   std::array<std::uint64_t, 2> view_copy_frames = {UINT64_MAX, UINT64_MAX};
@@ -196,11 +299,27 @@ struct ResolveState {
   std::unordered_map<std::uint64_t, CapturedConstants> captured_constants;
   // How often each draw (vertex shader, buffers, range) was seen this frame: tells identical meshes apart.
   std::unordered_map<std::uint64_t, std::uint32_t> draw_occurrences;
-  // Default-usage vertex buffers the CPU uploaded into this frame and the two before: cloth is rewritten every frame,
-  // often alternating between two buffers; streamed geometry is uploaded once.
-  std::unordered_set<std::uint64_t> uploaded_vertex_buffers;
-  std::unordered_set<std::uint64_t> previous_uploaded_vertex_buffers;
-  std::unordered_set<std::uint64_t> older_uploaded_vertex_buffers;
+  // Default-usage vertex and index buffers the CPU uploaded into within the window: cloth is rewritten every frame,
+  // CPU-built meshes take their buffers from a pool in turn (and may reuse one unchanged); streamed geometry is uploaded
+  // once.
+  std::unordered_map<std::uint64_t, BufferUploads> buffer_uploads;
+  std::unordered_map<std::uint64_t, ConstantRows> uploaded_constant_rows;
+  // Static meshes drawn into the main depth by mesh (vertex shader, index buffer or a non-indexed mesh's first vertex
+  // stream, and range), this frame and last frame.
+  std::unordered_map<std::uint64_t, std::vector<StaticObject>> static_objects;
+  std::unordered_map<std::uint64_t, std::vector<StaticObject>> previous_static_objects;
+  std::uint32_t next_static_object_id = 0u;
+  // The world-space camera of the view the frame being drawn uses, and that frame: static transforms are relative to it.
+  std::array<double, 3> static_camera = {};
+  std::uint64_t static_camera_frame = UINT64_MAX;
+  // A view came from the queue: before it, an empty queue has no camera to reuse.
+  bool view_received = false;
+  // How far a static mesh may seem to move and still be the same object standing still, for that camera.
+  double static_same_position = 0.0;
+  // The depth view last checked for static meshes this frame (compared only, not held) and whether it is the main one.
+  ID3D11DepthStencilView* static_depth_view = nullptr;
+  bool static_depth_view_main = false;
+  std::uint64_t static_depth_frame = UINT64_MAX;
   // Full-resolution mask of skinned draws (characters, the cape), marked by drawing them a second time into it.
   ID3D11Texture2D* character_mask = nullptr;
   ID3D11RenderTargetView* character_mask_rtv = nullptr;
@@ -245,8 +364,13 @@ constexpr std::uint32_t PAUSE_FILTER_PS = 0xEC4BCE15u;
 struct MotionVertexShader {
   std::vector<std::uint8_t> code;
   ID3D11GeometryShader* stream_out_shader = nullptr;
-  // Skins with the bone palette (characters and their cloth); the others only move when the CPU rewrites their vertices.
+  // Skins with the bone palette (characters and their cloth); the others move when the CPU rewrites their vertices or
+  // their transform, or when their shader animates them over time.
   bool skinned = false;
+  // Declares vertex cb7, where static meshes keep their local-to-world rows.
+  bool reads_object_transform = false;
+  // Runs sincos: animates its vertices over time in the shader (wind, growth).
+  bool animates_vertices = false;
 };
 
 // Vertex shaders by bytecode CRC32.
@@ -258,6 +382,22 @@ static MotionVertexShaders motion_vertex_shaders;
 
 static ViewQueue view_queue;
 static ResolveState resolve_state;
+
+// Counts a skip in debug builds and names its first case per shader there. False, for the caller to return.
+static bool CountSkip([[maybe_unused]] Skip skip, [[maybe_unused]] std::uint32_t shader) {
+#ifndef NDEBUG
+  const auto index = static_cast<std::size_t>(skip);
+  ++resolve_state.skips[index];
+  const SkipInfo& info = SKIP_INFO[index];
+  if (info.logs_first && resolve_state.logged_skips.insert((static_cast<std::uint64_t>(index) << 32u) | shader).second) {
+    reshade::log::message(reshade::log::level::info, (info.shader_stage != nullptr
+                                                          ? std::format("batmanac skip: {} 0x{:08X}: {}", info.shader_stage, shader, info.text)
+                                                          : std::format("batmanac skip: {}", info.text))
+                                                         .c_str());
+  }
+#endif
+  return false;
+}
 
 // Which queued view the GPU drew this frame: the game thread runs one or two views ahead and shifts after a hitch.
 // The jitter the game rendered is read back from its view buffer (VS b1 of the frame's first draw into the main depth)
@@ -329,6 +469,8 @@ static void WarnOnce(std::string_view message, HRESULT result) {
     }
     reshade::log::message(reshade::log::level::warning,
                           std::format("batmanac upscaling: {} (0x{:08X})", message, static_cast<std::uint32_t>(result)).c_str());
+    // Every warning is an API failure the add-on does not expect.
+    assert(false && "unexpected failure, see ReShade.log");
   } catch (const std::bad_alloc&) {
     // No-op: out of memory the warning is dropped, so the caller's fallback still runs.
   }

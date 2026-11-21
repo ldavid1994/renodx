@@ -289,7 +289,7 @@ static bool ReadHostAnswer(DWORD timeout) {
 
 // Starts the host and (re)creates the shared textures for the scene size. False while the host is starting or after
 // a failure.
-static bool StartHost(ID3D11DeviceContext* context, std::uint32_t width, std::uint32_t height) {
+[[nodiscard]] static bool StartHost(ID3D11DeviceContext* context, std::uint32_t width, std::uint32_t height) {
   if (host_link.block == nullptr) {
     const DWORD process_id = GetCurrentProcessId();
     host_link.mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0u, sizeof(SharedBlock),
@@ -339,8 +339,9 @@ static bool StartHost(ID3D11DeviceContext* context, std::uint32_t width, std::ui
     if (GetTickCount64() - host_link.host_started_tick > HOST_READY_MILLISECONDS) {
       TerminateProcess(host_link.host_process, 1u);
       TurnOffAntiAliasing("the host did not become ready within 30 s");
+      return false;
     }
-    return false;
+    return CountSkip(Skip::HOST_STARTING, 0u);
   }
   if (dlss_available && host_link.block->dlss_available == 0u) {
     dlss_available = false;

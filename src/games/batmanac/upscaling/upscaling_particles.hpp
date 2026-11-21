@@ -156,14 +156,19 @@ constexpr std::array<std::uint32_t, 3> REPLAYED_PIXEL_SHADERS = {0x19F9FBC2u, 0x
 // replayed over the upscaler's output.
 // Only while the previous frame resolved, so the replay can expect this frame's upscaler output. True when the draw was
 // recorded, so the original is skipped.
-static bool RecordParticleDraw(reshade::api::command_list* cmd_list, bool indexed, UINT count, UINT instance_count, UINT first,
-                               INT base_vertex, UINT first_instance) {
+[[nodiscard]] static bool RecordParticleDraw(reshade::api::command_list* cmd_list, bool indexed, UINT count, UINT instance_count, UINT first,
+                                             INT base_vertex, UINT first_instance) {
+  if (resolve_state.last_resolve_frame == resolve_state.frame_index) return CountSkip(Skip::PARTICLE_AFTER_RESOLVE, 0u);
   if (aa_enabled == 0.f || !particle_replay || resolve_state.last_resolve_frame == UINT64_MAX
-      || resolve_state.last_resolve_frame + 1u != resolve_state.frame_index) return false;
+      || resolve_state.last_resolve_frame + 1u != resolve_state.frame_index) return CountSkip(Skip::PARTICLE_NO_RESOLVE, 0u);
   // In the pause menu the filter is built from the scene before the replay: draws replayed later would sit on top.
-  if (resolve_state.last_pause_filter_frame != UINT64_MAX && resolve_state.last_pause_filter_frame + 1u >= resolve_state.frame_index) return false;
+  if (resolve_state.last_pause_filter_frame != UINT64_MAX && resolve_state.last_pause_filter_frame + 1u >= resolve_state.frame_index) {
+    return CountSkip(Skip::PARTICLE_PAUSE_MENU, 0u);
+  }
   const std::uint32_t pixel_shader_hash = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader);
-  if (std::ranges::find(REPLAYED_PIXEL_SHADERS, pixel_shader_hash) == REPLAYED_PIXEL_SHADERS.end()) return false;
+  if (std::ranges::find(REPLAYED_PIXEL_SHADERS, pixel_shader_hash) == REPLAYED_PIXEL_SHADERS.end()) {
+    return CountSkip(Skip::PARTICLE_NOT_REPLAYED, pixel_shader_hash);
+  }
 
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   RecordedDraw recorded = {};
@@ -207,7 +212,7 @@ static bool RecordParticleDraw(reshade::api::command_list* cmd_list, bool indexe
   }
   if (!qualifies) {
     ReleaseRecordedReferences(&recorded);
-    return false;
+    return CountSkip(Skip::PARTICLE_NOT_QUALIFYING, pixel_shader_hash);
   }
 
   if (particle_recorder.count == particle_recorder.draws.size()) {

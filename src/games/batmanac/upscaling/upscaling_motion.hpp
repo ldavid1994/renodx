@@ -10,7 +10,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cfloat>
 #include <climits>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -18,6 +20,7 @@
 #include <iterator>
 #include <mutex>
 #include <shared_mutex>
+#include <utility>
 #include <vector>
 
 #include <embed/shaders.h>
@@ -42,6 +45,7 @@ static void ResetMotionBatch() {
   resolve_state.batch_view = nullptr;
   resolve_state.batch_previous_view = nullptr;
   resolve_state.tessellated_surface_depth_view = nullptr;
+  resolve_state.mask_positions_used = 0u;
   for (const MotionBatch& batch : resolve_state.motion_batches) {
     batch.depth_view->Release();
     if (batch.rasterizer_state != nullptr) {
@@ -49,15 +53,17 @@ static void ResetMotionBatch() {
     }
     for (const MotionObject& object : batch.objects) {
       object.current->Release();
-      object.previous->Release();
+      if (object.previous != nullptr) {
+        object.previous->Release();
+      }
     }
   }
   resolve_state.motion_batches.clear();
 }
 
-// Draws the frame's batched motion into the mask, motion and depth targets wherever a streamed-out triangle is the
-// depth's surface, marks the tessellated surfaces still in front, then restores the game's state. Drawn last, a later
-// draw in front of a moving one hides its motion.
+// Draws the frame's batched motion and masks into the mask, motion and depth targets wherever a streamed-out triangle is
+// the depth's surface, marks the tessellated surfaces still in front, then restores the game's state. Drawn last, a
+// later draw in front of a moving one hides its motion or mask.
 static void DrawBatchedMotion(ID3D11DeviceContext* context) {
   if (resolve_state.motion_batches.empty() && resolve_state.tessellated_surface_depth_view == nullptr) return;
   std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> saved_render_targets = {};
@@ -148,22 +154,27 @@ static void DrawBatchedMotion(ID3D11DeviceContext* context) {
   context->HSSetShader(nullptr, nullptr, 0u);
   context->DSSetShader(nullptr, nullptr, 0u);
   context->GSSetShader(nullptr, nullptr, 0u);
-  context->PSSetShader(resolve_state.motion_pixel_shader, nullptr, 0u);
   context->VSSetConstantBuffers(1u, 1u, &resolve_state.batch_view);
   context->VSSetConstantBuffers(11u, 1u, &resolve_state.batch_previous_view);
   ID3D11DepthStencilView* bound_depth_view = nullptr;
-  for (const MotionBatch& batch : resolve_state.motion_batches) {
-    if (batch.depth_view != bound_depth_view) {
-      if (!bind_read_only_depth(batch.depth_view)) continue;
-      bound_depth_view = batch.depth_view;
-    }
-    context->RSSetState(batch.rasterizer_state);
-    context->RSSetViewports(1u, &batch.viewport);
-    for (const MotionObject& object : batch.objects) {
-      const std::array<ID3D11Buffer*, 2> positions = {object.current, object.previous};
-      context->IASetVertexBuffers(0u, 2u, positions.data(), POSITION_STRIDES.data(), POSITION_OFFSETS.data());
-      // The vertex count is what this frame's stream-out wrote into the buffer in slot 0.
-      context->DrawAuto();
+  // Draws without last frame's positions mark only their mask, first, so motion drawn at the same depth wins.
+  for (const bool masks : {true, false}) {
+    context->PSSetShader(masks ? resolve_state.character_mask_shader : resolve_state.motion_pixel_shader, nullptr, 0u);
+    for (const MotionBatch& batch : resolve_state.motion_batches) {
+      if (std::none_of(batch.objects.begin(), batch.objects.end(), [&](const MotionObject& object) { return (object.previous == nullptr) == masks; })) continue;
+      if (batch.depth_view != bound_depth_view) {
+        if (!bind_read_only_depth(batch.depth_view)) continue;
+        bound_depth_view = batch.depth_view;
+      }
+      context->RSSetState(batch.rasterizer_state);
+      context->RSSetViewports(1u, &batch.viewport);
+      for (const MotionObject& object : batch.objects) {
+        if ((object.previous == nullptr) != masks) continue;
+        const std::array<ID3D11Buffer*, 2> positions = {object.current, (masks ? object.current : object.previous)};
+        context->IASetVertexBuffers(0u, 2u, positions.data(), POSITION_STRIDES.data(), POSITION_OFFSETS.data());
+        // The vertex count is what this frame's stream-out wrote into the buffer in slot 0.
+        context->DrawAuto();
+      }
     }
   }
   if (resolve_state.tessellated_surface_depth_view != nullptr && bind_read_only_depth(resolve_state.tessellated_surface_depth_view)) {
@@ -253,79 +264,288 @@ static void ReleaseCharacterTargets() {
   release(&resolve_state.view_copies[1]);
   resolve_state.view_copy_frames = {UINT64_MAX, UINT64_MAX};
   resolve_state.stream_out_capacity = 0u;
+  for (ID3D11Buffer*& positions : resolve_state.mask_positions) {
+    release(&positions);
+  }
+  resolve_state.mask_positions.clear();
   ResetMotionBatch();
 }
 
-// Issues a skinned or CPU-animated draw into the main depth, then streams out its clip positions: kept for the next
-// frame and, with the previous frame's, added to the motion batch. A tessellated draw instead replays last frame's
-// constants and vertices for its motion. Without a previous frame only its mask is drawn. True when it issued the draw,
-// so the original is skipped.
-// draw_range: index or vertex count, instance count, first index or vertex, base vertex.
+// BatmanAC.exe's DrawRichMesh(PDI, Mesh, three colors, PrimitiveSceneInfo, bSelected, unknown): moving meshes of scene
+// objects are drawn inside it, and their scene info tells look-alike meshes apart, which the engine draws in a changing order.
+using DrawRichMeshFunction = int(__cdecl*)(void*, void*, void*, void*, void*, void*, std::uint32_t, std::uint32_t);
+static DrawRichMeshFunction draw_rich_mesh_trampoline = nullptr;
+// The scene info of the DrawRichMesh call in progress on this thread, or null.
+static thread_local const void* drawing_scene_info = nullptr;
+
+static int __cdecl OnDrawRichMesh(void* draw_interface, void* mesh, void* wireframe_color, void* level_color, void* property_color, void* scene_info, std::uint32_t selected, std::uint32_t unknown) {
+  const void* outer_scene_info = drawing_scene_info;
+  drawing_scene_info = scene_info;
+  const int result = draw_rich_mesh_trampoline(draw_interface, mesh, wireframe_color, level_color, property_color, scene_info, selected, unknown);
+  drawing_scene_info = outer_scene_info;
+  return result;
+}
+
+// The world-space camera of a view: row-vector view matrix with an orthonormal rotation, so -t * transpose(R).
+static std::array<double, 3> CameraPosition(const ViewMatrices& view) {
+  const std::array<float, 16>& matrix = view.view_matrix.m;
+  std::array<double, 3> camera = {};
+  for (int axis = 0; axis < 3; ++axis) {
+    camera[axis] = -(static_cast<double>(matrix[12]) * matrix[axis * 4] + static_cast<double>(matrix[13]) * matrix[axis * 4 + 1]
+                     + static_cast<double>(matrix[14]) * matrix[axis * 4 + 2]);
+  }
+  return camera;
+}
+
+// Issues a moving draw (skinned, CPU-animated, a moved or shader-animated static mesh) and streams out its positions for
+// its motion or mask. True when it issued the draw, so the original is skipped.
+// indexed: the draw reads the index buffer. draw_range: index or vertex count, instance count, first index or vertex,
+// base vertex.
 template <typename IssueDraw>
-static bool MarkCharacter(reshade::api::command_list* cmd_list, const std::array<std::uint32_t, 4>& draw_range, const IssueDraw& issue_draw) {
+[[nodiscard]] static bool MarkCharacter(reshade::api::command_list* cmd_list, bool indexed, const std::array<std::uint32_t, 4>& draw_range, const IssueDraw& issue_draw) {
   // Skinned draws after the upscaler ran this frame (translucent hair, for example) have nothing to hand it.
-  if (aa_enabled == 0.f || resolve_state.last_resolve_frame == resolve_state.frame_index) return false;
+  if (aa_enabled == 0.f || resolve_state.last_resolve_frame == resolve_state.frame_index) return CountSkip(Skip::AFTER_UPSCALER, 0u);
   const std::uint32_t vertex_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader);
   bool skinned = false;
+  bool reads_object_transform = false;
+  bool animates_vertices = false;
   ID3D11GeometryShader* stream_out_shader = nullptr;
   bool stream_out_pending = false;
   {
     const std::shared_lock lock(motion_vertex_shaders.mutex);
     const auto found = motion_vertex_shaders.shaders.find(vertex_shader);
-    if (found == motion_vertex_shaders.shaders.end()) return false;
+    if (found == motion_vertex_shaders.shaders.end()) return CountSkip(Skip::NOT_MOTION_SHADER, vertex_shader);
     const auto& [hash, shader] = *found;
     skinned = shader.skinned;
+    reads_object_transform = shader.reads_object_transform;
+    animates_vertices = shader.animates_vertices;
     stream_out_shader = shader.stream_out_shader;
     stream_out_pending = !shader.code.empty();
   }
-  auto rewritten_every_frame = [](ID3D11Buffer* buffer) {
-    const auto handle = reinterpret_cast<std::uint64_t>(buffer);
-    return resolve_state.uploaded_vertex_buffers.contains(handle)
-           && (resolve_state.previous_uploaded_vertex_buffers.contains(handle) || resolve_state.older_uploaded_vertex_buffers.contains(handle));
-  };
-
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+  // The frames of a buffer's last two uploads; none for one the CPU never uploaded into.
+  auto uploads_of = [](std::uint64_t buffer) {
+    const auto found = resolve_state.buffer_uploads.find(buffer);
+    if (found == resolve_state.buffer_uploads.end()) return BufferUploads{};
+    const auto& [handle, uploads] = *found;
+    return uploads;
+  };
+  // The bound index buffer's address and offset, which identify an indexed draw's mesh; a non-indexed draw ignores the
+  // binding the previous draw left.
+  auto bound_index_buffer = [&]() {
+    std::pair<std::uint64_t, std::uint64_t> bound = {};
+    if (indexed) {
+      ID3D11Buffer* index_buffer = nullptr;
+      DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
+      UINT index_offset = 0u;
+      context->IAGetIndexBuffer(&index_buffer, &index_format, &index_offset);
+      if (index_buffer != nullptr) {
+        bound = {reinterpret_cast<std::uint64_t>(index_buffer), index_offset};
+        index_buffer->Release();
+      }
+    }
+    return bound;
+  };
+  // A static mesh taking the stream-out path: its id plus one, or this value for a shader-animated one without a
+  // transform (drawn in order); zero otherwise.
+  constexpr std::uint64_t ANIMATED_IN_ORDER = UINT64_MAX;
+  std::uint64_t moving_object = 0u;
+  // False for a CPU-built pass without depth writes, which keeps its place in the draw order but marks nothing.
+  bool draws_depth = true;
+  [[maybe_unused]] bool cpu_built = false;
   if (!skinned) {
+    // Motion and masks are found in the depth by equal depth.
+    auto writes_depth = [&]() {
+      ID3D11DepthStencilState* depth_state = nullptr;
+      context->OMGetDepthStencilState(&depth_state, nullptr);
+      // A null state is the default, which tests and writes depth.
+      D3D11_DEPTH_STENCIL_DESC depth_state_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL};
+      if (depth_state != nullptr) {
+        depth_state->GetDesc(&depth_state_desc);
+        depth_state->Release();
+      }
+      return depth_state_desc.DepthEnable != FALSE && depth_state_desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO;
+    };
     std::array<ID3D11Buffer*, CAPTURED_VERTEX_BUFFER_SLOTS> vertex_buffers = {};
-    context->IAGetVertexBuffers(0u, CAPTURED_VERTEX_BUFFER_SLOTS, vertex_buffers.data(), nullptr, nullptr);
+    std::array<UINT, CAPTURED_VERTEX_BUFFER_SLOTS> vertex_buffer_offsets = {};
+    context->IAGetVertexBuffers(0u, CAPTURED_VERTEX_BUFFER_SLOTS, vertex_buffers.data(), nullptr, vertex_buffer_offsets.data());
+    // A CPU-animated mesh: the CPU wrote one of its vertex buffers this frame (a pool hands out fresh buffers too) or twice
+    // within the window. Frames between its writes (the game's simulation does not run every rendered frame) keep it, with
+    // no motion of its own.
     bool uploaded = false;
     for (ID3D11Buffer* buffer : vertex_buffers) {
       if (buffer != nullptr) {
-        uploaded = uploaded || rewritten_every_frame(buffer);
+        const BufferUploads uploads = uploads_of(reinterpret_cast<std::uint64_t>(buffer));
+        uploaded = uploaded || uploads.last == resolve_state.frame_index
+                   || (uploads.earlier != UINT64_MAX && resolve_state.frame_index - uploads.earlier <= REWRITE_WINDOW);
         buffer->Release();
       }
     }
-    if (!uploaded) return false;
-    // A draw that writes neither color nor depth leaves nothing in the image: the occlusion tests' boxes, rebuilt every
-    // frame in a rewritten buffer, would each get a mask draw. A depth-only pass of a moving mesh still writes depth.
-    ID3D11PixelShader* pixel_shader = nullptr;
-    context->PSGetShader(&pixel_shader, nullptr, nullptr);
-    bool writes_color = pixel_shader != nullptr;
-    if (pixel_shader != nullptr) {
-      pixel_shader->Release();
+    cpu_built = uploaded;
+    if (!uploaded) {
+      // Matched in world space to last frame's of its kind: the same place is the same object still, the nearest within
+      // reach the same object moved; two moves in a row route it, as one may only be a mesh come into view. Shader-animated meshes
+      // are routed every frame.
+      if (!reads_object_transform && !animates_vertices) return CountSkip(Skip::STATIC_SHADER, vertex_shader);
+      ID3D11DepthStencilView* object_depth_view = nullptr;
+      context->OMGetRenderTargets(0u, nullptr, &object_depth_view);
+      if (object_depth_view == nullptr) return CountSkip(Skip::NO_DEPTH, vertex_shader);
+      if (resolve_state.static_depth_frame != resolve_state.frame_index || resolve_state.static_depth_view != object_depth_view) {
+        ID3D11Resource* object_depth = nullptr;
+        object_depth_view->GetResource(&object_depth);
+        D3D11_TEXTURE2D_DESC object_depth_desc = {};
+        static_cast<ID3D11Texture2D*>(object_depth)->GetDesc(&object_depth_desc);
+        object_depth->Release();
+        resolve_state.static_depth_view = object_depth_view;
+        resolve_state.static_depth_view_main = static_cast<float>(object_depth_desc.Width) == view_queue.render_width
+                                               && static_cast<float>(object_depth_desc.Height) == view_queue.render_height && object_depth_desc.SampleDesc.Count == 1u;
+        resolve_state.static_depth_frame = resolve_state.frame_index;
+      }
+      object_depth_view->Release();
+      if (!resolve_state.static_depth_view_main) return CountSkip(Skip::OTHER_DEPTH, vertex_shader);
+      // A static mesh that writes no depth (a decal) would mark only where it happens to match, and keeps the camera's
+      // motion. Checked before matching, so it takes no record from the pass that writes the depth.
+      if (!writes_depth()) return CountSkip(Skip::NO_DEPTH_WRITES, vertex_shader);
+      const ConstantRows* rows = nullptr;
+      if (reads_object_transform) {
+        ID3D11Buffer* object_constants = nullptr;
+        context->VSGetConstantBuffers(7u, 1u, &object_constants);
+        if (object_constants != nullptr) {
+          if (const auto found = resolve_state.uploaded_constant_rows.find(reinterpret_cast<std::uint64_t>(object_constants));
+              found != resolve_state.uploaded_constant_rows.end()) {
+            const auto& [handle, uploaded_rows] = *found;
+            if (uploaded_rows.frame == resolve_state.frame_index) {
+              rows = &uploaded_rows;
+            }
+          }
+          object_constants->Release();
+        }
+      }
+      if (rows == nullptr) {
+        if (!animates_vertices) return CountSkip(Skip::NO_TRANSFORM, vertex_shader);
+        moving_object = ANIMATED_IN_ORDER;
+      } else {
+        const auto [index_buffer, index_offset] = bound_index_buffer();
+        // A non-indexed mesh is told apart by its first vertex stream, which stays bound for a static mesh.
+        const std::uint64_t mesh_buffer = (indexed ? index_buffer : reinterpret_cast<std::uint64_t>(vertex_buffers[0]));
+        const std::uint64_t mesh_offset = (indexed ? index_offset : vertex_buffer_offsets[0]);
+        std::uint64_t mesh_key = 14695981039346656037ull;
+        for (std::uint64_t value : {static_cast<std::uint64_t>(vertex_shader), mesh_buffer, mesh_offset,
+                                    static_cast<std::uint64_t>(draw_range[0]), static_cast<std::uint64_t>(draw_range[2]), static_cast<std::uint64_t>(draw_range[3])}) {
+          mesh_key = (mesh_key ^ value) * 1099511628211ull;
+        }
+        constexpr double SAME_POSITION = 0.01;
+        if (resolve_state.static_camera_frame != resolve_state.frame_index) {
+          // The view the upscaler will take for this frame.
+          ViewMatrices view = resolve_state.previous_view;
+          {
+            const std::shared_lock lock(view_queue.mutex);
+            if (!view_queue.pending_views.empty()) {
+              view = view_queue.pending_views[std::min<std::size_t>(view_pairing.position, view_queue.pending_views.size() - 1u)];
+            }
+          }
+          const std::array<double, 3> camera = CameraPosition(view);
+          resolve_state.static_camera = camera;
+          // The game's float view matrix rounds the recovered camera, and with it a still mesh's position, by a few float
+          // steps of the camera's distance from the origin.
+          resolve_state.static_same_position = SAME_POSITION + 8.0 * FLT_EPSILON * std::sqrt(camera[0] * camera[0] + camera[1] * camera[1] + camera[2] * camera[2]);
+          resolve_state.static_camera_frame = resolve_state.frame_index;
+        }
+        constexpr double MOVE_REACH = 50.0;
+        constexpr std::uint64_t ROUTED_FRAMES = 60u;
+        StaticObject object = {};
+        const std::array<float, 16>& transform = rows->rows;
+        std::copy_n(transform.begin(), object.rotation.size(), object.rotation.begin());
+        for (int axis = 0; axis < 3; ++axis) {
+          object.translation[axis] = static_cast<double>(transform[12 + axis]) + resolve_state.static_camera[axis];
+        }
+        auto distance_squared = [&](const StaticObject& earlier) {
+          double sum = 0.0;
+          for (int axis = 0; axis < 3; ++axis) {
+            sum += (earlier.translation[axis] - object.translation[axis]) * (earlier.translation[axis] - object.translation[axis]);
+          }
+          return sum;
+        };
+        auto is_same = [&](const StaticObject& earlier) {
+          return earlier.rotation == object.rotation && distance_squared(earlier) < resolve_state.static_same_position * resolve_state.static_same_position;
+        };
+        std::vector<StaticObject>& objects = resolve_state.static_objects[mesh_key];
+        StaticObject* same = nullptr;
+        // The same place as an object another draw already took this frame: still, but not that object.
+        bool same_as_taken = false;
+        StaticObject* nearest = nullptr;
+        if (const auto previous = resolve_state.previous_static_objects.find(mesh_key); previous != resolve_state.previous_static_objects.end()) {
+          auto& [earlier_key, earlier_objects] = *previous;
+          // The draw order rarely changes: last frame's object at the same place in it is tried first.
+          if (objects.size() < earlier_objects.size() && !earlier_objects[objects.size()].claimed && is_same(earlier_objects[objects.size()])) {
+            same = &earlier_objects[objects.size()];
+          } else {
+            for (StaticObject& earlier : earlier_objects) {
+              if (is_same(earlier)) {
+                if (!earlier.claimed) {
+                  same = &earlier;
+                  break;
+                }
+                same_as_taken = true;
+              } else if (!earlier.claimed && distance_squared(earlier) < MOVE_REACH * MOVE_REACH
+                         && (nearest == nullptr || distance_squared(earlier) < distance_squared(*nearest))) {
+                nearest = &earlier;
+              }
+            }
+          }
+        }
+        if (same != nullptr) {
+          same->claimed = true;
+          object.id = same->id;
+          object.moved_frame = same->moved_frame;
+          object.routed_until_frame = same->routed_until_frame;
+        } else if (same_as_taken) {
+          object.id = resolve_state.next_static_object_id++;
+        } else if (nearest != nullptr) {
+          nearest->claimed = true;
+          object.id = nearest->id;
+          object.moved_frame = resolve_state.frame_index;
+          object.routed_until_frame = (nearest->moved_frame + 1u == resolve_state.frame_index ? resolve_state.frame_index + ROUTED_FRAMES
+                                                                                              : nearest->routed_until_frame);
+#ifndef NDEBUG
+          const double moved = std::sqrt(distance_squared(*nearest));
+          ++resolve_state.static_moves;
+          resolve_state.static_routes += (nearest->moved_frame + 1u == resolve_state.frame_index ? 1u : 0u);
+          resolve_state.static_move_sum += moved;
+          resolve_state.static_move_max = std::max(resolve_state.static_move_max, moved);
+#endif
+        } else {
+          object.id = resolve_state.next_static_object_id++;
+        }
+        objects.push_back(object);
+        if (!animates_vertices && object.routed_until_frame < resolve_state.frame_index) return CountSkip(Skip::NOT_MOVING, vertex_shader);
+        moving_object = static_cast<std::uint64_t>(object.id) + 1u;
+      }
     }
-    ID3D11BlendState* blend_state = nullptr;
-    context->OMGetBlendState(&blend_state, nullptr, nullptr);
-    if (writes_color && blend_state != nullptr) {
-      D3D11_BLEND_DESC blend_desc = {};
-      blend_state->GetDesc(&blend_desc);
-      const std::size_t blended_targets = (blend_desc.IndependentBlendEnable ? std::size(blend_desc.RenderTarget) : 1u);
-      writes_color = std::any_of(blend_desc.RenderTarget, blend_desc.RenderTarget + blended_targets,
-                                 [](const D3D11_RENDER_TARGET_BLEND_DESC& target) { return target.RenderTargetWriteMask != 0u; });
+    if (uploaded) {
+      // A CPU-built mesh's passes without depth writes keep their place in its draw order. One that writes neither color
+      // nor depth leaves nothing in the image: the occlusion tests' boxes, rebuilt every frame, would each get a mask.
+      ID3D11PixelShader* pixel_shader = nullptr;
+      context->PSGetShader(&pixel_shader, nullptr, nullptr);
+      bool writes_color = pixel_shader != nullptr;
+      if (pixel_shader != nullptr) {
+        pixel_shader->Release();
+      }
+      ID3D11BlendState* blend_state = nullptr;
+      context->OMGetBlendState(&blend_state, nullptr, nullptr);
+      if (writes_color && blend_state != nullptr) {
+        D3D11_BLEND_DESC blend_desc = {};
+        blend_state->GetDesc(&blend_desc);
+        const std::size_t blended_targets = (blend_desc.IndependentBlendEnable ? std::size(blend_desc.RenderTarget) : 1u);
+        writes_color = std::any_of(blend_desc.RenderTarget, blend_desc.RenderTarget + blended_targets,
+                                   [](const D3D11_RENDER_TARGET_BLEND_DESC& target) { return target.RenderTargetWriteMask != 0u; });
+      }
+      if (blend_state != nullptr) {
+        blend_state->Release();
+      }
+      draws_depth = writes_depth();
+      if (!writes_color && !draws_depth) return CountSkip(Skip::NO_OUTPUT, vertex_shader);
     }
-    if (blend_state != nullptr) {
-      blend_state->Release();
-    }
-    ID3D11DepthStencilState* depth_state = nullptr;
-    context->OMGetDepthStencilState(&depth_state, nullptr);
-    // A null state is the default, which tests and writes depth.
-    D3D11_DEPTH_STENCIL_DESC depth_state_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL};
-    if (depth_state != nullptr) {
-      depth_state->GetDesc(&depth_state_desc);
-      depth_state->Release();
-    }
-    const bool writes_depth = depth_state_desc.DepthEnable != FALSE && depth_state_desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO;
-    if (!writes_color && !writes_depth) return false;
   }
   HRESULT stream_out_result = S_OK;
   if (stream_out_pending) {
@@ -352,8 +572,8 @@ static bool MarkCharacter(reshade::api::command_list* cmd_list, const std::array
   if (FAILED(stream_out_result)) {
     WarnOnce("a moving mesh's vertex shader cannot stream out its positions; its draws keep the camera's motion", stream_out_result);
   }
-  // Without its motion, a CPU-animated mesh keeps the camera motion of static geometry.
-  if (!skinned && stream_out_shader == nullptr) return false;
+  // Without its motion, a CPU-animated mesh keeps the camera motion of static geometry; a moved static mesh is masked.
+  if (!skinned && moving_object == 0u && stream_out_shader == nullptr) return CountSkip(Skip::NO_STREAM_OUT, vertex_shader);
   std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> saved_render_targets = {};
   ID3D11DepthStencilView* depth_view = nullptr;
   context->OMGetRenderTargets(static_cast<UINT>(saved_render_targets.size()), saved_render_targets.data(), &depth_view);
@@ -369,7 +589,7 @@ static bool MarkCharacter(reshade::api::command_list* cmd_list, const std::array
   };
   if (depth_view == nullptr) {
     release_render_targets();
-    return false;
+    return CountSkip(Skip::NO_DEPTH, vertex_shader);
   }
   ID3D11Resource* depth_resource = nullptr;
   depth_view->GetResource(&depth_resource);
@@ -380,7 +600,7 @@ static bool MarkCharacter(reshade::api::command_list* cmd_list, const std::array
   if (static_cast<float>(depth_desc.Width) != view_queue.render_width || static_cast<float>(depth_desc.Height) != view_queue.render_height
       || depth_desc.SampleDesc.Count != 1u) {
     release_render_targets();
-    return false;
+    return CountSkip(Skip::OTHER_DEPTH, vertex_shader);
   }
 
   // The character targets follow the main depth: a resolution change without a new device recreates them.
@@ -486,12 +706,15 @@ static bool MarkCharacter(reshade::api::command_list* cmd_list, const std::array
 
   issue_draw();
 
-  // Stream-out sees each triangle once as a list: a list (or a patch list of three control points, streamed out before
-  // tessellation) keeps its count, a strip of n indices yields n - 2 triangles.
+  // Stream-out writes triangles as a list: a list or patch list keeps its count, a strip of n indices yields n - 2; a
+  // nine or twelve point patch adds its neighbors' corners, triangles that lie on the same mesh.
   D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
   context->IAGetPrimitiveTopology(&topology);
+  const int control_points = static_cast<int>(topology) - static_cast<int>(D3D11_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST) + 1;
+  const bool triangle_patches = topology >= D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST && topology <= D3D11_PRIMITIVE_TOPOLOGY_32_CONTROL_POINT_PATCHLIST
+                                && control_points % 3 == 0;
   UINT streamed_vertices = 0u;
-  if (topology == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST || topology == D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST) {
+  if (topology == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST || triangle_patches) {
     streamed_vertices = draw_range[0];
   } else if (topology == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP && draw_range[0] > 2u) {
     streamed_vertices = (draw_range[0] - 2u) * 3u;
@@ -509,7 +732,12 @@ static bool MarkCharacter(reshade::api::command_list* cmd_list, const std::array
     context->IASetPrimitiveTopology(enabled ? topology : D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   };
 
+  // Without motion it takes the mask, except a static mesh moved only by its transform: it keeps the camera's motion, which
+  // held until it began to move.
+  const bool takes_mask = moving_object == 0u || animates_vertices;
   bool has_motion = false;
+  // Its motion or mask joined the batch drawn at the end of the frame.
+  bool batched = false;
   // Last frame's copy of the view buffer (b1, or the domain shader's b5), for the motion pass; a tessellated draw also
   // needs this frame's.
   ID3D11Buffer* previous_view_constants = nullptr;
@@ -517,25 +745,49 @@ static bool MarkCharacter(reshade::api::command_list* cmd_list, const std::array
   if (tessellated) {
     context->DSGetConstantBuffers(5u, 1u, &current_domain_view);
   }
-  if (stream_out_shader != nullptr && draw_range[1] == 1u && streamed_vertices != 0u && (!tessellated || current_domain_view != nullptr)) {
-    ID3D11Buffer* index_buffer = nullptr;
-    DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
-    UINT index_offset = 0u;
-    context->IAGetIndexBuffer(&index_buffer, &index_format, &index_offset);
-    // FNV-1a over what identifies the draw's mesh, not its vertex buffers, which cloth alternates between frames; the
-    // occurrence counter then separates meshes drawn more than once.
+  // Gives back what the draw holds before it returns without its mask.
+  auto release_draw_state = [&]() {
+    for (IUnknown* saved : std::initializer_list<IUnknown*>{hull_shader, domain_shader, current_domain_view}) {
+      if (saved != nullptr) {
+        saved->Release();
+      }
+    }
+    release_render_targets();
+  };
+  const bool captures = stream_out_shader != nullptr && draw_range[1] == 1u && streamed_vertices != 0u && (!tessellated || current_domain_view != nullptr);
+  // Tested with equal depth, a pass without depth writes would mark only where it happens to match (a decal's outline);
+  // one that streams out still takes its place in the draw order below.
+  if (!draws_depth && !captures) {
+    release_draw_state();
+    CountSkip(Skip::NO_DEPTH_WRITES, vertex_shader);
+    // The game's draw was issued above.
+    return true;
+  }
+  if (captures) {
+    const auto [index_buffer, index_offset] = bound_index_buffer();
+    // FNV-1a over what identifies the draw's mesh, not its vertex buffers, which cloth alternates between frames, and its
+    // scene object (none for CPU cloth and debris); the occurrence counter then separates the rest drawn more than once.
+    // A rewritten mesh whose indices were uploaded within the window took its index buffer from a pool that changes
+    // between frames, and may reuse one unchanged (chains); a stable index buffer still tells identical CPU cloth and
+    // debris apart.
+    const BufferUploads index_uploads = uploads_of(index_buffer);
+    const bool pooled_index_buffer = !skinned && index_uploads.last != UINT64_MAX && resolve_state.frame_index - index_uploads.last <= REWRITE_WINDOW;
+    const std::uint64_t mesh_index_buffer = (pooled_index_buffer ? 0u : index_buffer);
     std::uint64_t draw_key = 14695981039346656037ull;
     auto mix = [&](std::uint64_t value) {
       draw_key = (draw_key ^ value) * 1099511628211ull;
     };
-    for (std::uint64_t value : {static_cast<std::uint64_t>(vertex_shader), reinterpret_cast<std::uint64_t>(index_buffer), static_cast<std::uint64_t>(index_offset),
-                                static_cast<std::uint64_t>(draw_range[0]), static_cast<std::uint64_t>(draw_range[2]), static_cast<std::uint64_t>(draw_range[3])}) {
+    for (std::uint64_t value : {static_cast<std::uint64_t>(vertex_shader), static_cast<std::uint64_t>(indexed), mesh_index_buffer, index_offset,
+                                static_cast<std::uint64_t>(draw_range[0]), static_cast<std::uint64_t>(draw_range[2]), static_cast<std::uint64_t>(draw_range[3]),
+                                reinterpret_cast<std::uint64_t>(drawing_scene_info), (drawing_scene_info != nullptr ? 0u : moving_object)}) {
       mix(value);
     }
-    if (index_buffer != nullptr) {
-      index_buffer->Release();
-    }
     mix(resolve_state.draw_occurrences[draw_key]++);
+    if (!draws_depth) {
+      release_draw_state();
+      CountSkip(Skip::NO_DEPTH_WRITES, vertex_shader);
+      return true;
+    }
 
     ID3D11Device* device = nullptr;
     context->GetDevice(&device);
@@ -549,21 +801,24 @@ static bool MarkCharacter(reshade::api::command_list* cmd_list, const std::array
     const std::uint32_t previous_set = captured.latest;
     const std::uint32_t current_set = 1u - captured.latest;
     // A draw keeps its data from its second frame in a row and gets motion from its third: draws seen only once, such as
-    // those reading a ring buffer at new offsets every frame, keep nothing.
+    // those reading a ring buffer at new offsets every frame, keep nothing. One with a lasting identity (an engine scene
+    // object, a static mesh's id) keeps it from its first frame.
     const bool seen_last_frame = captured.frame != UINT64_MAX && captured.frame + 1u == resolve_state.frame_index;
+    const bool keeps_data = seen_last_frame || drawing_scene_info != nullptr || (moving_object != 0u && moving_object != ANIMATED_IN_ORDER);
     const UINT required_bytes = streamed_vertices * static_cast<UINT>(sizeof(float) * 4u);
     bool has_previous = false;
-    // Dynamic and CPU-rewritten vertex buffers hold this frame's shape: a tessellated draw's previous pass reads last
-    // frame's copy.
+    // Dynamic vertex buffers and those the CPU uploaded this frame hold this frame's shape: a tessellated draw's previous
+    // pass reads last frame's copy.
     std::array<ID3D11Buffer*, CAPTURED_VERTEX_BUFFER_SLOTS> previous_vertex_buffers = current_vertex_buffers;
     std::array<UINT, CAPTURED_VERTEX_BUFFER_SLOTS> previous_vertex_offsets = vertex_offsets;
+    std::array<UINT, CAPTURED_VERTEX_BUFFER_SLOTS> previous_vertex_strides = vertex_strides;
     if (tessellated) {
       has_previous = captured.copied_frame != UINT64_MAX && captured.copied_frame + 1u == resolve_state.frame_index
                      && captured.domain_views[previous_set] != nullptr;
       bool copied = true;
       // Copies a game buffer into same-sized copy (recreated when the size changed); a null source clears the copy.
       auto copy_buffer = [&](ID3D11Buffer* source, UINT bind_flags, ID3D11Buffer** copy) {
-        if (!seen_last_frame) return;
+        if (!keeps_data) return;
         if (source == nullptr) {
           if (*copy != nullptr) {
             (*copy)->Release();
@@ -600,18 +855,24 @@ static bool MarkCharacter(reshade::api::command_list* cmd_list, const std::array
         if (current_vertex_buffers[slot] != nullptr) {
           D3D11_BUFFER_DESC desc = {};
           current_vertex_buffers[slot]->GetDesc(&desc);
-          if (desc.Usage == D3D11_USAGE_DYNAMIC || rewritten_every_frame(current_vertex_buffers[slot])) {
+          if (desc.Usage == D3D11_USAGE_DYNAMIC || uploads_of(reinterpret_cast<std::uint64_t>(current_vertex_buffers[slot])).last == resolve_state.frame_index) {
             dynamic_buffer = current_vertex_buffers[slot];
           }
         }
         copy_buffer(dynamic_buffer, D3D11_BIND_VERTEX_BUFFER, &captured.vertex_buffers[current_set][slot]);
         captured.vertex_offsets[current_set][slot] = vertex_offsets[slot];
-        if (captured.vertex_buffers[previous_set][slot] != nullptr && captured.vertex_buffers[current_set][slot] != nullptr) {
+        captured.vertex_strides[current_set][slot] = vertex_strides[slot];
+        if (captured.vertex_buffers[previous_set][slot] != nullptr) {
           previous_vertex_buffers[slot] = captured.vertex_buffers[previous_set][slot];
           previous_vertex_offsets[slot] = captured.vertex_offsets[previous_set][slot];
+          previous_vertex_strides[slot] = captured.vertex_strides[previous_set][slot];
+        } else if (dynamic_buffer != nullptr) {
+          // Written this frame without last frame's copy: the replay would pair last frame's constants with this frame's
+          // shape.
+          has_previous = false;
         }
       }
-      if (seen_last_frame) {
+      if (keeps_data) {
         captured.latest = current_set;
         captured.copied_frame = (copied ? resolve_state.frame_index : UINT64_MAX);
       }
@@ -646,9 +907,24 @@ static bool MarkCharacter(reshade::api::command_list* cmd_list, const std::array
       if (previous_positions != nullptr) {
         previous_positions->GetDesc(&positions_desc);
       }
-      has_previous = previous_positions != nullptr && captured.positions_frame + 1u == resolve_state.frame_index && positions_desc.ByteWidth == required_bytes
-                     && resolve_state.view_copy_frames[view_slot] == resolve_state.frame_index
-                     && resolve_state.view_copy_frames[1u - view_slot] + 1u == resolve_state.frame_index;
+      const bool positions_kept = previous_positions != nullptr && captured.positions_frame + 1u == resolve_state.frame_index;
+      const bool same_vertex_count = positions_desc.ByteWidth == required_bytes;
+      const bool views_kept = resolve_state.view_copy_frames[view_slot] == resolve_state.frame_index
+                              && resolve_state.view_copy_frames[1u - view_slot] + 1u == resolve_state.frame_index;
+      has_previous = positions_kept && same_vertex_count && views_kept;
+#ifndef NDEBUG
+      if (cpu_built) {
+        ++resolve_state.cpu_built_captures;
+        resolve_state.cpu_built_with_history += (has_previous ? 1u : 0u);
+      }
+#endif
+      if (!positions_kept) {
+        CountSkip(Skip::HISTORY_NOT_LAST_FRAME, vertex_shader);
+      } else if (!same_vertex_count) {
+        CountSkip(Skip::HISTORY_VERTEX_COUNT, vertex_shader);
+      } else if (!views_kept) {
+        CountSkip(Skip::HISTORY_NO_VIEW_COPY, vertex_shader);
+      }
     }
     captured.frame = resolve_state.frame_index;
 
@@ -684,9 +960,9 @@ static bool MarkCharacter(reshade::api::command_list* cmd_list, const std::array
         WarnOnce("cannot create the tessellated stream-out buffers; tessellated meshes keep the camera's motion", positions_result);
       }
     }
-    // A draw seen last frame streams this frame's positions into the buffer that does not hold last frame's.
+    // A draw keeping its data streams this frame's positions into the buffer that does not hold last frame's.
     ID3D11Buffer** current_positions = &captured.positions[1u - captured.latest_positions];
-    if (!tessellated && seen_last_frame) {
+    if (!tessellated && keeps_data) {
       D3D11_BUFFER_DESC positions_desc = {};
       if (*current_positions != nullptr) {
         (*current_positions)->GetDesc(&positions_desc);
@@ -703,9 +979,53 @@ static bool MarkCharacter(reshade::api::command_list* cmd_list, const std::array
         }
       }
     }
+    // A draw keeping nothing that takes the mask streams this frame's positions into a buffer of the frame's pool, so its
+    // mask joins the batch.
+    bool pooled = false;
+    if (!tessellated && !keeps_data && takes_mask) {
+      // The smallest free buffer that fits, else the next free one remade larger: a large mesh's buffer follows it through
+      // the draw order.
+      constexpr UINT MIN_POOL_BYTES = 16u << 10u;
+      std::vector<ID3D11Buffer*>& pool = resolve_state.mask_positions;
+      const std::size_t taken = resolve_state.mask_positions_used;
+      std::size_t fitting = pool.size();
+      UINT fitting_bytes = UINT_MAX;
+      for (std::size_t slot = taken; slot < pool.size(); ++slot) {
+        if (pool[slot] == nullptr) continue;
+        D3D11_BUFFER_DESC positions_desc = {};
+        pool[slot]->GetDesc(&positions_desc);
+        if (positions_desc.ByteWidth >= required_bytes && positions_desc.ByteWidth < fitting_bytes) {
+          fitting = slot;
+          fitting_bytes = positions_desc.ByteWidth;
+          // No buffer is smaller than the pool's minimum.
+          if (fitting_bytes == std::max(required_bytes, MIN_POOL_BYTES)) break;
+        }
+      }
+      if (fitting == pool.size()) {
+        if (taken == pool.size()) {
+          pool.push_back(nullptr);
+        }
+        fitting = taken;
+        if (pool[taken] != nullptr) {
+          pool[taken]->Release();
+          pool[taken] = nullptr;
+        }
+        const D3D11_BUFFER_DESC pool_desc = {
+            .ByteWidth = std::max(required_bytes, MIN_POOL_BYTES), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_VERTEX_BUFFER};
+        if (const HRESULT result = device->CreateBuffer(&pool_desc, nullptr, &pool[taken]); FAILED(result)) {
+          WarnOnce("cannot create a position buffer for a moving mesh's mask; on its first frame its mask is drawn at the draw", result);
+        }
+      }
+      std::swap(pool[taken], pool[fitting]);
+      if (pool[taken] != nullptr) {
+        current_positions = &pool[taken];
+        pooled = true;
+        ++resolve_state.mask_positions_used;
+      }
+    }
 
     const bool streams = (tessellated ? has_previous && required_bytes <= resolve_state.stream_out_capacity
-                                      : seen_last_frame && *current_positions != nullptr);
+                                      : (keeps_data || pooled) && *current_positions != nullptr);
     if (streams) {
       ID3D11GeometryShader* saved_geometry_shader = nullptr;
       context->GSGetShader(&saved_geometry_shader, nullptr, nullptr);
@@ -716,7 +1036,7 @@ static bool MarkCharacter(reshade::api::command_list* cmd_list, const std::array
       if (tessellated) {
         constexpr UINT STREAM_OUT_OFFSET = 0u;
         context->VSSetConstantBuffers(0u, VERTEX_CONSTANT_SLOTS, captured.buffers[previous_set].data());
-        context->IASetVertexBuffers(0u, CAPTURED_VERTEX_BUFFER_SLOTS, previous_vertex_buffers.data(), vertex_strides.data(), previous_vertex_offsets.data());
+        context->IASetVertexBuffers(0u, CAPTURED_VERTEX_BUFFER_SLOTS, previous_vertex_buffers.data(), previous_vertex_strides.data(), previous_vertex_offsets.data());
         context->SOSetTargets(1u, &resolve_state.stream_out_positions[1], &STREAM_OUT_OFFSET);
         issue_draw();
         context->IASetVertexBuffers(0u, CAPTURED_VERTEX_BUFFER_SLOTS, current_vertex_buffers.data(), vertex_strides.data(), vertex_offsets.data());
@@ -738,7 +1058,7 @@ static bool MarkCharacter(reshade::api::command_list* cmd_list, const std::array
           saved->Release();
         }
       }
-      if (!tessellated) {
+      if (!tessellated && keeps_data) {
         // This frame's positions become next frame's previous ones.
         captured.latest_positions = 1u - captured.latest_positions;
         captured.positions_frame = resolve_state.frame_index;
@@ -746,35 +1066,43 @@ static bool MarkCharacter(reshade::api::command_list* cmd_list, const std::array
       if (has_previous) {
         has_motion = true;
         previous_view_constants = captured.domain_views[previous_set];
-        if (!tessellated) {
-          if (resolve_state.motion_batches.empty()) {
-            const std::uint32_t view_slot = static_cast<std::uint32_t>(resolve_state.frame_index & 1u);
-            resolve_state.batch_view = resolve_state.view_copies[view_slot];
-            resolve_state.batch_previous_view = resolve_state.view_copies[1u - view_slot];
-            for (IUnknown* object : std::initializer_list<IUnknown*>{resolve_state.batch_view, resolve_state.batch_previous_view}) {
-              if (object != nullptr) {
-                object->AddRef();
-              }
+      }
+      // A draw without last frame's positions marks only its mask, batched with the motion so that later draws in front
+      // hide it as they hide motion.
+      batched = !tessellated && (has_previous || takes_mask);
+      if (batched) {
+        // The batch's view pair, from its first draw with motion: masks need none.
+        if (has_previous && resolve_state.batch_view == nullptr) {
+          const std::uint32_t view_slot = static_cast<std::uint32_t>(resolve_state.frame_index & 1u);
+          resolve_state.batch_view = resolve_state.view_copies[view_slot];
+          resolve_state.batch_previous_view = resolve_state.view_copies[1u - view_slot];
+          for (IUnknown* object : std::initializer_list<IUnknown*>{resolve_state.batch_view, resolve_state.batch_previous_view}) {
+            if (object != nullptr) {
+              object->AddRef();
             }
           }
-          auto batch = std::find_if(resolve_state.motion_batches.begin(), resolve_state.motion_batches.end(), [&](const MotionBatch& candidate) {
-            return candidate.depth_view == depth_view && std::memcmp(&candidate.viewport, &viewport, sizeof(viewport)) == 0
-                   && std::memcmp(&candidate.rasterizer_desc, &motion_rasterizer_desc, sizeof(motion_rasterizer_desc)) == 0;
-          });
-          if (batch == resolve_state.motion_batches.end()) {
-            MotionBatch& added = resolve_state.motion_batches.emplace_back(
-                MotionBatch{.depth_view = depth_view, .viewport = viewport, .rasterizer_desc = motion_rasterizer_desc});
-            depth_view->AddRef();
-            if (const HRESULT result = device->CreateRasterizerState(&motion_rasterizer_desc, &added.rasterizer_state); FAILED(result)) {
-              WarnOnce("cannot create a motion batch's rasterizer state; its motion is drawn with the default rasterizer state (back-face culling, no depth bias)", result);
-            }
-            batch = std::prev(resolve_state.motion_batches.end());
+        }
+        auto batch = std::find_if(resolve_state.motion_batches.begin(), resolve_state.motion_batches.end(), [&](const MotionBatch& candidate) {
+          return candidate.depth_view == depth_view && std::memcmp(&candidate.viewport, &viewport, sizeof(viewport)) == 0
+                 && std::memcmp(&candidate.rasterizer_desc, &motion_rasterizer_desc, sizeof(motion_rasterizer_desc)) == 0;
+        });
+        if (batch == resolve_state.motion_batches.end()) {
+          MotionBatch& added = resolve_state.motion_batches.emplace_back(
+              MotionBatch{.depth_view = depth_view, .viewport = viewport, .rasterizer_desc = motion_rasterizer_desc});
+          depth_view->AddRef();
+          if (const HRESULT result = device->CreateRasterizerState(&motion_rasterizer_desc, &added.rasterizer_state); FAILED(result)) {
+            WarnOnce("cannot create a motion batch's rasterizer state; its motion is drawn with the default rasterizer state (back-face culling, no depth bias)", result);
           }
-          const MotionObject& object = batch->objects.emplace_back(
-              MotionObject{.current = captured.positions[captured.latest_positions], .previous = captured.positions[1u - captured.latest_positions]});
-          object.current->AddRef();
+          batch = std::prev(resolve_state.motion_batches.end());
+        }
+        const MotionObject& object = batch->objects.emplace_back(MotionObject{
+            .current = *current_positions, .previous = (has_previous ? captured.positions[1u - captured.latest_positions] : nullptr)});
+        object.current->AddRef();
+        if (object.previous != nullptr) {
           object.previous->AddRef();
           ++resolve_state.motion_draws;
+        } else {
+          ++resolve_state.motion_fallbacks;
         }
       }
     }
@@ -791,15 +1119,9 @@ static bool MarkCharacter(reshade::api::command_list* cmd_list, const std::array
     }
   }
 
-  // Batched draws with motion are done; a tessellated draw with motion draws its motion and depth here, the others their
-  // mask.
-  if (has_motion && !tessellated) {
-    for (IUnknown* saved : std::initializer_list<IUnknown*>{hull_shader, domain_shader, current_domain_view}) {
-      if (saved != nullptr) {
-        saved->Release();
-      }
-    }
-    release_render_targets();
+  // Batched draws are done; a tessellated draw with motion draws its motion and depth here, the others their mask.
+  if (batched) {
+    release_draw_state();
     return true;
   }
   ID3D11DepthStencilState* saved_depth_state = nullptr;
@@ -888,7 +1210,8 @@ static bool MarkCharacter(reshade::api::command_list* cmd_list, const std::array
       resolve_state.tessellated_surface_depth_view = depth_view;
       depth_view->AddRef();
     }
-  } else {
+  } else if (takes_mask || has_motion || !captures) {
+    // A mesh the stream-out path cannot take is masked.
     context->OMSetRenderTargets(static_cast<UINT>(character_targets.size()), character_targets.data(), depth_view);
     context->OMSetDepthStencilState(resolve_state.character_mask_depth_state, 0u);
     context->PSSetShader(resolve_state.character_mask_shader, nullptr, 0u);

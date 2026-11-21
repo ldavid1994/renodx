@@ -11,10 +11,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <format>
@@ -151,7 +153,8 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
     const std::unique_lock lock(view_queue.mutex);
     resolve_state.max_queue_size = std::max(resolve_state.max_queue_size, view_queue.pending_views.size());
     if (view_queue.pending_views.empty()) {
-      // The game drew a frame without building a new view: the camera has not moved.
+      // The game drew a frame without building a new view: the camera has not moved. Before its first view there is none.
+      if (!resolve_state.view_received) return CountSkip(Skip::NO_VIEW_YET, 0u);
       ++resolve_state.empty_queue_reuses;
       current_view = resolve_state.previous_view;
     } else {
@@ -161,8 +164,14 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
       }
       used_position = std::min(view_pairing.position, candidate_count - 1u);
       current_view = view_queue.pending_views[used_position];
+      resolve_state.view_received = true;
       view_queue.pending_views.pop_front();
     }
+  }
+  // Static meshes were placed with the camera taken at their draws: under another view this frame their records would
+  // compare wrong positions, so they are dropped.
+  if (resolve_state.static_camera_frame == resolve_state.frame_index && CameraPosition(current_view) != resolve_state.static_camera) {
+    resolve_state.static_objects.clear();
   }
 
   if (resolve_state.layout.handle == 0u) {
@@ -246,7 +255,11 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
           pivot = row;
         }
       }
-      if (std::abs(work[pivot * 4 + column]) < 1e-12) return false;
+      if (std::abs(work[pivot * 4 + column]) < 1e-12) {
+        // The game's view matrix is a rigid transform: a singular one breaks the reprojection.
+        WarnOnce("the view matrix cannot be inverted; that frame stays as the game drew it", E_UNEXPECTED);
+        return false;
+      }
       for (int k = 0; k < 4; ++k) {
         std::swap(work[column * 4 + k], work[pivot * 4 + k]);
         std::swap(inverse_current[column * 4 + k], inverse_current[pivot * 4 + k]);
@@ -480,7 +493,13 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
       saved->Release();
     }
   }
-  if (!resolved) return false;
+  // A failed exchange was logged where it failed; otherwise DLSS could not evaluate the frame and FSR takes over.
+  if (!resolved) {
+    if (!host_link.failed) {
+      CountSkip(Skip::NO_UPSCALER_FRAME, 0u);
+    }
+    return false;
+  }
 
   if (!scene_is_target) {
     resolve_state.composite_output_frame = resolve_state.frame_index;
@@ -496,7 +515,7 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
 }
 
 template <typename IssueDraw>
-static bool OnDrawCall(reshade::api::command_list* cmd_list, const IssueDraw& issue_draw) {
+[[nodiscard]] static bool OnDrawCall(reshade::api::command_list* cmd_list, const IssueDraw& issue_draw) {
   if (aa_enabled == 0.f && particle_recorder.count == 0u) return false;
   const std::uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader);
   if (pixel_shader == PAUSE_FILTER_PS) {
@@ -505,10 +524,14 @@ static bool OnDrawCall(reshade::api::command_list* cmd_list, const IssueDraw& is
   }
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   if (renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader) == SCENE_FOG_VS) {
-    if (aa_enabled == 0.f || resolve_state.last_attempt_frame == resolve_state.frame_index) return false;
+    if (aa_enabled == 0.f || resolve_state.last_attempt_frame == resolve_state.frame_index) return CountSkip(Skip::FOG_AFTER_ATTEMPT, 0u);
     ID3D11RenderTargetView* scene_rtv = nullptr;
     context->OMGetRenderTargets(1u, &scene_rtv, nullptr);
-    if (scene_rtv == nullptr) return false;
+    if (scene_rtv == nullptr) {
+      // The fog pass draws into the scene.
+      WarnOnce("the fog pass has no render target; that frame stays as the game drew it", E_UNEXPECTED);
+      return false;
+    }
     // The scene stays bound as the render target, which keeps it alive.
     ID3D11Resource* scene = nullptr;
     scene_rtv->GetResource(&scene);
@@ -528,6 +551,9 @@ static bool OnDrawCall(reshade::api::command_list* cmd_list, const IssueDraw& is
               cmd_list, reshade::api::shader_stage::pixel, reshade::api::descriptor_type::shader_resource_view, 0u);
           scene_srv.handle != 0u) {
         Resolve(cmd_list, cmd_list->get_device()->get_resource_from_view(scene_srv), scene_srv);
+      } else {
+        // The scene-depth pass reads the scene in slot 0.
+        WarnOnce("the scene-depth pass has no scene view; that frame stays as the game drew it", E_UNEXPECTED);
       }
     }
   }
@@ -846,10 +872,26 @@ static void CaptureViewBuffer(ID3D11DeviceContext* context) {
   view_buffer->Release();
 }
 
-// Cloth simulated on the CPU uploads its vertices into default-usage vertex buffers every frame.
+// Cloth simulated on the CPU uploads its vertices into default-usage vertex buffers every frame; CPU-built meshes also
+// upload their indices.
 static bool OnUpdateBufferRegion(reshade::api::device* device, const void* data, reshade::api::resource dest, uint64_t dest_offset, uint64_t size) {
-  if ((device->get_resource_desc(dest).usage & reshade::api::resource_usage::vertex_buffer) != 0) {
-    resolve_state.uploaded_vertex_buffers.insert(dest.handle);
+  const reshade::api::resource_desc desc = device->get_resource_desc(dest);
+  const reshade::api::resource_usage usage = desc.usage;
+  if ((usage & (reshade::api::resource_usage::vertex_buffer | reshade::api::resource_usage::index_buffer)) != 0) {
+    auto& [last, earlier] = resolve_state.buffer_uploads[dest.handle];
+    if (last != resolve_state.frame_index) {
+      earlier = last;
+      last = resolve_state.frame_index;
+    }
+  }
+  // A whole-buffer update reports its size as UINT64_MAX: the buffer's own size bounds the copy.
+  if (aa_enabled != 0.f && (usage & reshade::api::resource_usage::constant_buffer) != 0 && dest_offset == 0u && desc.buffer.size >= sizeof(float) * 16u
+      && size >= sizeof(float) * 16u) {
+    // D3D11 requires the source of an update.
+    assert(data != nullptr);
+    auto& [rows, frame] = resolve_state.uploaded_constant_rows[dest.handle];
+    std::memcpy(rows.data(), data, sizeof(float) * 16u);
+    frame = resolve_state.frame_index;
   }
   return false;
 }
@@ -858,8 +900,8 @@ static bool OnDraw(reshade::api::command_list* cmd_list, uint32_t vertex_count, 
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   auto issue_draw = [&]() { context->DrawInstanced(vertex_count, instance_count, first_vertex, first_instance); };
   CaptureViewBuffer(context);
-  if (MarkCharacter(cmd_list, {vertex_count, instance_count, first_vertex, 0u}, issue_draw)
-      || RecordParticleDraw(cmd_list, false, vertex_count, instance_count, first_vertex, 0, first_instance)) return true;
+  if (RecordParticleDraw(cmd_list, false, vertex_count, instance_count, first_vertex, 0, first_instance)
+      || MarkCharacter(cmd_list, false, {vertex_count, instance_count, first_vertex, 0u}, issue_draw)) return true;
   return OnDrawCall(cmd_list, issue_draw);
 }
 
@@ -867,8 +909,8 @@ static bool OnDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_c
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   auto issue_draw = [&]() { context->DrawIndexedInstanced(index_count, instance_count, first_index, vertex_offset, first_instance); };
   CaptureViewBuffer(context);
-  if (MarkCharacter(cmd_list, {index_count, instance_count, first_index, static_cast<std::uint32_t>(vertex_offset)}, issue_draw)
-      || RecordParticleDraw(cmd_list, true, index_count, instance_count, first_index, vertex_offset, first_instance)) return true;
+  if (RecordParticleDraw(cmd_list, true, index_count, instance_count, first_index, vertex_offset, first_instance)
+      || MarkCharacter(cmd_list, true, {index_count, instance_count, first_index, static_cast<std::uint32_t>(vertex_offset)}, issue_draw)) return true;
   return OnDrawCall(cmd_list, issue_draw);
 }
 
@@ -880,6 +922,8 @@ static void OnInitPipeline(
     reshade::api::pipeline pipeline) {
   // dcl_constantbuffer cb3[N], dynamicIndexed: the bone palette of skinned meshes, sized by the mesh's bone count.
   constexpr std::array<std::uint32_t, 3> BONE_PALETTE_DECLARATION = {0x04000859u, 0x00208E46u, 3u};
+  // dcl_constantbuffer cb7[N], immediateIndexed, N >= 4: a static mesh's local-to-world rows and more.
+  constexpr std::array<std::uint32_t, 3> OBJECT_TRANSFORM_DECLARATION = {0x04000059u, 0x00208E46u, 7u};
   for (uint32_t i = 0u; i < subobject_count; ++i) {
     if (subobjects[i].type != reshade::api::pipeline_subobject_type::vertex_shader || subobjects[i].count == 0u) continue;
     const auto* shader = static_cast<const reshade::api::shader_desc*>(subobjects[i].data);
@@ -887,13 +931,43 @@ static void OnInitPipeline(
     const auto* tokens = static_cast<const std::uint32_t*>(shader->code);
     const std::size_t token_count = shader->code_size / sizeof(std::uint32_t);
     bool skinned = false;
-    for (std::size_t t = 0u; t + BONE_PALETTE_DECLARATION.size() <= token_count && !skinned; ++t) {
-      skinned = std::equal(BONE_PALETTE_DECLARATION.begin(), BONE_PALETTE_DECLARATION.end(), tokens + t);
+    bool reads_object_transform = false;
+    for (std::size_t t = 0u; t + BONE_PALETTE_DECLARATION.size() < token_count; ++t) {
+      skinned = skinned || std::equal(BONE_PALETTE_DECLARATION.begin(), BONE_PALETTE_DECLARATION.end(), tokens + t);
+      reads_object_transform = reads_object_transform
+                               || (std::equal(OBJECT_TRANSFORM_DECLARATION.begin(), OBJECT_TRANSFORM_DECLARATION.end(), tokens + t)
+                                   && tokens[t + OBJECT_TRANSFORM_DECLARATION.size()] >= 4u);
+    }
+    // Its instructions, in the SHEX or SHDR chunk of the DXBC container: sincos animates the vertices over time.
+    constexpr std::uint32_t DXBC_MAGIC = 0x43425844u;
+    constexpr std::uint32_t SHEX_FOURCC = 0x58454853u;
+    constexpr std::uint32_t SHDR_FOURCC = 0x52444853u;
+    constexpr std::uint32_t CUSTOMDATA_OPCODE = 53u;
+    constexpr std::uint32_t SINCOS_OPCODE = 77u;
+    bool animates_vertices = false;
+    if (token_count > 8u && tokens[0] == DXBC_MAGIC) {
+      for (std::uint32_t chunk = 0u; chunk < tokens[7] && 8u + chunk < token_count && !animates_vertices; ++chunk) {
+        const std::size_t chunk_start = tokens[8u + chunk] / sizeof(std::uint32_t);
+        if (chunk_start + 4u > token_count || (tokens[chunk_start] != SHEX_FOURCC && tokens[chunk_start] != SHDR_FOURCC)) continue;
+        // Chunk header (fourcc, size), then the program's version and length in tokens.
+        const std::size_t program = chunk_start + 2u;
+        const std::size_t program_end = std::min<std::size_t>(token_count, program + tokens[program + 1u]);
+        for (std::size_t t = program + 2u; t < program_end && !animates_vertices;) {
+          const std::uint32_t opcode = tokens[t] & 0x7FFu;
+          std::uint32_t length = (tokens[t] >> 24u) & 0x7Fu;
+          if (opcode == CUSTOMDATA_OPCODE && t + 1u < program_end) {
+            length = tokens[t + 1u];
+          }
+          if (length == 0u) break;
+          animates_vertices = opcode == SINCOS_OPCODE;
+          t += length;
+        }
+      }
     }
     const auto* code = static_cast<const std::uint8_t*>(shader->code);
     const std::uint32_t hash = renodx::utils::hash::ComputeCRC32(code, shader->code_size);
     const std::unique_lock lock(motion_vertex_shaders.mutex);
-    motion_vertex_shaders.shaders.try_emplace(hash, MotionVertexShader{.code = {code, code + shader->code_size}, .skinned = skinned});
+    motion_vertex_shaders.shaders.try_emplace(hash, MotionVertexShader{.code = {code, code + shader->code_size}, .skinned = skinned, .reads_object_transform = reads_object_transform, .animates_vertices = animates_vertices});
   }
 }
 
@@ -939,53 +1013,85 @@ static void OnInitDevice(reshade::api::device* device) {
     dlss_available = false;
     reshade::log::message(reshade::log::level::info, "batmanac upscaling: nvngx_dlss.dll is not next to the add-on; FSR replaces DLAA");
   }
-  if (scene_view_trampoline != nullptr) return;
+  // Each hook is installed once; one can outlast a device whose teardown failed to remove it.
+  if (scene_view_trampoline != nullptr && draw_rich_mesh_trampoline != nullptr) return;
 
   auto* image = reinterpret_cast<std::byte*>(GetModuleHandleW(nullptr));
   const auto* dos_header = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
   const auto* nt_headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos_header->e_lfanew);
   const IMAGE_SECTION_HEADER* sections = IMAGE_FIRST_SECTION(nt_headers);
 
-  // push 8; push 0x710; call appMalloc; mov esi, eax; add esp, 8; mov [esp+0x80], esi (call target masked).
-  constexpr std::array<std::int16_t, 24> PATTERN = {
-      0x6A, 0x08, 0x68, 0x10, 0x07, 0x00, 0x00, 0xE8, -1, -1, -1, -1,
-      0x8B, 0xF0, 0x83, 0xC4, 0x08, 0x89, 0xB4, 0x24, 0x80, 0x00, 0x00, 0x00};
-  std::byte* match = nullptr;
-  std::uint32_t match_count = 0u;
-  for (WORD section_index = 0; section_index < nt_headers->FileHeader.NumberOfSections; ++section_index) {
-    const IMAGE_SECTION_HEADER& section = sections[section_index];
-    if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0u) continue;
-    std::byte* begin = image + section.VirtualAddress;
-    const std::size_t size = section.Misc.VirtualSize;
-    for (std::size_t offset = 0u; offset + PATTERN.size() <= size; ++offset) {
-      bool equal = true;
-      for (std::size_t i = 0u; i < PATTERN.size(); ++i) {
-        if (PATTERN[i] >= 0 && begin[offset + i] != static_cast<std::byte>(PATTERN[i])) {
-          equal = false;
-          break;
+  auto find_unique = [&](std::span<const std::int16_t> pattern) {
+    std::byte* match = nullptr;
+    std::uint32_t match_count = 0u;
+    for (WORD section_index = 0; section_index < nt_headers->FileHeader.NumberOfSections; ++section_index) {
+      const IMAGE_SECTION_HEADER& section = sections[section_index];
+      if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0u) continue;
+      std::byte* begin = image + section.VirtualAddress;
+      const std::size_t size = section.Misc.VirtualSize;
+      for (std::size_t offset = 0u; offset + pattern.size() <= size; ++offset) {
+        bool equal = true;
+        for (std::size_t i = 0u; i < pattern.size(); ++i) {
+          if (pattern[i] >= 0 && begin[offset + i] != static_cast<std::byte>(pattern[i])) {
+            equal = false;
+            break;
+          }
+        }
+        if (equal) {
+          match = begin + offset;
+          ++match_count;
         }
       }
-      if (equal) {
-        match = begin + offset;
-        ++match_count;
-      }
     }
+    return std::pair{match, match_count};
+  };
+
+  if (scene_view_trampoline == nullptr) {
+    // push 8; push 0x710; call appMalloc; mov esi, eax; add esp, 8; mov [esp+0x80], esi (call target masked).
+    constexpr std::array<std::int16_t, 24> PATTERN = {
+        0x6A, 0x08, 0x68, 0x10, 0x07, 0x00, 0x00, 0xE8, -1, -1, -1, -1,
+        0x8B, 0xF0, 0x83, 0xC4, 0x08, 0x89, 0xB4, 0x24, 0x80, 0x00, 0x00, 0x00};
+    const auto [match, match_count] = find_unique(PATTERN);
+    if (match_count != 1u) {
+      TurnOffAntiAliasing(std::format("CalcSceneView pattern found {} times; camera jitter unavailable", match_count));
+      return;
+    }
+
+    scene_view_trampoline = match;
+    try {
+      renodx::utils::detour::Install(std::array{renodx::utils::detour::Function(&scene_view_trampoline, &SceneViewAllocationStub)});
+    } catch (const std::exception& error) {
+      scene_view_trampoline = nullptr;
+      TurnOffAntiAliasing(std::format("cannot hook CalcSceneView ({}); camera jitter unavailable", error.what()));
+      return;
+    }
+    reshade::log::message(reshade::log::level::info,
+                          std::format("batmanac upscaling: CalcSceneView hooked at 0x{:08X}", reinterpret_cast<std::uintptr_t>(match)).c_str());
   }
-  if (match_count != 1u) {
-    TurnOffAntiAliasing(std::format("CalcSceneView pattern found {} times; camera jitter unavailable", match_count));
+  if (draw_rich_mesh_trampoline != nullptr) return;
+
+  // DrawRichMesh's prologue: push ebp; mov ebp, esp; and esp, -16; SEH frame; sub esp, 0x3D8; the security cookie
+  // (handler and cookie addresses masked).
+  constexpr std::array<std::int16_t, 44> DRAW_RICH_MESH_PATTERN = {
+      0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x6A, 0xFF, 0x68, -1, -1, -1, -1, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x50, 0x81, 0xEC,
+      0xD8, 0x03, 0x00, 0x00, 0x53, 0x56, 0x57, 0xA1, -1, -1, -1, -1, 0x33, 0xC4, 0x50, 0x8D, 0x84, 0x24, 0xE8, 0x03, 0x00, 0x00};
+  const auto [draw_rich_mesh, draw_rich_mesh_count] = find_unique(DRAW_RICH_MESH_PATTERN);
+  if (draw_rich_mesh_count != 1u) {
+    reshade::log::message(reshade::log::level::warning,
+                          std::format("batmanac upscaling: DrawRichMesh pattern found {} times; moving meshes are matched by draw order", draw_rich_mesh_count).c_str());
     return;
   }
-
-  scene_view_trampoline = match;
+  draw_rich_mesh_trampoline = reinterpret_cast<DrawRichMeshFunction>(draw_rich_mesh);
   try {
-    renodx::utils::detour::Install(std::array{renodx::utils::detour::Function(&scene_view_trampoline, &SceneViewAllocationStub)});
+    renodx::utils::detour::Install(std::array{renodx::utils::detour::Function(&draw_rich_mesh_trampoline, &OnDrawRichMesh)});
   } catch (const std::exception& error) {
-    scene_view_trampoline = nullptr;
-    TurnOffAntiAliasing(std::format("cannot hook CalcSceneView ({}); camera jitter unavailable", error.what()));
+    draw_rich_mesh_trampoline = nullptr;
+    reshade::log::message(reshade::log::level::warning,
+                          std::format("batmanac upscaling: cannot hook DrawRichMesh ({}); moving meshes are matched by draw order", error.what()).c_str());
     return;
   }
   reshade::log::message(reshade::log::level::info,
-                        std::format("batmanac upscaling: CalcSceneView hooked at 0x{:08X}", reinterpret_cast<std::uintptr_t>(match)).c_str());
+                        std::format("batmanac upscaling: DrawRichMesh hooked at 0x{:08X}", reinterpret_cast<std::uintptr_t>(draw_rich_mesh)).c_str());
 }
 
 static void OnDestroyDevice(reshade::api::device* device) {
@@ -1079,6 +1185,14 @@ static void OnDestroyDevice(reshade::api::device* device) {
     host_watch.awaited_value = 0u;
   }
 
+  if (draw_rich_mesh_trampoline != nullptr) {
+    try {
+      renodx::utils::detour::Uninstall(std::array{renodx::utils::detour::Function(&draw_rich_mesh_trampoline, &OnDrawRichMesh)});
+      draw_rich_mesh_trampoline = nullptr;
+    } catch (const std::exception& error) {
+      reshade::log::message(reshade::log::level::error, std::format("batmanac upscaling: DrawRichMesh unhook failed: {}", error.what()).c_str());
+    }
+  }
   if (scene_view_trampoline == nullptr) return;
   try {
     renodx::utils::detour::Uninstall(std::array{renodx::utils::detour::Function(&scene_view_trampoline, &SceneViewAllocationStub)});
@@ -1161,9 +1275,27 @@ static void OnPresent(
     immediate_context->ClearDepthStencilView(resolve_state.tessellated_surface_dsv, D3D11_CLEAR_DEPTH, 1.f, 0u);
   }
   resolve_state.draw_occurrences.clear();
-  resolve_state.older_uploaded_vertex_buffers = std::move(resolve_state.previous_uploaded_vertex_buffers);
-  resolve_state.previous_uploaded_vertex_buffers = std::move(resolve_state.uploaded_vertex_buffers);
-  resolve_state.uploaded_vertex_buffers.clear();
+  std::erase_if(resolve_state.buffer_uploads, [](const auto& entry) {
+    const auto& [handle, uploads] = entry;
+    return uploads.last + REWRITE_WINDOW < resolve_state.frame_index;
+  });
+  // This frame's static meshes become last frame's; the older records are emptied for reuse, and meshes they held
+  // nothing for are dropped.
+  std::swap(resolve_state.previous_static_objects, resolve_state.static_objects);
+  for (auto entry = resolve_state.static_objects.begin(); entry != resolve_state.static_objects.end();) {
+    auto& [mesh_key, objects] = *entry;
+    if (objects.empty()) {
+      entry = resolve_state.static_objects.erase(entry);
+    } else {
+      objects.clear();
+      ++entry;
+    }
+  }
+  // Constant rows not uploaded in the frame just drawn are dropped.
+  std::erase_if(resolve_state.uploaded_constant_rows, [](const auto& entry) {
+    const auto& [handle, constant_rows] = entry;
+    return constant_rows.frame + 1u < resolve_state.frame_index;
+  });
   // Draws held back in a frame without the first post pass are dropped.
   ClearRecordedDraws(false);
   // Draws not seen for two frames (meshes out of view, unloaded) give back their constant copies.
@@ -1177,18 +1309,37 @@ static void OnPresent(
     }
   }
 #ifndef NDEBUG
-  if (aa_enabled != 0.f && resolve_state.frame_index - resolve_state.last_logged_frame >= 120u) {
+  // The counters cover 120 presents; with anti-aliasing off they are dropped unlogged.
+  if (resolve_state.frame_index - resolve_state.last_logged_frame >= 120u) {
     resolve_state.last_logged_frame = resolve_state.frame_index;
-    reshade::log::message(reshade::log::level::info,
-                          std::format("batmanac upscaling: last 120 frames: {} pass draws, {} resolves ({} after the fog), host wait {:.2f} ms per resolve (max {:.2f}), {} empty-queue reuses, {} scene skips, "
-                                      "max queue {} (at present {}), {} skinned draws with motion, {} without, {} captured draws, {} particle draws replayed after the upscaler, view pairing {} match / {} mismatch / {} position changes (now {}) / {} unread",
-                                      resolve_state.pass_draws, resolve_state.resolves, resolve_state.fog_resolves,
-                                      resolve_state.host_wait_milliseconds / std::max(resolve_state.resolves, 1u), resolve_state.host_wait_max_milliseconds,
-                                      resolve_state.empty_queue_reuses, resolve_state.scene_skips,
-                                      resolve_state.max_queue_size, resolve_state.max_present_queue_size,
-                                      resolve_state.motion_draws, resolve_state.motion_fallbacks, resolve_state.captured_constants.size(), resolve_state.recorded_particle_draws,
-                                      view_pairing.matches, view_pairing.mismatches, view_pairing.position_changes, view_pairing.position, view_pairing.unread)
-                              .c_str());
+    if (aa_enabled != 0.f) {
+      reshade::log::message(reshade::log::level::info,
+                            std::format("batmanac upscaling: last 120 frames: {} pass draws, {} resolves ({} after the fog), host wait {:.2f} ms per resolve (max {:.2f}), {} empty-queue reuses, {} scene skips, "
+                                        "max queue {} (at present {}), {} moving draws with motion, {} without, {} captured draws, {} particle draws replayed after the upscaler, view pairing {} match / {} mismatch / {} position changes (now {}) / {} unread",
+                                        resolve_state.pass_draws, resolve_state.resolves, resolve_state.fog_resolves,
+                                        resolve_state.host_wait_milliseconds / std::max(resolve_state.resolves, 1u), resolve_state.host_wait_max_milliseconds,
+                                        resolve_state.empty_queue_reuses, resolve_state.scene_skips,
+                                        resolve_state.max_queue_size, resolve_state.max_present_queue_size,
+                                        resolve_state.motion_draws, resolve_state.motion_fallbacks, resolve_state.captured_constants.size(), resolve_state.recorded_particle_draws,
+                                        view_pairing.matches, view_pairing.mismatches, view_pairing.position_changes, view_pairing.position, view_pairing.unread)
+                                .c_str());
+      std::string skips;
+      for (std::size_t index = 0u; index < resolve_state.skips.size(); ++index) {
+        if (resolve_state.skips[index] != 0u) {
+          skips += std::format("{}{} {}", (skips.empty() ? "" : "; "), resolve_state.skips[index], SKIP_INFO[index].text);
+        }
+      }
+      reshade::log::message(reshade::log::level::info, std::format("batmanac skips, last 120 frames: {}", (skips.empty() ? "none" : skips)).c_str());
+      const double camera_distance = std::sqrt(resolve_state.static_camera[0] * resolve_state.static_camera[0] + resolve_state.static_camera[1] * resolve_state.static_camera[1]
+                                               + resolve_state.static_camera[2] * resolve_state.static_camera[2]);
+      reshade::log::message(reshade::log::level::info,
+                            std::format("batmanac static meshes, last 120 frames: {} seen moved ({} moved twice in a row), distance mean {:.4f} max {:.4f}, still within {:.4f}, camera {:.0f} from the origin; "
+                                        "non-tessellated CPU-built draws: {} reaching capture, {} with last frame's positions",
+                                        resolve_state.static_moves, resolve_state.static_routes,
+                                        resolve_state.static_move_sum / std::max(resolve_state.static_moves, 1u), resolve_state.static_move_max,
+                                        resolve_state.static_same_position, camera_distance, resolve_state.cpu_built_captures, resolve_state.cpu_built_with_history)
+                                .c_str());
+    }
     resolve_state.pass_draws = 0u;
     resolve_state.resolves = 0u;
     resolve_state.fog_resolves = 0u;
@@ -1205,6 +1356,13 @@ static void OnPresent(
     resolve_state.motion_draws = 0u;
     resolve_state.motion_fallbacks = 0u;
     resolve_state.recorded_particle_draws = 0u;
+    resolve_state.skips = {};
+    resolve_state.static_moves = 0u;
+    resolve_state.static_routes = 0u;
+    resolve_state.static_move_sum = 0.0;
+    resolve_state.static_move_max = 0.0;
+    resolve_state.cpu_built_captures = 0u;
+    resolve_state.cpu_built_with_history = 0u;
   }
 #endif
 

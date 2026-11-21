@@ -222,7 +222,8 @@ struct FsrUpscaler {
       Fail("cannot reset FSR's command list", list_result);
     } else {
       // D3D11's shared textures are in the common state between the two devices.
-      constexpr std::array<SharedTexture, 4> USED = {SharedTexture::COLOR, SharedTexture::DEPTH, SharedTexture::MOTION_VECTORS, SharedTexture::OUTPUT};
+      constexpr std::array<SharedTexture, 5> USED = {SharedTexture::COLOR, SharedTexture::DEPTH, SharedTexture::MOTION_VECTORS, SharedTexture::BIAS_CURRENT_COLOR_MASK,
+                                                     SharedTexture::OUTPUT};
       std::array<D3D12_RESOURCE_BARRIER, USED.size()> barriers = {};
       for (std::uint32_t i = 0u; i < USED.size(); ++i) {
         barriers[i] = {
@@ -243,6 +244,9 @@ struct FsrUpscaler {
           .color = ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::COLOR)], FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .depth = ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::DEPTH)], FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .motionVectors = ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::MOTION_VECTORS)], FFX_API_RESOURCE_STATE_COMPUTE_READ),
+          // Moving meshes without motion of their own (a mesh's first frames, a rope whose vertex count changes): FSR relies
+          // on the current frame there instead of reprojecting history with the camera's motion.
+          .reactive = ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::BIAS_CURRENT_COLOR_MASK)], FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .output = ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::OUTPUT)], FFX_API_RESOURCE_STATE_UNORDERED_ACCESS),
           // FSR takes the image's shift as it is.
           .jitterOffset = {.x = block.jitter_x, .y = block.jitter_y},
