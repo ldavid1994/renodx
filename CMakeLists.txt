@@ -176,7 +176,7 @@ function(build_shader_target ADDON ADDON_PATH)
       continue()
     endif()
 
-    string(REGEX MATCH "(.*)\\.([pcv]s_[0-9]_[0-9x])\\.hlsl$" _ ${FILENAME})
+    string(REGEX MATCH "(.*)\\.([pcvdgh]s_[0-9]_[0-9x])\\.hlsl$" _ ${FILENAME})
     set(SHADER_NAME ${CMAKE_MATCH_1})
     set(SHADER_TARGET ${CMAKE_MATCH_2})
     if(SHADER_NAME)
