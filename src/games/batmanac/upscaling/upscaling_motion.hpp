@@ -154,9 +154,10 @@ static void DrawBatchedMotion(ID3D11DeviceContext* context) {
   context->VSSetConstantBuffers(1u, 1u, &resolve_state.batch_view);
   context->VSSetConstantBuffers(11u, 1u, &resolve_state.batch_previous_view);
   ID3D11DepthStencilView* bound_depth_view = nullptr;
-  // Draws without last frame's positions mark only their mask, first, so motion drawn at the same depth wins.
+  // Draws without last frame's positions mark their mask and depth without motion, first, so motion drawn at the same
+  // depth wins.
   for (const bool masks : {true, false}) {
-    context->PSSetShader(masks ? resolve_state.character_mask_shader : resolve_state.motion_pixel_shader, nullptr, 0u);
+    context->PSSetShader(masks ? resolve_state.batched_mask_shader : resolve_state.motion_pixel_shader, nullptr, 0u);
     for (const MotionBatch& batch : resolve_state.motion_batches) {
       if (std::none_of(batch.objects.begin(), batch.objects.end(), [&](const MotionObject& object) { return (object.previous == nullptr) == masks; })) continue;
       if (batch.depth_view != bound_depth_view) {
@@ -214,6 +215,7 @@ static void ReleaseCharacterTargets() {
   };
   release(&resolve_state.character_mask_depth_state);
   release(&resolve_state.character_mask_shader);
+  release(&resolve_state.batched_mask_shader);
   release(&resolve_state.character_mask_srv);
   release(&resolve_state.character_mask_rtv);
   release(&resolve_state.character_mask);
@@ -685,6 +687,7 @@ template <typename IssueDraw>
                          && SUCCEEDED(device->CreateRenderTargetView(resolve_state.character_mask, nullptr, &resolve_state.character_mask_rtv))
                          && SUCCEEDED(device->CreateShaderResourceView(resolve_state.character_mask, nullptr, &resolve_state.character_mask_srv))
                          && SUCCEEDED(device->CreatePixelShader(__upscaling_character_mask.data(), __upscaling_character_mask.size(), nullptr, &resolve_state.character_mask_shader))
+                         && SUCCEEDED(device->CreatePixelShader(__upscaling_batched_mask.data(), __upscaling_batched_mask.size(), nullptr, &resolve_state.batched_mask_shader))
                          && SUCCEEDED(device->CreateDepthStencilState(&depth_state_desc, &resolve_state.character_mask_depth_state))
                          && SUCCEEDED(device->CreateTexture2D(&motion_desc, nullptr, &resolve_state.character_motion))
                          && SUCCEEDED(device->CreateRenderTargetView(resolve_state.character_motion, nullptr, &resolve_state.character_motion_rtv))
@@ -965,6 +968,14 @@ template <typename IssueDraw>
         const HRESULT statistics_result = context->GetData(captured.tessellated_statistics, &statistics, sizeof(statistics), D3D11_ASYNC_GETDATA_DONOTFLUSH);
         if (statistics_result == S_OK) {
           captured.statistics_pending = false;
+#ifndef NDEBUG
+          if (captured.tessellated_bytes != 0u) {
+            const double fill = static_cast<double>(statistics.PrimitivesStorageNeeded * TRIANGLE_BYTES) / captured.tessellated_bytes;
+            resolve_state.tessellated_fill_min = (resolve_state.tessellated_measures == 0u ? fill : std::min(resolve_state.tessellated_fill_min, fill));
+            resolve_state.tessellated_fill_max = std::max(resolve_state.tessellated_fill_max, fill);
+            ++resolve_state.tessellated_measures;
+          }
+#endif
           if (statistics.PrimitivesStorageNeeded > statistics.NumPrimitivesWritten) {
             // Twice that, for a mesh that tessellates finer as it comes closer.
             wanted_bytes = std::max(wanted_bytes, static_cast<UINT>(std::min<UINT64>(statistics.PrimitivesStorageNeeded * TRIANGLE_BYTES * 2u, UINT_MAX / 2u)));
@@ -1176,8 +1187,8 @@ template <typename IssueDraw>
         captured.latest_positions = 1u - captured.latest_positions;
         captured.positions_frame = resolve_state.frame_index;
       }
-      // A draw without last frame's positions marks only its mask, batched with the motion so that later draws in front
-      // hide it as they hide motion.
+      // A draw without last frame's positions marks its mask and depth without motion, batched with the motion so that
+      // later draws in front hide it as they hide motion.
       batched = has_previous || takes_mask;
       if (batched) {
         // The batch's view pair, from its first draw with motion: masks need none.

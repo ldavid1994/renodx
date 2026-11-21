@@ -1,5 +1,6 @@
-// Marks the pixels of a skinned draw in the character mask; with the motion targets bound, also marks their motion
-// unknown and their depth not captured, so an earlier character's data underneath is not reused.
+// Marks the pixels of a skinned draw in the character mask at the draw; with the motion targets bound, also marks their
+// motion unknown and their depth not captured, so an earlier character's data underneath is not reused. Walls drawn
+// later don't cover the mask, so the scene's depth stays the one used there.
 
 #include "../shared.h"
 

@@ -8,7 +8,8 @@
 Texture2D<float> character_mask_texture : register(t1);
 // Skinned draws: previous minus current NDC; CHARACTER_MOTION_UNKNOWN where none was captured.
 Texture2D<float2> character_motion_texture : register(t2);
-// Device depth of skinned draws with motion, 0 elsewhere: their materials write other data into the scene alpha.
+// Device depth of the moving draws in the end-of-frame batch, 0 elsewhere: their materials write other data into the
+// scene alpha.
 Texture2D<float> character_depth_texture : register(t3);
 // The scene alpha accumulated up to the previous frame, at unjittered pixel centers.
 Texture2D<float> depth_history_texture : register(t4);

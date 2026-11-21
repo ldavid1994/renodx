@@ -1488,6 +1488,7 @@ static void OnDestroyDevice(reshade::api::device* device) {
   resolve_state = {};
   aa_resolving.store(false);
   dlss_available = true;
+  particle_replay = true;
   // The last answer is read while the watcher can still free the GPU from a host that does not give it; a host ended
   // for it has exited before the watcher is stopped, so the watcher sees the exit.
   ReadHostAnswer(1000u);
@@ -1709,6 +1710,25 @@ static void OnPresent(
                                         resolve_state.static_move_sum / std::max(resolve_state.static_moves, 1u), resolve_state.static_move_max,
                                         resolve_state.static_same_position, camera_distance, resolve_state.cpu_built_captures, resolve_state.cpu_built_with_history)
                                 .c_str());
+      std::size_t tessellated_pairs = 0u;
+      std::uint64_t tessellated_bytes = 0u;
+      std::uint64_t largest_pair_bytes = 0u;
+      for (const auto& [draw_key, captured] : resolve_state.captured_constants) {
+        if (captured.tessellated_positions[0] == nullptr) continue;
+        const std::uint64_t pair_bytes = 2u * static_cast<std::uint64_t>(captured.tessellated_bytes);
+        ++tessellated_pairs;
+        tessellated_bytes += pair_bytes;
+        largest_pair_bytes = std::max(largest_pair_bytes, pair_bytes);
+      }
+      constexpr double MIB = 1024.0 * 1024.0;
+      const std::string fill = (resolve_state.tessellated_measures == 0u
+                                    ? std::string("none read")
+                                    : std::format("{} read, needed {:.0f}-{:.0f}% of a buffer", resolve_state.tessellated_measures,
+                                                  resolve_state.tessellated_fill_min * 100.0, resolve_state.tessellated_fill_max * 100.0));
+      reshade::log::message(reshade::log::level::info,
+                            std::format("batmanac tessellated positions: {} pairs, {:.1f} MiB, largest pair {:.1f} MiB; statistics in the last 120 frames: {}",
+                                        tessellated_pairs, tessellated_bytes / MIB, largest_pair_bytes / MIB, fill)
+                                .c_str());
     }
     resolve_state.pass_draws = 0u;
     resolve_state.resolves = 0u;
@@ -1733,6 +1753,9 @@ static void OnPresent(
     resolve_state.static_move_max = 0.0;
     resolve_state.cpu_built_captures = 0u;
     resolve_state.cpu_built_with_history = 0u;
+    resolve_state.tessellated_measures = 0u;
+    resolve_state.tessellated_fill_min = 0.0;
+    resolve_state.tessellated_fill_max = 0.0;
   }
 #endif
 

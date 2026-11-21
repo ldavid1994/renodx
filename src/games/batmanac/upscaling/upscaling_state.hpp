@@ -131,7 +131,7 @@ static void ReleaseCapturedConstants(CapturedConstants* captured) {
 // A non-tessellated draw's streamed-out clip positions: this frame's and last frame's.
 struct MotionObject {
   ID3D11Buffer* current = nullptr;
-  // Null for a draw without last frame's positions, which marks only its mask.
+  // Null for a draw without last frame's positions, which marks its mask and depth without motion.
   ID3D11Buffer* previous = nullptr;
 };
 
@@ -292,12 +292,18 @@ struct ResolveState {
   double static_move_max = 0.0;
   std::uint32_t cpu_built_captures = 0u;
   std::uint32_t cpu_built_with_history = 0u;
+  // Debug log: stream-out statistics read for tessellated position buffers, and the smallest and largest share of a
+  // buffer's bytes the tessellation needed.
+  std::uint32_t tessellated_measures = 0u;
+  double tessellated_fill_min = 0.0;
+  double tessellated_fill_max = 0.0;
   std::uint32_t recorded_particle_draws = 0u;
   // Per-object motion of skinned draws: previous minus current NDC, cleared to CHARACTER_MOTION_UNKNOWN.
   ID3D11Texture2D* character_motion = nullptr;
   ID3D11RenderTargetView* character_motion_rtv = nullptr;
   ID3D11ShaderResourceView* character_motion_srv = nullptr;
-  // Device depth of skinned draws with motion (0 elsewhere): their materials write other data into the scene alpha.
+  // Device depth of the moving draws in the end-of-frame batch (0 elsewhere): their materials write other data into the
+  // scene alpha.
   ID3D11Texture2D* character_depth = nullptr;
   ID3D11RenderTargetView* character_depth_rtv = nullptr;
   ID3D11ShaderResourceView* character_depth_srv = nullptr;
@@ -349,6 +355,7 @@ struct ResolveState {
   ID3D11RenderTargetView* character_mask_rtv = nullptr;
   ID3D11ShaderResourceView* character_mask_srv = nullptr;
   ID3D11PixelShader* character_mask_shader = nullptr;
+  ID3D11PixelShader* batched_mask_shader = nullptr;
   ID3D11DepthStencilState* character_mask_depth_state = nullptr;
   // The patch factors the game's hull shader computed for the tessellated draw in progress; its hull shader copies read
   // them, so that its positions of both frames come from one tessellation.
