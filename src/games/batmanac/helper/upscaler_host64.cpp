@@ -443,9 +443,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
         },
         .pInDepth = textures[static_cast<std::uint32_t>(protocol::SharedTexture::DEPTH)],
         .pInMotionVectors = textures[static_cast<std::uint32_t>(protocol::SharedTexture::MOTION_VECTORS)],
-        // DLSS takes the sample's offset within the pixel: the opposite of the image's shift.
-        .InJitterOffsetX = -block->jitter_x,
-        .InJitterOffsetY = -block->jitter_y,
+        // Like FSR, DLSS takes the shift the jitter gave the image.
+        .InJitterOffsetX = block->jitter_x,
+        .InJitterOffsetY = block->jitter_y,
         .InRenderSubrectDimensions = {.Width = block->width, .Height = block->height},
         .InReset = static_cast<int>(block->reset),
         .InMVScaleX = block->motion_vector_scale_x,
