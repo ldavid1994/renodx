@@ -105,7 +105,7 @@ __declspec(naked) static void SceneViewAllocationStub() {
 }
 
 static void DestroyOutputs(reshade::api::device* device) {
-  for (auto* targets : {&resolve_state.outputs, &resolve_state.depth_history}) {
+  for (auto* targets : {&resolve_state.outputs, &resolve_state.depth_history, &resolve_state.color_history}) {
     for (auto& item : *targets) {
       if (item.srv.handle != 0u) {
         device->destroy_resource_view(item.srv);
@@ -127,8 +127,8 @@ static void DestroyOutputs(reshade::api::device* device) {
   resolve_state.height = 0u;
 }
 
-constexpr UINT UPSCALING_SHADER_RESOURCES = 5u;
-constexpr UINT UPSCALING_UNORDERED_ACCESSES = 6u;
+constexpr UINT UPSCALING_SHADER_RESOURCES = 6u;
+constexpr UINT UPSCALING_UNORDERED_ACCESSES = 7u;
 
 // scene_srv: a view of the scene, or null when the scene is the bound render target (it is then unbound and read through
 // a cached view).
@@ -205,15 +205,23 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
   }
 
   bool history_valid = resolve_state.last_resolve_frame + 1u == resolve_state.frame_index;
+#ifndef NDEBUG
+  // The upscaler's history built from motion without the camera's does not hold for the full motion, nor the other way.
+  if (const bool upscaler_gets_tracked_motion = (shader_injection->custom_dlaa_debug_view == CUSTOM_DLAA_DEBUG_VIEW_UPSCALER_TRACKED_MOTION);
+      upscaler_gets_tracked_motion != resolve_state.upscaler_got_tracked_motion) {
+    resolve_state.upscaler_got_tracked_motion = upscaler_gets_tracked_motion;
+    history_valid = false;
+  }
+#endif
   if (resolve_state.width != scene_desc.texture.width || resolve_state.height != scene_desc.texture.height) {
     DestroyOutputs(device);
-    auto create_targets = [&](std::array<ComputeTarget, 2>* targets, reshade::api::format format) {
+    auto create_targets = [&](std::span<ComputeTarget> targets, reshade::api::format format) {
       const reshade::api::resource_desc target_desc(
           scene_desc.texture.width, scene_desc.texture.height, 1u, 1u, format, 1u,
           reshade::api::memory_heap::gpu_only,
           reshade::api::resource_usage::shader_resource | reshade::api::resource_usage::unordered_access | reshade::api::resource_usage::copy_source
               | reshade::api::resource_usage::copy_dest);
-      for (auto& item : *targets) {
+      for (auto& item : targets) {
         if (!device->create_resource(target_desc, nullptr, reshade::api::resource_usage::shader_resource, &item.resource)
             || !device->create_resource_view(item.resource, reshade::api::resource_usage::shader_resource, reshade::api::resource_view_desc(format), &item.srv)
             || !device->create_resource_view(item.resource, reshade::api::resource_usage::unordered_access, reshade::api::resource_view_desc(format), &item.uav)) {
@@ -222,17 +230,30 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
       }
       return true;
     };
-    if (!create_targets(&resolve_state.outputs, scene_desc.texture.format)) {
+    if (!create_targets(std::span(resolve_state.outputs).first(1u), scene_desc.texture.format)) {
       DestroyOutputs(device);
       TurnOffAntiAliasing("cannot create the output textures");
       return false;
     }
     // Half precision, as the scene's alpha is.
-    if (!create_targets(&resolve_state.depth_history, reshade::api::format::r16_float)) {
+    if (!create_targets(resolve_state.depth_history, reshade::api::format::r16_float)) {
       DestroyOutputs(device);
       TurnOffAntiAliasing("cannot create the depth history textures");
       return false;
     }
+#ifndef NDEBUG
+    if (!create_targets(resolve_state.color_history, scene_desc.texture.format)) {
+      DestroyOutputs(device);
+      TurnOffAntiAliasing("cannot create the color history textures");
+      return false;
+    }
+    // In the swap chain's encoding, copied over the finished frame at present.
+    if (!create_targets(std::span(resolve_state.outputs).last(1u), reshade::api::format::r10g10b10a2_unorm)) {
+      DestroyOutputs(device);
+      TurnOffAntiAliasing("cannot create the debug view texture");
+      return false;
+    }
+#endif
     resolve_state.width = scene_desc.texture.width;
     resolve_state.height = scene_desc.texture.height;
     history_valid = false;
@@ -255,6 +276,7 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
   // enters the float math, so distant surfaces keep precise motion.
   const Matrix4d previous_view_projection = multiply(resolve_state.previous_view.view_matrix.m, resolve_state.previous_view.projection_matrix.m);
   const std::array<float, 16> current_projection = current_view.projection_matrix.m;
+  const std::array<float, 2> previous_jitter_pixels = resolve_state.previous_view.jitter_pixels;
   resolve_state.previous_view = current_view;
 
   // Gauss-Jordan inverse with partial pivoting.
@@ -319,6 +341,7 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
       .character_mask_valid = (resolve_state.character_mask_srv != nullptr ? 1.f : 0.f),
       .jitter_pixels = current_view.jitter_pixels,
       .depth_history_valid = (history_valid ? 1.f : 0.f),
+      .previous_jitter_pixels = previous_jitter_pixels,
   };
   for (int i = 0; i < 16; ++i) {
     constants.view_to_previous_clip[i] = static_cast<float>(view_to_previous[i]);
@@ -375,8 +398,10 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
 
   const ComputeTarget& composite_output = resolve_state.outputs[0];
   const ComputeTarget& debug_output = resolve_state.outputs[1];
-  const ComputeTarget& depth_history_input = resolve_state.depth_history[resolve_state.depth_history_index ^ 1u];
-  const ComputeTarget& depth_history_output = resolve_state.depth_history[resolve_state.depth_history_index];
+  const ComputeTarget& depth_history_input = resolve_state.depth_history[resolve_state.history_index ^ 1u];
+  const ComputeTarget& depth_history_output = resolve_state.depth_history[resolve_state.history_index];
+  const ComputeTarget& color_history_input = resolve_state.color_history[resolve_state.history_index ^ 1u];
+  const ComputeTarget& color_history_output = resolve_state.color_history[resolve_state.history_index];
   auto native_view = [](IUnknown* view) { return reshade::api::resource_view{reinterpret_cast<std::uintptr_t>(view)}; };
   auto dispatch = [&](reshade::api::pipeline pipeline, const std::array<reshade::api::resource_view, UPSCALING_SHADER_RESOURCES>& shader_resources,
                       const std::array<reshade::api::resource_view, UPSCALING_UNORDERED_ACCESSES>& unordered_accesses) {
@@ -412,14 +437,15 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
   }
   const bool resolved = RunUpscaler(current_view, history_valid, [&]() { dispatch(resolve_state.prepare_pipeline,
                                                                                   {scene_srv, native_view(resolve_state.character_mask_srv), native_view(resolve_state.character_motion_srv),
-                                                                                   native_view(resolve_state.character_depth_srv), depth_history_input.srv},
+                                                                                   native_view(resolve_state.character_depth_srv), depth_history_input.srv, color_history_input.srv},
                                                                                   {native_view(host_link.depth_uav), native_view(host_link.motion_vector_uav), native_view(host_link.bias_mask_uav),
-                                                                                   native_view(host_link.color_uav), debug_output.uav, depth_history_output.uav}); }, [&]() {
+                                                                                   native_view(host_link.color_uav), debug_output.uav, depth_history_output.uav, color_history_output.uav}); }, [&]() {
     if (!scene_is_target) {
       dispatch(resolve_state.composite_pipeline,
-               {scene_srv, native_view(host_link.output_srv), depth_history_output.srv, reshade::api::resource_view{0}, reshade::api::resource_view{0}},
+               {scene_srv, native_view(host_link.output_srv), depth_history_output.srv, reshade::api::resource_view{0}, reshade::api::resource_view{0},
+                reshade::api::resource_view{0}},
                {composite_output.uav, reshade::api::resource_view{0}, reshade::api::resource_view{0}, reshade::api::resource_view{0}, reshade::api::resource_view{0},
-                reshade::api::resource_view{0}});
+                reshade::api::resource_view{0}, reshade::api::resource_view{0}});
       return;
     }
     ID3D11BlendState* saved_blend_state = nullptr;
@@ -526,13 +552,9 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
 
   if (!scene_is_target) {
     resolve_state.composite_output_frame = resolve_state.frame_index;
-  }
-  if (shader_injection->custom_dlaa_debug_view != 0.f) {
-    cmd_list->copy_resource(debug_output.resource, scene);
-  } else if (!scene_is_target) {
     cmd_list->copy_resource(composite_output.resource, scene);
   }
-  resolve_state.depth_history_index ^= 1u;
+  resolve_state.history_index ^= 1u;
   resolve_state.last_resolve_frame = resolve_state.frame_index;
   ++resolve_state.resolves;
   return true;
@@ -1541,6 +1563,27 @@ static void OnPresent(
     const reshade::api::rect* dirty_rects) {
   if (swapchain->get_device() != game_device) return;
   const reshade::api::resource_desc back_buffer_desc = swapchain->get_device()->get_resource_desc(swapchain->get_current_back_buffer());
+#ifndef NDEBUG
+  // A debug view replaces the finished frame, after the game's post passes and the HUD. The swap chain proxy registers its
+  // present event first, so the back buffer already holds its HDR10 output.
+  if (shader_injection->custom_dlaa_debug_view != 0.f && shader_injection->custom_dlaa_debug_view != CUSTOM_DLAA_DEBUG_VIEW_UPSCALER_TRACKED_MOTION
+      && resolve_state.last_resolve_frame == resolve_state.frame_index) {
+    const ComputeTarget& debug_output = resolve_state.outputs[1];
+    if (back_buffer_desc.texture.format == reshade::api::format::r10g10b10a2_unorm) {
+      const reshade::api::subresource_box region = {
+          .right = std::min(back_buffer_desc.texture.width, resolve_state.width),
+          .bottom = std::min(back_buffer_desc.texture.height, resolve_state.height),
+          .back = 1u};
+      queue->get_immediate_command_list()->copy_texture_region(debug_output.resource, 0u, &region, swapchain->get_current_back_buffer(), 0u, nullptr);
+    } else if (!resolve_state.debug_view_format_logged) {
+      resolve_state.debug_view_format_logged = true;
+      reshade::log::message(reshade::log::level::error,
+                            std::format("batmanac upscaling: debug view not shown: the back buffer format is {}, not R10G10B10A2_UNORM",
+                                        static_cast<std::uint32_t>(back_buffer_desc.texture.format))
+                                .c_str());
+    }
+  }
+#endif
   ++resolve_state.frame_index;
   aa_resolving.store(resolve_state.last_resolve_frame != UINT64_MAX && resolve_state.last_resolve_frame + 2u >= resolve_state.frame_index);
   auto* immediate_context = reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native());

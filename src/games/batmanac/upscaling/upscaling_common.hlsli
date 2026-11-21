@@ -16,4 +16,6 @@ cbuffer upscaling_constants : register(b0) {
   float2 jitter_pixels;
   // 1 when the depth history holds the previous resolved frame.
   float depth_history_valid;
+  // jitter_pixels of the previous resolved frame.
+  float2 previous_jitter_pixels;
 };

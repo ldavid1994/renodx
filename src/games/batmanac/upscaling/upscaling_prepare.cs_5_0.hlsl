@@ -12,13 +12,17 @@ Texture2D<float2> character_motion_texture : register(t2);
 Texture2D<float> character_depth_texture : register(t3);
 // The scene alpha accumulated up to the previous frame, at unjittered pixel centers.
 Texture2D<float> depth_history_texture : register(t4);
+// The previous frame's color input, for the warp error view; bound only in builds with the debug views.
+Texture2D<float3> color_history_texture : register(t5);
 RWTexture2D<float> depth_output : register(u0);
 RWTexture2D<float2> motion_vector_output : register(u1);
 RWTexture2D<float> bias_mask_output : register(u2);
 RWTexture2D<float4> color_output : register(u3);
-// Replaces the upscaler's output on screen while a debug view is selected.
+// Replaces the finished frame while a debug view is selected: HDR10 (PQ, BT.2020), as the swap chain.
 RWTexture2D<float4> debug_output : register(u4);
 RWTexture2D<float> depth_history_output : register(u5);
+// Writes to it are dropped where it is unbound.
+RWTexture2D<float4> color_history_output : register(u6);
 
 // Debug views: hue is the direction, brightness the length (full at full_length pixels).
 float3 MotionColor(float2 pixels, float full_length) {
@@ -42,6 +46,7 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
   // DLSS turns non-finite or negative input into black blotches around very bright effects.
   const float3 scene_color = (isfinite(scene.rgb) ? max(0.f, scene.rgb) : 0.f);
   color_output[pixel] = float4(scene_color, 1.f);
+  color_history_output[pixel] = float4(scene_color, 1.f);
 
   // Moving draws' own motion and device depth.
   const float2 character_ndc_motion = character_motion_texture.Load(int3(pixel, 0));
@@ -75,7 +80,7 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
     // motion (as if static) is closer than none.
     motion = (has_character_motion ? character_ndc_motion * float2(0.5f, -0.5f) * screen_size : camera_motion);
   }
-  motion_vector_output[pixel] = motion;
+  motion_vector_output[pixel] = (CUSTOM_DLAA_DEBUG_VIEW == CUSTOM_DLAA_DEBUG_VIEW_UPSCALER_TRACKED_MOTION ? motion - camera_motion : motion);
   bias_mask_output[pixel] = ((is_character && !has_character_motion) ? 1.f : 0.f);
 
   // The later passes read depth from the scene alpha, where an edge pixel switches between near and far with the jitter;
@@ -97,9 +102,11 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
     accumulated_alpha = lerp(history, scene.a, 0.1f);
   }
   depth_history_output[pixel] = accumulated_alpha;
-  if (CUSTOM_DLAA_DEBUG_VIEW == 0.f) return;
+  if (CUSTOM_DLAA_DEBUG_VIEW == 0.f || CUSTOM_DLAA_DEBUG_VIEW == CUSTOM_DLAA_DEBUG_VIEW_UPSCALER_TRACKED_MOTION) return;
 
   const float3 dimmed_scene = scene_color * 0.1f;
+  // The motion as DLSS and FSR read it from the half-precision motion texture.
+  const float2 handed_motion = f16tof32(f32tof16(motion));
   float3 output_color = dimmed_scene;
   if (CUSTOM_DLAA_DEBUG_VIEW == 1.f) {
     // Motion handed to DLSS, full at 16 pixels.
@@ -111,6 +118,33 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
     } else if (is_character) {
       output_color = float3(1.f, 0.f, 0.f);
     }
+  } else if (CUSTOM_DLAA_DEBUG_VIEW == 3.f) {
+    // The motion handed to DLSS in pixels: red x, green y; negative axes show black.
+    output_color = float3(max(handed_motion, 0.f), 0.f);
+  } else if (CUSTOM_DLAA_DEBUG_VIEW == 4.f && depth_history_valid != 0.f) {
+    // The previous input where the motion says this pixel's surface was (each image shifted by its own jitter) against this
+    // frame's: black where the motion is right; blue off screen, which spans texel indices [-0.5, size - 0.5].
+    const float2 previous_pixel = float2(pixel) + handed_motion - jitter_pixels + previous_jitter_pixels;
+    if (all(previous_pixel >= -0.5f) && all(previous_pixel <= screen_size - 0.5f)) {
+      const float2 sample_pixel = clamp(previous_pixel, 0.f, screen_size - 1.f);
+      const int2 base = int2(floor(sample_pixel));
+      const float2 weight = sample_pixel - float2(base);
+      const int2 last_pixel = int2(width, height) - 1;
+      const float3 previous_color =
+          lerp(lerp(color_history_texture.Load(int3(base, 0)), color_history_texture.Load(int3(min(base + int2(1, 0), last_pixel), 0)), weight.x),
+               lerp(color_history_texture.Load(int3(min(base + int2(0, 1), last_pixel), 0)), color_history_texture.Load(int3(min(base + 1, last_pixel), 0)), weight.x),
+               weight.y);
+      output_color = abs(previous_color / (1.f + previous_color) - scene_color / (1.f + scene_color)) * 4.f;
+    } else {
+      output_color = float3(0.f, 0.f, 0.25f);
+    }
+  } else if (CUSTOM_DLAA_DEBUG_VIEW == 5.f) {
+    // The motion handed to DLSS without the camera's, in pixels: red |x|, green |y|; black on static and untracked surfaces.
+    output_color = float3(abs(motion - camera_motion), 0.f);
+  } else if (CUSTOM_DLAA_DEBUG_VIEW == 6.f) {
+    // Red wherever the motion differs from the camera's: the surfaces with motion of their own.
+    output_color = float3((any(motion != camera_motion) ? 1.f : 0.f), 0.f, 0.f);
   }
-  debug_output[pixel] = float4(output_color, accumulated_alpha);
+  // 1 is Graphics White, as the HUD's white.
+  debug_output[pixel] = float4(renodx::color::pq::EncodeSafe(renodx::color::bt2020::from::BT709(output_color), RENODX_GRAPHICS_WHITE_NITS), 1.f);
 }

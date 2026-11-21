@@ -562,7 +562,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .default_value = 0.f,
             .label = "DLAA Debug View",
             .section = "Anti-Aliasing",
-            .labels = {"Off", "Motion Vectors", "Character Motion"},
+            .labels = {"Off", "Motion Vectors", "Character Motion", "Raw Motion", "Warp Error", "Tracked Motion", "Dynamic Objects", "Upscaler Gets Tracked Motion"},
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f; },
         });
 #endif

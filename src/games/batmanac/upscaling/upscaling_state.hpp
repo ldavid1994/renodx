@@ -234,12 +234,20 @@ constexpr std::array<SkipInfo, static_cast<std::size_t>(Skip::COUNT)> SKIP_INFO 
 
 // Render-thread state of the upscaling pass.
 struct ResolveState {
-  // The composite copied over a scene read through a view of the game's, and the debug view's output.
+  // The composite copied over a scene read through a view of the game's, and the debug view's output (HDR10, created only
+  // in builds with the debug views).
   std::array<ComputeTarget, 2> outputs = {};
   // The scene alpha accumulated over the jittered frames, written back over the scene's alpha by the composite: each resolve
-  // reads depth_history[depth_history_index ^ 1] and writes depth_history[depth_history_index].
+  // reads depth_history[history_index ^ 1] and writes depth_history[history_index].
   std::array<ComputeTarget, 2> depth_history = {};
-  std::uint32_t depth_history_index = 0u;
+  // The color input of each resolve, read and written like depth_history; created only in builds with the warp error
+  // debug view.
+  std::array<ComputeTarget, 2> color_history = {};
+  std::uint32_t history_index = 0u;
+  // The debug view needs an HDR10 back buffer; another format is logged once.
+  bool debug_view_format_logged = false;
+  // The last resolve handed the upscaler the motion without the camera's (a debug view).
+  bool upscaler_got_tracked_motion = false;
   // Last frame the composite went through outputs[0] (a frame whose scene was not the bound render target).
   std::uint64_t composite_output_frame = UINT64_MAX;
   std::uint32_t width = 0u;
@@ -357,6 +365,7 @@ struct UpscalingConstants {
   float character_mask_valid = 0.f;
   std::array<float, 2> jitter_pixels = {};
   float depth_history_valid = 0.f;
+  std::array<float, 2> previous_jitter_pixels = {};
 };
 
 constexpr std::uint32_t SCENE_DEPTH_TO_VIEW_DISTANCE_PS = 0x4FC5495Eu;
