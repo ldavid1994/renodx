@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <bitset>
 #include <cassert>
 #include <climits>
 #include <cmath>
@@ -123,7 +125,7 @@ static void DestroyOutputs(reshade::api::device* device) {
   resolve_state.height = 0u;
 }
 
-constexpr UINT UPSCALING_SHADER_RESOURCES = 6u;
+constexpr UINT UPSCALING_SHADER_RESOURCES = 4u;
 
 // scene_srv: a view of the scene, or null when the scene is the bound render target (it is then unbound and read through
 // a cached view).
@@ -396,14 +398,12 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
   }
   const bool resolved = RunUpscaler(current_view, history_valid, [&]() { dispatch(resolve_state.prepare_pipeline,
                                                                                   {scene_srv, native_view(resolve_state.character_mask_srv), native_view(resolve_state.character_motion_srv),
-                                                                                   native_view(resolve_state.character_depth_srv), native_view(resolve_state.tessellated_motion_srv),
-                                                                                   native_view(resolve_state.tessellated_depth_srv)},
+                                                                                   native_view(resolve_state.character_depth_srv)},
                                                                                   {native_view(host_link.depth_uav), native_view(host_link.motion_vector_uav), native_view(host_link.bias_mask_uav),
                                                                                    native_view(host_link.color_uav), debug_output.uav}); }, [&]() {
     if (!scene_is_target) {
       dispatch(resolve_state.composite_pipeline,
-               {scene_srv, native_view(host_link.output_srv), reshade::api::resource_view{0}, reshade::api::resource_view{0}, reshade::api::resource_view{0},
-                reshade::api::resource_view{0}},
+               {scene_srv, native_view(host_link.output_srv), reshade::api::resource_view{0}, reshade::api::resource_view{0}},
                {composite_output.uav, reshade::api::resource_view{0}, reshade::api::resource_view{0}, reshade::api::resource_view{0}, reshade::api::resource_view{0}});
       return;
     }
@@ -920,54 +920,345 @@ static void OnInitPipeline(
     uint32_t subobject_count,
     const reshade::api::pipeline_subobject* subobjects,
     reshade::api::pipeline pipeline) {
-  // dcl_constantbuffer cb3[N], dynamicIndexed: the bone palette of skinned meshes, sized by the mesh's bone count.
-  constexpr std::array<std::uint32_t, 3> BONE_PALETTE_DECLARATION = {0x04000859u, 0x00208E46u, 3u};
-  // dcl_constantbuffer cb7[N], immediateIndexed, N >= 4: a static mesh's local-to-world rows and more.
-  constexpr std::array<std::uint32_t, 3> OBJECT_TRANSFORM_DECLARATION = {0x04000059u, 0x00208E46u, 7u};
+  constexpr std::uint32_t DXBC_MAGIC = 0x43425844u;
+  constexpr std::uint32_t SHEX_FOURCC = 0x58454853u;
+  constexpr std::uint32_t SHDR_FOURCC = 0x52444853u;
+  constexpr std::uint32_t ISGN_FOURCC = 0x4E475349u;
+  constexpr std::uint32_t OSGN_FOURCC = 0x4E47534Fu;
+  constexpr std::uint32_t PCSG_FOURCC = 0x47534350u;
+  // A DXBC container's chunk with its header (fourcc, size in bytes); empty when there is none.
+  auto find_chunk = [](std::span<const std::uint32_t> container, std::uint32_t fourcc) -> std::span<const std::uint32_t> {
+    if (container.size() <= 8u || container[0] != DXBC_MAGIC) return {};
+    for (std::uint32_t chunk = 0u; chunk < container[7] && 8u + chunk < container.size(); ++chunk) {
+      const std::size_t start = container[8u + chunk] / sizeof(std::uint32_t);
+      if (start + 2u > container.size() || container[start] != fourcc) continue;
+      const std::size_t chunk_tokens = 2u + container[start + 1u] / sizeof(std::uint32_t);
+      if (start + chunk_tokens > container.size()) return {};
+      return container.subspan(start, chunk_tokens);
+    }
+    return {};
+  };
+  // Visits a program chunk's instructions (index of the opcode token in the chunk, opcode, length in tokens) while visit
+  // returns true. The chunk header is followed by the program's version and its length in tokens.
+  auto for_each_instruction = [](std::span<const std::uint32_t> program, const auto& visit) {
+    constexpr std::uint32_t CUSTOMDATA_OPCODE = 53u;
+    if (program.size() < 4u) return;
+    const std::size_t program_end = std::min<std::size_t>(program.size(), 2u + program[3]);
+    for (std::size_t t = 4u; t < program_end;) {
+      const std::uint32_t opcode = program[t] & 0x7FFu;
+      std::uint32_t length = (program[t] >> 24u) & 0x7Fu;
+      if (opcode == CUSTOMDATA_OPCODE && t + 1u < program_end) {
+        length = program[t + 1u];
+      }
+      if (length == 0u || t + length > program_end || !visit(t, opcode, length)) return;
+      t += length;
+    }
+  };
+  // A container of the given chunks in order. The runtime checks its checksum: MD5's block function over everything after
+  // the checksum, with the length in bits at the start of the last block and (bits >> 2) | 1 at its end.
+  auto build_container = [](const std::vector<std::span<const std::uint32_t>>& chunks) {
+    std::vector<std::uint32_t> container = {DXBC_MAGIC, 0u, 0u, 0u, 0u, 1u, 0u, static_cast<std::uint32_t>(chunks.size())};
+    std::size_t chunk_offset = container.size() + chunks.size();
+    for (const std::span<const std::uint32_t>& chunk : chunks) {
+      container.push_back(static_cast<std::uint32_t>(chunk_offset * sizeof(std::uint32_t)));
+      chunk_offset += chunk.size();
+    }
+    for (const std::span<const std::uint32_t>& chunk : chunks) {
+      container.insert(container.end(), chunk.begin(), chunk.end());
+    }
+    container[6] = static_cast<std::uint32_t>(container.size() * sizeof(std::uint32_t));
+
+    constexpr std::array<std::uint32_t, 64> SINES = {
+        0xD76AA478u, 0xE8C7B756u, 0x242070DBu, 0xC1BDCEEEu, 0xF57C0FAFu, 0x4787C62Au, 0xA8304613u, 0xFD469501u,
+        0x698098D8u, 0x8B44F7AFu, 0xFFFF5BB1u, 0x895CD7BEu, 0x6B901122u, 0xFD987193u, 0xA679438Eu, 0x49B40821u,
+        0xF61E2562u, 0xC040B340u, 0x265E5A51u, 0xE9B6C7AAu, 0xD62F105Du, 0x02441453u, 0xD8A1E681u, 0xE7D3FBC8u,
+        0x21E1CDE6u, 0xC33707D6u, 0xF4D50D87u, 0x455A14EDu, 0xA9E3E905u, 0xFCEFA3F8u, 0x676F02D9u, 0x8D2A4C8Au,
+        0xFFFA3942u, 0x8771F681u, 0x6D9D6122u, 0xFDE5380Cu, 0xA4BEEA44u, 0x4BDECFA9u, 0xF6BB4B60u, 0xBEBFBC70u,
+        0x289B7EC6u, 0xEAA127FAu, 0xD4EF3085u, 0x04881D05u, 0xD9D4D039u, 0xE6DB99E5u, 0x1FA27CF8u, 0xC4AC5665u,
+        0xF4292244u, 0x432AFF97u, 0xAB9423A7u, 0xFC93A039u, 0x655B59C3u, 0x8F0CCC92u, 0xFFEFF47Du, 0x85845DD1u,
+        0x6FA87E4Fu, 0xFE2CE6E0u, 0xA3014314u, 0x4E0811A1u, 0xF7537E82u, 0xBD3AF235u, 0x2AD7D2BBu, 0xEB86D391u};
+    constexpr std::array<std::array<int, 4>, 4> SHIFTS = {{{7, 12, 17, 22}, {5, 9, 14, 20}, {4, 11, 16, 23}, {6, 10, 15, 21}}};
+    std::array<std::uint32_t, 4> state = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u};
+    auto transform = [&](const std::array<std::uint32_t, 16>& block) {
+      auto [a, b, c, d] = state;
+      for (std::uint32_t i = 0u; i < 64u; ++i) {
+        std::uint32_t mixed = 0u;
+        std::uint32_t word = 0u;
+        switch (i / 16u) {
+          case 0u:
+            mixed = (b & c) | (~b & d);
+            word = i;
+            break;
+          case 1u:
+            mixed = (d & b) | (~d & c);
+            word = (5u * i + 1u) % 16u;
+            break;
+          case 2u:
+            mixed = b ^ c ^ d;
+            word = (3u * i + 5u) % 16u;
+            break;
+          default:
+            mixed = c ^ (b | ~d);
+            word = (7u * i) % 16u;
+            break;
+        }
+        const std::uint32_t rotated = std::rotl(mixed + a + SINES[i] + block[word], SHIFTS[i / 16u][i % 4u]);
+        a = d;
+        d = c;
+        c = b;
+        b += rotated;
+      }
+      state = {state[0] + a, state[1] + b, state[2] + c, state[3] + d};
+    };
+    const std::span<const std::uint32_t> hashed = std::span<const std::uint32_t>(container).subspan(5u);
+    const auto bits = static_cast<std::uint32_t>(hashed.size() * 32u);
+    const std::size_t full_blocks_end = hashed.size() - hashed.size() % 16u;
+    const std::size_t remainder = hashed.size() - full_blocks_end;
+    std::array<std::uint32_t, 16> block = {};
+    for (std::size_t t = 0u; t < full_blocks_end; t += 16u) {
+      std::copy_n(hashed.begin() + t, 16u, block.begin());
+      transform(block);
+    }
+    block = {};
+    if (remainder >= 14u) {
+      std::copy_n(hashed.begin() + full_blocks_end, remainder, block.begin());
+      if (remainder < 16u) {
+        block[remainder] = 0x80u;
+      }
+      transform(block);
+      block = {};
+      block[0] = bits;
+    } else {
+      block[0] = bits;
+      std::copy_n(hashed.begin() + full_blocks_end, remainder, block.begin() + 1);
+      block[1u + remainder] = 0x80u;
+    }
+    block[15] = (bits >> 2u) | 1u;
+    transform(block);
+    std::copy(state.begin(), state.end(), container.begin() + 1);
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(container.data());
+    return std::vector<std::uint8_t>(bytes, bytes + container.size() * sizeof(std::uint32_t));
+  };
+
   for (uint32_t i = 0u; i < subobject_count; ++i) {
-    if (subobjects[i].type != reshade::api::pipeline_subobject_type::vertex_shader || subobjects[i].count == 0u) continue;
+    const reshade::api::pipeline_subobject_type type = subobjects[i].type;
+    if ((type != reshade::api::pipeline_subobject_type::vertex_shader && type != reshade::api::pipeline_subobject_type::hull_shader
+         && type != reshade::api::pipeline_subobject_type::domain_shader)
+        || subobjects[i].count == 0u) continue;
     const auto* shader = static_cast<const reshade::api::shader_desc*>(subobjects[i].data);
     if (shader->code == nullptr) continue;
-    const auto* tokens = static_cast<const std::uint32_t*>(shader->code);
-    const std::size_t token_count = shader->code_size / sizeof(std::uint32_t);
-    bool skinned = false;
-    bool reads_object_transform = false;
-    for (std::size_t t = 0u; t + BONE_PALETTE_DECLARATION.size() < token_count; ++t) {
-      skinned = skinned || std::equal(BONE_PALETTE_DECLARATION.begin(), BONE_PALETTE_DECLARATION.end(), tokens + t);
-      reads_object_transform = reads_object_transform
-                               || (std::equal(OBJECT_TRANSFORM_DECLARATION.begin(), OBJECT_TRANSFORM_DECLARATION.end(), tokens + t)
-                                   && tokens[t + OBJECT_TRANSFORM_DECLARATION.size()] >= 4u);
-    }
-    // Its instructions, in the SHEX or SHDR chunk of the DXBC container: sincos animates the vertices over time.
-    constexpr std::uint32_t DXBC_MAGIC = 0x43425844u;
-    constexpr std::uint32_t SHEX_FOURCC = 0x58454853u;
-    constexpr std::uint32_t SHDR_FOURCC = 0x52444853u;
-    constexpr std::uint32_t CUSTOMDATA_OPCODE = 53u;
-    constexpr std::uint32_t SINCOS_OPCODE = 77u;
-    bool animates_vertices = false;
-    if (token_count > 8u && tokens[0] == DXBC_MAGIC) {
-      for (std::uint32_t chunk = 0u; chunk < tokens[7] && 8u + chunk < token_count && !animates_vertices; ++chunk) {
-        const std::size_t chunk_start = tokens[8u + chunk] / sizeof(std::uint32_t);
-        if (chunk_start + 4u > token_count || (tokens[chunk_start] != SHEX_FOURCC && tokens[chunk_start] != SHDR_FOURCC)) continue;
-        // Chunk header (fourcc, size), then the program's version and length in tokens.
-        const std::size_t program = chunk_start + 2u;
-        const std::size_t program_end = std::min<std::size_t>(token_count, program + tokens[program + 1u]);
-        for (std::size_t t = program + 2u; t < program_end && !animates_vertices;) {
-          const std::uint32_t opcode = tokens[t] & 0x7FFu;
-          std::uint32_t length = (tokens[t] >> 24u) & 0x7Fu;
-          if (opcode == CUSTOMDATA_OPCODE && t + 1u < program_end) {
-            length = tokens[t + 1u];
-          }
-          if (length == 0u) break;
-          animates_vertices = opcode == SINCOS_OPCODE;
-          t += length;
-        }
-      }
+    const std::span<const std::uint32_t> tokens(static_cast<const std::uint32_t*>(shader->code), shader->code_size / sizeof(std::uint32_t));
+    std::span<const std::uint32_t> program = find_chunk(tokens, SHEX_FOURCC);
+    if (program.empty()) {
+      program = find_chunk(tokens, SHDR_FOURCC);
     }
     const auto* code = static_cast<const std::uint8_t*>(shader->code);
     const std::uint32_t hash = renodx::utils::hash::ComputeCRC32(code, shader->code_size);
-    const std::unique_lock lock(motion_vertex_shaders.mutex);
-    motion_vertex_shaders.shaders.try_emplace(hash, MotionVertexShader{.code = {code, code + shader->code_size}, .skinned = skinned, .reads_object_transform = reads_object_transform, .animates_vertices = animates_vertices});
+
+    if (type == reshade::api::pipeline_subobject_type::vertex_shader) {
+      // dcl_constantbuffer cb3[N], dynamicIndexed: the bone palette of skinned meshes, sized by the mesh's bone count.
+      constexpr std::array<std::uint32_t, 3> BONE_PALETTE_DECLARATION = {0x04000859u, 0x00208E46u, 3u};
+      // dcl_constantbuffer cb7[N], immediateIndexed, N >= 4: a static mesh's local-to-world rows and more.
+      constexpr std::array<std::uint32_t, 3> OBJECT_TRANSFORM_DECLARATION = {0x04000059u, 0x00208E46u, 7u};
+      bool skinned = false;
+      bool reads_object_transform = false;
+      for (std::size_t t = 0u; t + BONE_PALETTE_DECLARATION.size() < tokens.size(); ++t) {
+        skinned = skinned || std::equal(BONE_PALETTE_DECLARATION.begin(), BONE_PALETTE_DECLARATION.end(), tokens.begin() + t);
+        reads_object_transform = reads_object_transform
+                                 || (std::equal(OBJECT_TRANSFORM_DECLARATION.begin(), OBJECT_TRANSFORM_DECLARATION.end(), tokens.begin() + t)
+                                     && tokens[t + OBJECT_TRANSFORM_DECLARATION.size()] >= 4u);
+      }
+      // sincos animates the vertices over time.
+      constexpr std::uint32_t SINCOS_OPCODE = 77u;
+      bool animates_vertices = false;
+      for_each_instruction(program, [&](std::size_t, std::uint32_t opcode, std::uint32_t) {
+        animates_vertices = opcode == SINCOS_OPCODE;
+        return !animates_vertices;
+      });
+      const std::unique_lock lock(motion_shaders.mutex);
+      motion_shaders.vertex_shaders.try_emplace(hash, MotionVertexShader{.code = {code, code + shader->code_size}, .skinned = skinned, .reads_object_transform = reads_object_transform, .animates_vertices = animates_vertices});
+    } else if (type == reshade::api::pipeline_subobject_type::hull_shader) {
+      // The copy loads the four factors at the end of the join phase. The game's hull shaders have no fork phase and one
+      // join phase that declares the four factor outputs and its temps and ends in its only ret.
+      constexpr std::uint32_t RET_OPCODE = 62u;
+      constexpr std::uint32_t DCL_RESOURCE_OPCODE = 88u;
+      constexpr std::uint32_t DCL_INPUT_OPCODE = 95u;
+      constexpr std::uint32_t DCL_OUTPUT_SIV_OPCODE = 103u;
+      constexpr std::uint32_t DCL_TEMPS_OPCODE = 104u;
+      constexpr std::uint32_t CONTROL_POINT_PHASE_OPCODE = 114u;
+      constexpr std::uint32_t FORK_PHASE_OPCODE = 115u;
+      constexpr std::uint32_t JOIN_PHASE_OPCODE = 116u;
+      // vPrim, and the system values of the three edge factors and the inside factor of a triangle patch.
+      constexpr std::uint32_t PRIMITIVE_ID_OPERAND = 0x0000B000u;
+      constexpr std::uint32_t FIRST_FACTOR_VALUE = 0x11u;
+      constexpr std::uint32_t LAST_FACTOR_VALUE = 0x14u;
+      std::size_t first_phase = 0u;
+      std::size_t join_phase = 0u;
+      std::size_t join_temps = 0u;
+      std::size_t join_ret = 0u;
+      std::uint32_t join_phases = 0u;
+      std::uint32_t fork_phases = 0u;
+      std::uint32_t factor_outputs = 0u;
+      std::uint32_t temp_declarations = 0u;
+      std::uint32_t rets = 0u;
+      bool join_reads_primitive = false;
+      // Our own copy, created through the device, comes back here.
+      bool declares_factor_slot = false;
+      for_each_instruction(program, [&](std::size_t t, std::uint32_t opcode, std::uint32_t) {
+        if (first_phase == 0u && (opcode == CONTROL_POINT_PHASE_OPCODE || opcode == FORK_PHASE_OPCODE || opcode == JOIN_PHASE_OPCODE)) {
+          first_phase = t;
+        }
+        switch (opcode) {
+          case FORK_PHASE_OPCODE:
+            ++fork_phases;
+            break;
+          case JOIN_PHASE_OPCODE:
+            ++join_phases;
+            join_phase = t;
+            break;
+          case DCL_RESOURCE_OPCODE:
+            declares_factor_slot = declares_factor_slot || program[t + 2u] == TESSELLATION_FACTOR_SLOT;
+            break;
+          default:
+            break;
+        }
+        if (join_phase == 0u) return true;
+        switch (opcode) {
+          case DCL_INPUT_OPCODE:
+            join_reads_primitive = join_reads_primitive || program[t + 1u] == PRIMITIVE_ID_OPERAND;
+            break;
+          case DCL_OUTPUT_SIV_OPCODE:
+            factor_outputs += (program[t + 3u] >= FIRST_FACTOR_VALUE && program[t + 3u] <= LAST_FACTOR_VALUE ? 1u : 0u);
+            break;
+          case DCL_TEMPS_OPCODE:
+            ++temp_declarations;
+            join_temps = t;
+            break;
+          case RET_OPCODE:
+            ++rets;
+            join_ret = t;
+            break;
+          default:
+            break;
+        }
+        return true;
+      });
+      if (declares_factor_slot) continue;
+      std::vector<std::uint8_t> factor_code;
+      if (join_phases == 1u && fork_phases == 0u && factor_outputs == 4u && temp_declarations == 1u && rets == 1u) {
+        std::vector<std::uint32_t> patched(program.begin(), program.end());
+        const std::uint32_t temp = program[join_temps + 1u];
+        // r.x = vPrim & (width - 1), r.y = vPrim >> log2(width), r = t127.Load(r), then o0.x to o3.x = r.xyzw.
+        std::vector<std::uint32_t> load_factors = {
+            0x06000001u, 0x00100012u, temp, 0x0000B001u, 0x00004001u, TESSELLATION_FACTOR_TARGET_WIDTH - 1u,
+            0x06000055u, 0x00100022u, temp, 0x0000B001u, 0x00004001u, static_cast<std::uint32_t>(std::countr_zero(static_cast<std::uint32_t>(TESSELLATION_FACTOR_TARGET_WIDTH))),
+            0x08000036u, 0x001000C2u, temp, 0x00004002u, 0u, 0u, 0u, 0u,
+            0x8900002Du, 0x800000C2u, 0x00155543u, 0x001000F2u, temp, 0x00100E46u, temp, 0x00107E46u, TESSELLATION_FACTOR_SLOT};
+        for (std::uint32_t factor = 0u; factor < 4u; ++factor) {
+          load_factors.insert(load_factors.end(), {0x05000036u, 0x00102012u, factor, 0x0010000Au | (factor << 4u), temp});
+        }
+        // From the back, so the earlier positions hold.
+        patched.insert(patched.begin() + static_cast<std::ptrdiff_t>(join_ret), load_factors.begin(), load_factors.end());
+        patched[join_temps + 1u] = temp + 1u;
+        if (!join_reads_primitive) {
+          patched.insert(patched.begin() + static_cast<std::ptrdiff_t>(join_phase + 1u), {DCL_INPUT_OPCODE | (2u << 24u), PRIMITIVE_ID_OPERAND});
+        }
+        // dcl_resource_texture2d (float, float, float, float) t127.
+        patched.insert(patched.begin() + static_cast<std::ptrdiff_t>(first_phase), {0x04001858u, 0x00107000u, TESSELLATION_FACTOR_SLOT, 0x00005555u});
+        patched[1] = static_cast<std::uint32_t>((patched.size() - 2u) * sizeof(std::uint32_t));
+        patched[3] = static_cast<std::uint32_t>(patched.size() - 2u);
+        std::vector<std::span<const std::uint32_t>> chunks;
+        for (std::uint32_t chunk = 0u; chunk < tokens[7]; ++chunk) {
+          const std::span<const std::uint32_t> original = find_chunk(tokens, tokens[tokens[8u + chunk] / sizeof(std::uint32_t)]);
+          if (original.data() == program.data()) {
+            chunks.emplace_back(patched);
+          } else {
+            chunks.push_back(original);
+          }
+        }
+        factor_code = build_container(chunks);
+      }
+      const std::unique_lock lock(motion_shaders.mutex);
+      motion_shaders.hull_shaders.try_emplace(hash, MotionHullShader{.code = std::move(factor_code)});
+    } else {
+      // The factor pass's domain shader takes the game's input signatures, which match what the game's hull shader hands it.
+      std::vector<std::uint32_t> factor_domain(__upscaling_factor_domain.size() / sizeof(std::uint32_t));
+      std::memcpy(factor_domain.data(), __upscaling_factor_domain.data(), factor_domain.size() * sizeof(std::uint32_t));
+      // Our own factor domain shaders, created through the device while the shader map is locked, come back here.
+      if (std::ranges::equal(program, find_chunk(factor_domain, SHEX_FOURCC))) continue;
+      const std::span<const std::uint32_t> input_signature = find_chunk(tokens, ISGN_FOURCC);
+      const std::span<const std::uint32_t> patch_signature = find_chunk(tokens, PCSG_FOURCC);
+      std::vector<std::uint8_t> factor_code;
+      if (!input_signature.empty() && !patch_signature.empty()) {
+        factor_code = build_container({input_signature, patch_signature, find_chunk(factor_domain, OSGN_FOURCC), find_chunk(factor_domain, SHEX_FOURCC)});
+      }
+
+      // A displacement that scrolls: a cb0 constant added into a temp that then addresses a texture sample.
+      constexpr std::uint32_t ADD_OPCODE = 0u;
+      constexpr std::array<std::uint32_t, 6> SAMPLE_OPCODES = {69u, 70u, 71u, 72u, 73u, 74u};
+      constexpr std::uint32_t TEMP_OPERAND = 0u;
+      constexpr std::uint32_t IMMEDIATE32_OPERAND = 4u;
+      constexpr std::uint32_t IMMEDIATE64_OPERAND = 5u;
+      constexpr std::uint32_t CONSTANT_BUFFER_OPERAND = 8u;
+      // The first token after a token and its extended tokens.
+      auto skip_extended = [&](std::size_t t) {
+        while ((program[t] >> 31u) != 0u) {
+          ++t;
+        }
+        return t + 1u;
+      };
+      // An operand's length in tokens: its token and extended tokens, its index tokens (a relative index is an operand) and
+      // its immediate values.
+      auto operand_length = [&](const auto& self, std::size_t t) -> std::size_t {
+        const std::uint32_t token = program[t];
+        std::size_t length = skip_extended(t) - t;
+        for (std::uint32_t index = 0u; index < ((token >> 20u) & 3u); ++index) {
+          const std::uint32_t representation = (token >> (22u + 3u * index)) & 7u;
+          if (representation == 0u || representation == 3u) {
+            length += 1u;
+          } else if (representation == 1u || representation == 4u) {
+            length += 2u;
+          }
+          if (representation >= 2u) {
+            length += self(self, t + length);
+          }
+        }
+        const std::uint32_t operand_type = (token >> 12u) & 0xFFu;
+        if (operand_type == IMMEDIATE32_OPERAND || operand_type == IMMEDIATE64_OPERAND) {
+          const std::uint32_t components = ((token & 3u) == 2u ? 4u : (token & 3u));
+          length += components * (operand_type == IMMEDIATE32_OPERAND ? 1u : 2u);
+        }
+        return length;
+      };
+      auto operand_type = [&](std::size_t t) { return (program[t] >> 12u) & 0xFFu; };
+      std::bitset<256> scrolled_temps;
+      bool scrolls_displacement = false;
+      for_each_instruction(program, [&](std::size_t t, std::uint32_t opcode, std::uint32_t length) {
+        const bool samples = std::find(SAMPLE_OPCODES.begin(), SAMPLE_OPCODES.end(), opcode) != SAMPLE_OPCODES.end();
+        if (opcode != ADD_OPCODE && !samples) return true;
+        std::array<std::size_t, 3> operands = {};
+        std::size_t operand_count = 0u;
+        for (std::size_t position = skip_extended(t); position < t + length && operand_count < operands.size(); position += operand_length(operand_length, position)) {
+          operands[operand_count++] = position;
+        }
+        if (operand_count < 2u) return true;
+        if (samples) {
+          const std::uint32_t address = program[skip_extended(operands[1])];
+          scrolls_displacement = operand_type(operands[1]) == TEMP_OPERAND && address < scrolled_temps.size() && scrolled_temps.test(address);
+          return !scrolls_displacement;
+        }
+        const bool adds_constant = std::any_of(operands.begin() + 1, operands.begin() + static_cast<std::ptrdiff_t>(operand_count), [&](std::size_t operand) {
+          return operand_type(operand) == CONSTANT_BUFFER_OPERAND && program[skip_extended(operand)] == 0u;
+        });
+        const std::uint32_t destination = program[skip_extended(operands[0])];
+        if (adds_constant && operand_type(operands[0]) == TEMP_OPERAND && destination < scrolled_temps.size()) {
+          scrolled_temps.set(destination);
+        }
+        return true;
+      });
+      const std::unique_lock lock(motion_shaders.mutex);
+      motion_shaders.domain_shaders.try_emplace(hash, MotionDomainShader{.code = {code, code + shader->code_size}, .factor_code = std::move(factor_code), .scrolls_displacement = scrolls_displacement});
+    }
   }
 }
 
@@ -1125,13 +1416,27 @@ static void OnDestroyDevice(reshade::api::device* device) {
     ReleaseCapturedConstants(&captured);
   }
   {
-    const std::unique_lock lock(motion_vertex_shaders.mutex);
-    for (auto& [hash, shader] : motion_vertex_shaders.shaders) {
+    const std::unique_lock lock(motion_shaders.mutex);
+    for (auto& [hash, shader] : motion_shaders.vertex_shaders) {
       if (shader.stream_out_shader != nullptr) {
         shader.stream_out_shader->Release();
       }
     }
-    motion_vertex_shaders.shaders.clear();
+    for (auto& [hash, shader] : motion_shaders.hull_shaders) {
+      if (shader.factor_hull_shader != nullptr) {
+        shader.factor_hull_shader->Release();
+      }
+    }
+    for (auto& [hash, shader] : motion_shaders.domain_shaders) {
+      for (IUnknown* created : std::initializer_list<IUnknown*>{shader.stream_out_shader, shader.factor_domain_shader}) {
+        if (created != nullptr) {
+          created->Release();
+        }
+      }
+    }
+    motion_shaders.vertex_shaders.clear();
+    motion_shaders.hull_shaders.clear();
+    motion_shaders.domain_shaders.clear();
   }
   resolve_state = {};
   aa_resolving.store(false);
@@ -1270,9 +1575,6 @@ static void OnPresent(
   if (resolve_state.character_motion_rtv != nullptr) {
     constexpr std::array<float, 4> MOTION_CLEAR_COLOR = {CHARACTER_MOTION_UNKNOWN, CHARACTER_MOTION_UNKNOWN, 0.f, 0.f};
     immediate_context->ClearRenderTargetView(resolve_state.character_motion_rtv, MOTION_CLEAR_COLOR.data());
-    immediate_context->ClearRenderTargetView(resolve_state.tessellated_motion_rtv, MOTION_CLEAR_COLOR.data());
-    immediate_context->ClearDepthStencilView(resolve_state.tessellated_depth_dsv, D3D11_CLEAR_DEPTH, 1.f, 0u);
-    immediate_context->ClearDepthStencilView(resolve_state.tessellated_surface_dsv, D3D11_CLEAR_DEPTH, 1.f, 0u);
   }
   resolve_state.draw_occurrences.clear();
   std::erase_if(resolve_state.buffer_uploads, [](const auto& entry) {

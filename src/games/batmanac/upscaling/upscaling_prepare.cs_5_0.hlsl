@@ -10,10 +10,6 @@ Texture2D<float> character_mask_texture : register(t1);
 Texture2D<float2> character_motion_texture : register(t2);
 // Device depth of skinned draws with motion, 0 elsewhere: their materials write other data into the scene alpha.
 Texture2D<float> character_depth_texture : register(t3);
-// Tessellated skinned draws: previous minus current NDC of their untessellated triangles (nearest first), then the
-// device depth of those triangles (1 where none).
-Texture2D<float2> tessellated_motion_texture : register(t4);
-Texture2D<float> tessellated_depth_texture : register(t5);
 RWTexture2D<float> depth_output : register(u0);
 RWTexture2D<float2> motion_vector_output : register(u1);
 RWTexture2D<float> bias_mask_output : register(u2);
@@ -44,33 +40,9 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
   const float3 scene_color = (isfinite(scene.rgb) ? max(0.f, scene.rgb) : 0.f);
   color_output[pixel] = float4(scene_color, 1.f);
 
-  // Skinned draws' own motion and device depth; a tessellated draw's come from its untessellated triangles.
-  float2 character_ndc_motion = character_motion_texture.Load(int3(pixel, 0));
-  float character_depth = character_depth_texture.Load(int3(pixel, 0));
-  if (is_character && character_ndc_motion.x == CHARACTER_MOTION_TESSELLATED) {
-    character_ndc_motion = tessellated_motion_texture.Load(int3(pixel, 0));
-    character_depth = tessellated_depth_texture.Load(int3(pixel, 0));
-    // The tessellated surface bulges past its untessellated triangles: its rim takes the motion and depth of a covered
-    // pixel found in rings of 1 to 32 pixels.
-    [loop]
-    for (int radius = 1; radius <= 32 && abs(character_ndc_motion.x) >= CHARACTER_MOTION_UNKNOWN * 0.5f; radius *= 2) {
-      [unroll]
-      for (int i = 0; i < 8; ++i) {
-        const int2 offset = int2(round(float2(cos(i * 0.785398f), sin(i * 0.785398f)) * radius));
-        const int3 neighbor_pixel = int3(clamp(pixel + offset, int2(0, 0), int2(width, height) - 1), 0);
-        const float2 neighbor = tessellated_motion_texture.Load(neighbor_pixel);
-        if (abs(neighbor.x) < CHARACTER_MOTION_UNKNOWN * 0.5f) {
-          character_ndc_motion = neighbor;
-          character_depth = tessellated_depth_texture.Load(neighbor_pixel);
-          break;
-        }
-      }
-    }
-    // No triangle within reach: the scratch depth is still the cleared 1, so the scene alpha stays the depth.
-    if (character_depth == 1.f) {
-      character_depth = 0.f;
-    }
-  }
+  // Moving draws' own motion and device depth.
+  const float2 character_ndc_motion = character_motion_texture.Load(int3(pixel, 0));
+  const float character_depth = character_depth_texture.Load(int3(pixel, 0));
 
   // 1 - device depth, as the scene alpha stores it: from the motion pass where a skinned draw wrote its depth.
   const float surface_alpha = (character_depth > 0.f ? 1.f - character_depth : scene.a);

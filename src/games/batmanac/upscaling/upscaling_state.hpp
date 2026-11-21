@@ -62,6 +62,8 @@ struct ComputeTarget {
 
 constexpr UINT VERTEX_CONSTANT_SLOTS = D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT;
 constexpr UINT CAPTURED_VERTEX_BUFFER_SLOTS = 4u;
+// The hull shader slot where the copies of the game's hull shaders read the tessellation factors (unused by the game).
+constexpr UINT TESSELLATION_FACTOR_SLOT = 127u;
 
 // What a moving draw keeps for its motion. A tessellated draw keeps copies of its vertex shader constant buffers (bones,
 // object transform, view) and dynamic vertex buffers from its last two frames, to replay last frame's shape; any other
@@ -72,9 +74,18 @@ struct CapturedConstants {
   // The offsets and strides the copied vertex buffers were bound at: a ring buffer moves the mesh between frames.
   std::array<std::array<UINT, CAPTURED_VERTEX_BUFFER_SLOTS>, 2> vertex_offsets = {};
   std::array<std::array<UINT, CAPTURED_VERTEX_BUFFER_SLOTS>, 2> vertex_strides = {};
-  // A tessellated draw's domain shader view buffer (b5), which projects its world positions.
-  std::array<ID3D11Buffer*, 2> domain_views = {};
+  // A tessellated draw's hull and domain shader constant buffers.
+  std::array<std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>, 2> hull_buffers = {};
+  std::array<std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>, 2> domain_buffers = {};
   std::uint32_t latest = 0u;
+  // A tessellated draw's clip positions from its domain shader, this frame's then last frame's, tessellated alike; their
+  // size in bytes, and the stream-out statistics that grow it when the positions did not fit.
+  std::array<ID3D11Buffer*, 2> tessellated_positions = {};
+  UINT tessellated_bytes = 0u;
+  ID3D11Query* tessellated_statistics = nullptr;
+  bool statistics_pending = false;
+  // False once its statistics query failed: its positions keep their size.
+  bool measures_positions = true;
   std::array<ID3D11Buffer*, 2> positions = {};
   // The buffer that holds the newest positions.
   std::uint32_t latest_positions = 0u;
@@ -97,17 +108,23 @@ static void ReleaseCapturedConstants(CapturedConstants* captured) {
   };
   release(&captured->buffers);
   release(&captured->vertex_buffers);
-  for (ID3D11Buffer*& buffer : captured->domain_views) {
-    if (buffer != nullptr) {
-      buffer->Release();
-    }
-    buffer = nullptr;
-  }
+  release(&captured->hull_buffers);
+  release(&captured->domain_buffers);
   for (ID3D11Buffer*& buffer : captured->positions) {
     if (buffer != nullptr) {
       buffer->Release();
     }
     buffer = nullptr;
+  }
+  for (ID3D11Buffer*& buffer : captured->tessellated_positions) {
+    if (buffer != nullptr) {
+      buffer->Release();
+    }
+    buffer = nullptr;
+  }
+  if (captured->tessellated_statistics != nullptr) {
+    captured->tessellated_statistics->Release();
+    captured->tessellated_statistics = nullptr;
   }
 }
 
@@ -277,9 +294,6 @@ struct ResolveState {
   ID3D11VertexShader* motion_vertex_shader = nullptr;
   ID3D11PixelShader* motion_pixel_shader = nullptr;
   ID3D11InputLayout* motion_input_layout = nullptr;
-  // A tessellated draw's streamed-out clip positions: this frame's, then the previous frame's.
-  std::array<ID3D11Buffer*, 2> stream_out_positions = {};
-  UINT stream_out_capacity = 0u;
   // Clip positions of draws that keep nothing, streamed out for their mask only: reused every frame, the first
   // mask_positions_used taken this frame.
   std::vector<ID3D11Buffer*> mask_positions;
@@ -326,24 +340,13 @@ struct ResolveState {
   ID3D11ShaderResourceView* character_mask_srv = nullptr;
   ID3D11PixelShader* character_mask_shader = nullptr;
   ID3D11DepthStencilState* character_mask_depth_state = nullptr;
-  // Motion of tessellated skinned draws from their untessellated triangles, depth-tested among themselves.
-  ID3D11Texture2D* tessellated_motion = nullptr;
-  ID3D11RenderTargetView* tessellated_motion_rtv = nullptr;
-  ID3D11ShaderResourceView* tessellated_motion_srv = nullptr;
-  ID3D11Texture2D* tessellated_depth = nullptr;
-  ID3D11DepthStencilView* tessellated_depth_dsv = nullptr;
-  ID3D11ShaderResourceView* tessellated_depth_srv = nullptr;
-  ID3D11DepthStencilState* tessellated_depth_state = nullptr;
-  ID3D11VertexShader* motion_world_vertex_shader = nullptr;
-  ID3D11PixelShader* tessellated_mask_shader = nullptr;
-  // Device depth of the tessellated skinned surfaces as their draws rasterized them (1 where none), marked in the mask at
-  // the end of the frame only where nothing nearer was drawn over them later.
-  ID3D11Texture2D* tessellated_surface_depth = nullptr;
-  ID3D11DepthStencilView* tessellated_surface_dsv = nullptr;
-  ID3D11ShaderResourceView* tessellated_surface_srv = nullptr;
-  ID3D11DepthStencilState* tessellated_surface_test_state = nullptr;
-  // The main depth this frame's tessellated draws drew into (referenced), for that test.
-  ID3D11DepthStencilView* tessellated_surface_depth_view = nullptr;
+  // The patch factors the game's hull shader computed for the tessellated draw in progress; its hull shader copies read
+  // them, so that its positions of both frames come from one tessellation.
+  ID3D11Texture2D* tessellation_factors = nullptr;
+  ID3D11RenderTargetView* tessellation_factors_rtv = nullptr;
+  ID3D11ShaderResourceView* tessellation_factors_srv = nullptr;
+  ID3D11GeometryShader* factor_geometry_shader = nullptr;
+  ID3D11PixelShader* factor_pixel_shader = nullptr;
 };
 
 struct UpscalingConstants {
@@ -373,12 +376,32 @@ struct MotionVertexShader {
   bool animates_vertices = false;
 };
 
-// Vertex shaders by bytecode CRC32.
-struct MotionVertexShaders {
-  std::shared_mutex mutex;
-  std::unordered_map<std::uint32_t, MotionVertexShader> shaders;
+// A hull shader's copy whose join phase ends by loading the patch factors from the factor target (t127), as bytecode
+// until its first draw with motion creates it (null when that failed); no bytecode when the shader does not fit.
+struct MotionHullShader {
+  std::vector<std::uint8_t> code;
+  ID3D11HullShader* factor_hull_shader = nullptr;
 };
-static MotionVertexShaders motion_vertex_shaders;
+
+// A domain shader's bytecode, for the geometry shader that streams out its clip positions, and the factor pass's domain
+// shader built on its input signatures, until its first draw with motion creates both (null when that failed).
+struct MotionDomainShader {
+  std::vector<std::uint8_t> code;
+  std::vector<std::uint8_t> factor_code;
+  ID3D11GeometryShader* stream_out_shader = nullptr;
+  ID3D11DomainShader* factor_domain_shader = nullptr;
+  // Offsets a texture's coordinates by a material constant: a displacement that scrolls over time.
+  bool scrolls_displacement = false;
+};
+
+// The game's shaders by bytecode CRC32.
+struct MotionShaders {
+  std::shared_mutex mutex;
+  std::unordered_map<std::uint32_t, MotionVertexShader> vertex_shaders;
+  std::unordered_map<std::uint32_t, MotionHullShader> hull_shaders;
+  std::unordered_map<std::uint32_t, MotionDomainShader> domain_shaders;
+};
+static MotionShaders motion_shaders;
 
 static ViewQueue view_queue;
 static ResolveState resolve_state;

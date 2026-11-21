@@ -25,8 +25,10 @@ struct ShaderInjectData {
 #define CUSTOM_TONE_MAP_TYPE_PSYCHOV30 4.f
 // Clear value of the character motion texture where no motion was captured.
 #define CHARACTER_MOTION_UNKNOWN 32768.f
-// Value of the character motion texture where a tessellated skinned draw is the surface: read the tessellated motion.
-#define CHARACTER_MOTION_TESSELLATED -32768.f
+// Size of the target that holds a tessellated draw's patch factors, patch i at (i % width, i / width); the width is a
+// power of two.
+#define TESSELLATION_FACTOR_TARGET_WIDTH 1024
+#define TESSELLATION_FACTOR_TARGET_HEIGHT 128
 
 #ifndef __cplusplus
 #if ((__SHADER_TARGET_MAJOR == 5 && __SHADER_TARGET_MINOR >= 1) || __SHADER_TARGET_MAJOR >= 6)
