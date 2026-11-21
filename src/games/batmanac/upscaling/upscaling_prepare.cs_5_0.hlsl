@@ -10,12 +10,15 @@ Texture2D<float> character_mask_texture : register(t1);
 Texture2D<float2> character_motion_texture : register(t2);
 // Device depth of skinned draws with motion, 0 elsewhere: their materials write other data into the scene alpha.
 Texture2D<float> character_depth_texture : register(t3);
+// The scene alpha accumulated up to the previous frame, at unjittered pixel centers.
+Texture2D<float> depth_history_texture : register(t4);
 RWTexture2D<float> depth_output : register(u0);
 RWTexture2D<float2> motion_vector_output : register(u1);
 RWTexture2D<float> bias_mask_output : register(u2);
 RWTexture2D<float4> color_output : register(u3);
 // Replaces the upscaler's output on screen while a debug view is selected.
 RWTexture2D<float4> debug_output : register(u4);
+RWTexture2D<float> depth_history_output : register(u5);
 
 // Debug views: hue is the direction, brightness the length (full at full_length pixels).
 float3 MotionColor(float2 pixels, float full_length) {
@@ -49,15 +52,19 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
   // Device depth reaches P[2][2] at infinity; divided by it, infinity is 1 as DLSS and FSR expect.
   depth_output[pixel] = (1.f - surface_alpha) / (1.f - projection_terms.z);
 
+  // The jitter moved the image by jitter_pixels: this pixel's depth belongs to the ray at unjittered_uv, and DLSS and FSR
+  // take motion without the jitter.
+  const float2 unjittered_uv = uv - jitter_pixels / screen_size;
+  const float2 ndc = float2(unjittered_uv.x * 2.f - 1.f, 1.f - unjittered_uv.y * 2.f);
   // The view point is homogeneous, (x, y, 1, 1 / view distance): distant surfaces keep their precision, and the sky
   // becomes a point at infinity.
-  const float2 ndc = float2(uv.x * 2.f - 1.f, 1.f - uv.y * 2.f);
   const float4 view_point = float4(ndc * projection_terms.xy, 1.f, (projection_terms.z - surface_alpha) * projection_terms.w);
   const float4 previous_clip = mul(view_point, view_to_previous_clip);
   const float2 previous_uv = float2(previous_clip.x, -previous_clip.y) / previous_clip.w * 0.5f + 0.5f;
   // A point behind the previous camera has no previous position on screen.
-  float2 camera_motion = (previous_uv - uv) * screen_size;
-  if (!(previous_clip.w > 0.f) || !all(isfinite(camera_motion))) {
+  float2 camera_motion = (previous_uv - unjittered_uv) * screen_size;
+  const bool camera_reprojected = previous_clip.w > 0.f && all(isfinite(camera_motion));
+  if (!camera_reprojected) {
     camera_motion = 0.f;
   }
   float2 motion = camera_motion;
@@ -70,6 +77,26 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
   }
   motion_vector_output[pixel] = motion;
   bias_mask_output[pixel] = ((is_character && !has_character_motion) ? 1.f : 0.f);
+
+  // The later passes read depth from the scene alpha, where an edge pixel switches between near and far with the jitter;
+  // accumulated along the motion and kept within this frame's 3x3 range, it holds their average.
+  float neighborhood_min = scene.a;
+  float neighborhood_max = scene.a;
+  for (int y = -1; y <= 1; ++y) {
+    for (int x = -1; x <= 1; ++x) {
+      const float neighbor = scene_texture.Load(int3(clamp(pixel + int2(x, y), 0, int2(width, height) - 1), 0)).a;
+      neighborhood_min = min(neighborhood_min, neighbor);
+      neighborhood_max = max(neighborhood_max, neighbor);
+    }
+  }
+  const int2 history_pixel = int2(floor(float2(pixel) + 0.5f + motion));
+  float accumulated_alpha = scene.a;
+  if (depth_history_valid != 0.f && (has_character_motion || camera_reprojected) && all(history_pixel >= 0)
+      && all(history_pixel < int2(width, height))) {
+    const float history = clamp(depth_history_texture.Load(int3(history_pixel, 0)), neighborhood_min, neighborhood_max);
+    accumulated_alpha = lerp(history, scene.a, 0.1f);
+  }
+  depth_history_output[pixel] = accumulated_alpha;
   if (CUSTOM_DLAA_DEBUG_VIEW == 0.f) return;
 
   const float3 dimmed_scene = scene_color * 0.1f;
@@ -85,5 +112,5 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
       output_color = float3(1.f, 0.f, 0.f);
     }
   }
-  debug_output[pixel] = float4(output_color, scene.a);
+  debug_output[pixel] = float4(output_color, accumulated_alpha);
 }

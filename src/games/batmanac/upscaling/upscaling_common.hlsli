@@ -12,4 +12,8 @@ cbuffer upscaling_constants : register(b0) {
   float4 projection_terms;
   // 1 when the character mask exists.
   float character_mask_valid;
+  // Where the jitter moved this frame's image, in pixels (x right, y down).
+  float2 jitter_pixels;
+  // 1 when the depth history holds the previous resolved frame.
+  float depth_history_valid;
 };

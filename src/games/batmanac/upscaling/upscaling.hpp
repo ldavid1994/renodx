@@ -105,17 +105,19 @@ __declspec(naked) static void SceneViewAllocationStub() {
 }
 
 static void DestroyOutputs(reshade::api::device* device) {
-  for (auto& item : resolve_state.outputs) {
-    if (item.srv.handle != 0u) {
-      device->destroy_resource_view(item.srv);
+  for (auto* targets : {&resolve_state.outputs, &resolve_state.depth_history}) {
+    for (auto& item : *targets) {
+      if (item.srv.handle != 0u) {
+        device->destroy_resource_view(item.srv);
+      }
+      if (item.uav.handle != 0u) {
+        device->destroy_resource_view(item.uav);
+      }
+      if (item.resource.handle != 0u) {
+        device->destroy_resource(item.resource);
+      }
+      item = {};
     }
-    if (item.uav.handle != 0u) {
-      device->destroy_resource_view(item.uav);
-    }
-    if (item.resource.handle != 0u) {
-      device->destroy_resource(item.resource);
-    }
-    item = {};
   }
   for (auto& [scene, view] : resolve_state.scene_views) {
     view->Release();
@@ -125,7 +127,8 @@ static void DestroyOutputs(reshade::api::device* device) {
   resolve_state.height = 0u;
 }
 
-constexpr UINT UPSCALING_SHADER_RESOURCES = 4u;
+constexpr UINT UPSCALING_SHADER_RESOURCES = 5u;
+constexpr UINT UPSCALING_UNORDERED_ACCESSES = 6u;
 
 // scene_srv: a view of the scene, or null when the scene is the bound render target (it is then unbound and read through
 // a cached view).
@@ -181,7 +184,7 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
         reshade::api::pipeline_layout_param(reshade::api::descriptor_range{
             .dx_register_index = 0u, .count = UPSCALING_SHADER_RESOURCES, .visibility = reshade::api::shader_stage::compute, .type = reshade::api::descriptor_type::shader_resource_view}),
         reshade::api::pipeline_layout_param(reshade::api::descriptor_range{
-            .dx_register_index = 0u, .count = 5u, .visibility = reshade::api::shader_stage::compute, .type = reshade::api::descriptor_type::unordered_access_view}),
+            .dx_register_index = 0u, .count = UPSCALING_UNORDERED_ACCESSES, .visibility = reshade::api::shader_stage::compute, .type = reshade::api::descriptor_type::unordered_access_view}),
         reshade::api::pipeline_layout_param(reshade::api::constant_range{
             .dx_register_index = 0u, .count = sizeof(UpscalingConstants) / sizeof(std::uint32_t), .visibility = reshade::api::shader_stage::compute}),
         reshade::api::pipeline_layout_param(reshade::api::constant_range{
@@ -204,21 +207,31 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
   bool history_valid = resolve_state.last_resolve_frame + 1u == resolve_state.frame_index;
   if (resolve_state.width != scene_desc.texture.width || resolve_state.height != scene_desc.texture.height) {
     DestroyOutputs(device);
-    const reshade::api::resource_desc output_desc(
-        scene_desc.texture.width, scene_desc.texture.height, 1u, 1u, scene_desc.texture.format, 1u,
-        reshade::api::memory_heap::gpu_only,
-        reshade::api::resource_usage::shader_resource | reshade::api::resource_usage::unordered_access | reshade::api::resource_usage::copy_source
-            | reshade::api::resource_usage::copy_dest);
-    for (auto& item : resolve_state.outputs) {
-      if (!device->create_resource(output_desc, nullptr, reshade::api::resource_usage::shader_resource, &item.resource)
-          || !device->create_resource_view(item.resource, reshade::api::resource_usage::shader_resource,
-                                           reshade::api::resource_view_desc(scene_desc.texture.format), &item.srv)
-          || !device->create_resource_view(item.resource, reshade::api::resource_usage::unordered_access,
-                                           reshade::api::resource_view_desc(scene_desc.texture.format), &item.uav)) {
-        DestroyOutputs(device);
-        TurnOffAntiAliasing("cannot create the output textures");
-        return false;
+    auto create_targets = [&](std::array<ComputeTarget, 2>* targets, reshade::api::format format) {
+      const reshade::api::resource_desc target_desc(
+          scene_desc.texture.width, scene_desc.texture.height, 1u, 1u, format, 1u,
+          reshade::api::memory_heap::gpu_only,
+          reshade::api::resource_usage::shader_resource | reshade::api::resource_usage::unordered_access | reshade::api::resource_usage::copy_source
+              | reshade::api::resource_usage::copy_dest);
+      for (auto& item : *targets) {
+        if (!device->create_resource(target_desc, nullptr, reshade::api::resource_usage::shader_resource, &item.resource)
+            || !device->create_resource_view(item.resource, reshade::api::resource_usage::shader_resource, reshade::api::resource_view_desc(format), &item.srv)
+            || !device->create_resource_view(item.resource, reshade::api::resource_usage::unordered_access, reshade::api::resource_view_desc(format), &item.uav)) {
+          return false;
+        }
       }
+      return true;
+    };
+    if (!create_targets(&resolve_state.outputs, scene_desc.texture.format)) {
+      DestroyOutputs(device);
+      TurnOffAntiAliasing("cannot create the output textures");
+      return false;
+    }
+    // Half precision, as the scene's alpha is.
+    if (!create_targets(&resolve_state.depth_history, reshade::api::format::r16_float)) {
+      DestroyOutputs(device);
+      TurnOffAntiAliasing("cannot create the depth history textures");
+      return false;
     }
     resolve_state.width = scene_desc.texture.width;
     resolve_state.height = scene_desc.texture.height;
@@ -304,6 +317,8 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
       .projection_terms = projection_terms,
       // The mask exists once a skinned draw was marked; it is cleared after every present.
       .character_mask_valid = (resolve_state.character_mask_srv != nullptr ? 1.f : 0.f),
+      .jitter_pixels = current_view.jitter_pixels,
+      .depth_history_valid = (history_valid ? 1.f : 0.f),
   };
   for (int i = 0; i < 16; ++i) {
     constants.view_to_previous_clip[i] = static_cast<float>(view_to_previous[i]);
@@ -322,19 +337,16 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
       resolve_state.scene_views.clear();
     }
     ID3D11ShaderResourceView*& scene_view = resolve_state.scene_views[scene_resource];
-    if (scene_view == nullptr || resolve_state.composite_blend_state == nullptr) {
+    if (scene_view == nullptr || resolve_state.composite_pixel_shader == nullptr) {
       ID3D11Device* native_device = nullptr;
       context->GetDevice(&native_device);
       const D3D11_SHADER_RESOURCE_VIEW_DESC scene_view_desc = {
           .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1u}};
-      D3D11_BLEND_DESC blend_desc = {};
-      blend_desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
       const bool created = (scene_view != nullptr || SUCCEEDED(native_device->CreateShaderResourceView(scene_resource, &scene_view_desc, &scene_view)))
                            && (resolve_state.composite_vertex_shader != nullptr
                                || SUCCEEDED(native_device->CreateVertexShader(__upscaling_composite_vertex.data(), __upscaling_composite_vertex.size(), nullptr, &resolve_state.composite_vertex_shader)))
                            && (resolve_state.composite_pixel_shader != nullptr
-                               || SUCCEEDED(native_device->CreatePixelShader(__upscaling_composite_pixel.data(), __upscaling_composite_pixel.size(), nullptr, &resolve_state.composite_pixel_shader)))
-                           && (resolve_state.composite_blend_state != nullptr || SUCCEEDED(native_device->CreateBlendState(&blend_desc, &resolve_state.composite_blend_state)));
+                               || SUCCEEDED(native_device->CreatePixelShader(__upscaling_composite_pixel.data(), __upscaling_composite_pixel.size(), nullptr, &resolve_state.composite_pixel_shader)));
       native_device->Release();
       if (!created) {
         if (scene_view != nullptr) {
@@ -354,7 +366,7 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
   context->CSGetShader(&saved_shader, nullptr, nullptr);
   std::array<ID3D11ShaderResourceView*, UPSCALING_SHADER_RESOURCES> saved_srvs = {};
   context->CSGetShaderResources(0u, static_cast<UINT>(saved_srvs.size()), saved_srvs.data());
-  std::array<ID3D11UnorderedAccessView*, 5> saved_uavs = {};
+  std::array<ID3D11UnorderedAccessView*, UPSCALING_UNORDERED_ACCESSES> saved_uavs = {};
   context->CSGetUnorderedAccessViews(0u, static_cast<UINT>(saved_uavs.size()), saved_uavs.data());
   ID3D11Buffer* saved_constants_b0 = nullptr;
   context->CSGetConstantBuffers(0u, 1u, &saved_constants_b0);
@@ -363,14 +375,16 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
 
   const ComputeTarget& composite_output = resolve_state.outputs[0];
   const ComputeTarget& debug_output = resolve_state.outputs[1];
+  const ComputeTarget& depth_history_input = resolve_state.depth_history[resolve_state.depth_history_index ^ 1u];
+  const ComputeTarget& depth_history_output = resolve_state.depth_history[resolve_state.depth_history_index];
   auto native_view = [](IUnknown* view) { return reshade::api::resource_view{reinterpret_cast<std::uintptr_t>(view)}; };
   auto dispatch = [&](reshade::api::pipeline pipeline, const std::array<reshade::api::resource_view, UPSCALING_SHADER_RESOURCES>& shader_resources,
-                      const std::array<reshade::api::resource_view, 5>& unordered_accesses) {
+                      const std::array<reshade::api::resource_view, UPSCALING_UNORDERED_ACCESSES>& unordered_accesses) {
     cmd_list->bind_pipeline(reshade::api::pipeline_stage::all_compute, pipeline);
     cmd_list->push_descriptors(reshade::api::shader_stage::compute, resolve_state.layout, 0u,
                                {.count = UPSCALING_SHADER_RESOURCES, .type = reshade::api::descriptor_type::shader_resource_view, .descriptors = shader_resources.data()});
     cmd_list->push_descriptors(reshade::api::shader_stage::compute, resolve_state.layout, 1u,
-                               {.count = 5u, .type = reshade::api::descriptor_type::unordered_access_view, .descriptors = unordered_accesses.data()});
+                               {.count = UPSCALING_UNORDERED_ACCESSES, .type = reshade::api::descriptor_type::unordered_access_view, .descriptors = unordered_accesses.data()});
     cmd_list->push_constants(reshade::api::shader_stage::compute, resolve_state.layout, 2u, 0u,
                              sizeof(UpscalingConstants) / sizeof(std::uint32_t), &constants);
     cmd_list->push_constants(reshade::api::shader_stage::compute, resolve_state.layout, 3u, 0u,
@@ -378,7 +392,7 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
     cmd_list->dispatch((resolve_state.width + 7u) / 8u, (resolve_state.height + 7u) / 8u, 1u);
     // The host reads and writes the shared textures: they must not stay bound here.
     const std::array<ID3D11ShaderResourceView*, UPSCALING_SHADER_RESOURCES> no_shader_resources = {};
-    const std::array<ID3D11UnorderedAccessView*, 5> no_unordered_accesses = {};
+    const std::array<ID3D11UnorderedAccessView*, UPSCALING_UNORDERED_ACCESSES> no_unordered_accesses = {};
     context->CSSetShaderResources(0u, static_cast<UINT>(no_shader_resources.size()), no_shader_resources.data());
     context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(no_unordered_accesses.size()), no_unordered_accesses.data(), nullptr);
   };
@@ -398,13 +412,14 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
   }
   const bool resolved = RunUpscaler(current_view, history_valid, [&]() { dispatch(resolve_state.prepare_pipeline,
                                                                                   {scene_srv, native_view(resolve_state.character_mask_srv), native_view(resolve_state.character_motion_srv),
-                                                                                   native_view(resolve_state.character_depth_srv)},
+                                                                                   native_view(resolve_state.character_depth_srv), depth_history_input.srv},
                                                                                   {native_view(host_link.depth_uav), native_view(host_link.motion_vector_uav), native_view(host_link.bias_mask_uav),
-                                                                                   native_view(host_link.color_uav), debug_output.uav}); }, [&]() {
+                                                                                   native_view(host_link.color_uav), debug_output.uav, depth_history_output.uav}); }, [&]() {
     if (!scene_is_target) {
       dispatch(resolve_state.composite_pipeline,
-               {scene_srv, native_view(host_link.output_srv), reshade::api::resource_view{0}, reshade::api::resource_view{0}},
-               {composite_output.uav, reshade::api::resource_view{0}, reshade::api::resource_view{0}, reshade::api::resource_view{0}, reshade::api::resource_view{0}});
+               {scene_srv, native_view(host_link.output_srv), depth_history_output.srv, reshade::api::resource_view{0}, reshade::api::resource_view{0}},
+               {composite_output.uav, reshade::api::resource_view{0}, reshade::api::resource_view{0}, reshade::api::resource_view{0}, reshade::api::resource_view{0},
+                reshade::api::resource_view{0}});
       return;
     }
     ID3D11BlendState* saved_blend_state = nullptr;
@@ -430,11 +445,11 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
     context->GSGetShader(&saved_geometry_shader, nullptr, nullptr);
     ID3D11PixelShader* saved_pixel_shader = nullptr;
     context->PSGetShader(&saved_pixel_shader, nullptr, nullptr);
-    ID3D11ShaderResourceView* saved_pixel_resource = nullptr;
-    context->PSGetShaderResources(0u, 1u, &saved_pixel_resource);
+    std::array<ID3D11ShaderResourceView*, 2> saved_pixel_resources = {};
+    context->PSGetShaderResources(0u, static_cast<UINT>(saved_pixel_resources.size()), saved_pixel_resources.data());
 
     context->OMSetRenderTargets(1u, &saved_render_targets[0], nullptr);
-    context->OMSetBlendState(resolve_state.composite_blend_state, nullptr, 0xFFFFFFFFu);
+    context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
     context->RSSetState(nullptr);
     const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(resolve_state.width), .Height = static_cast<float>(resolve_state.height), .MaxDepth = 1.f};
     context->RSSetViewports(1u, &viewport);
@@ -445,10 +460,12 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
     context->DSSetShader(nullptr, nullptr, 0u);
     context->GSSetShader(nullptr, nullptr, 0u);
     context->PSSetShader(resolve_state.composite_pixel_shader, nullptr, 0u);
-    context->PSSetShaderResources(0u, 1u, &host_link.output_srv);
+    const std::array<ID3D11ShaderResourceView*, 2> composite_resources = {
+        host_link.output_srv, reinterpret_cast<ID3D11ShaderResourceView*>(depth_history_output.srv.handle)};
+    context->PSSetShaderResources(0u, static_cast<UINT>(composite_resources.size()), composite_resources.data());
     context->Draw(3u, 0u);
 
-    context->PSSetShaderResources(0u, 1u, &saved_pixel_resource);
+    context->PSSetShaderResources(0u, static_cast<UINT>(saved_pixel_resources.size()), saved_pixel_resources.data());
     context->OMSetBlendState(saved_blend_state, saved_blend_factor.data(), saved_sample_mask);
     context->RSSetState(saved_rasterizer_state);
     context->RSSetViewports(saved_viewport_count, saved_viewports.data());
@@ -460,7 +477,7 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
     context->GSSetShader(saved_geometry_shader, nullptr, 0u);
     context->PSSetShader(saved_pixel_shader, nullptr, 0u);
     for (IUnknown* saved : std::initializer_list<IUnknown*>{saved_blend_state, saved_rasterizer_state, saved_input_layout, saved_vertex_shader, saved_hull_shader,
-                                                            saved_domain_shader, saved_geometry_shader, saved_pixel_shader, saved_pixel_resource}) {
+                                                            saved_domain_shader, saved_geometry_shader, saved_pixel_shader, saved_pixel_resources[0], saved_pixel_resources[1]}) {
       if (saved != nullptr) {
         saved->Release();
       }
@@ -479,11 +496,17 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
 
   context->CSSetShader(saved_shader, nullptr, 0u);
   context->CSSetShaderResources(0u, static_cast<UINT>(saved_srvs.size()), saved_srvs.data());
-  const std::array<UINT, 5> keep_counters = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
+  std::array<UINT, UPSCALING_UNORDERED_ACCESSES> keep_counters = {};
+  keep_counters.fill(UINT_MAX);
   context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(saved_uavs.size()), saved_uavs.data(), keep_counters.data());
   context->CSSetConstantBuffers(0u, 1u, &saved_constants_b0);
   context->CSSetConstantBuffers(13u, 1u, &saved_constants_b13);
-  for (IUnknown* saved : std::initializer_list<IUnknown*>{saved_shader, saved_uavs[0], saved_uavs[1], saved_uavs[2], saved_uavs[3], saved_uavs[4], saved_constants_b0, saved_constants_b13}) {
+  for (IUnknown* saved : std::initializer_list<IUnknown*>{saved_shader, saved_constants_b0, saved_constants_b13}) {
+    if (saved != nullptr) {
+      saved->Release();
+    }
+  }
+  for (IUnknown* saved : saved_uavs) {
     if (saved != nullptr) {
       saved->Release();
     }
@@ -509,6 +532,7 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
   } else if (!scene_is_target) {
     cmd_list->copy_resource(composite_output.resource, scene);
   }
+  resolve_state.depth_history_index ^= 1u;
   resolve_state.last_resolve_frame = resolve_state.frame_index;
   ++resolve_state.resolves;
   return true;
@@ -1395,7 +1419,7 @@ static void OnDestroyDevice(reshade::api::device* device) {
   if (resolve_state.composite_pipeline.handle != 0u) {
     device->destroy_pipeline(resolve_state.composite_pipeline);
   }
-  for (IUnknown* object : std::initializer_list<IUnknown*>{resolve_state.composite_vertex_shader, resolve_state.composite_pixel_shader, resolve_state.composite_blend_state}) {
+  for (IUnknown* object : std::initializer_list<IUnknown*>{resolve_state.composite_vertex_shader, resolve_state.composite_pixel_shader}) {
     if (object != nullptr) {
       object->Release();
     }

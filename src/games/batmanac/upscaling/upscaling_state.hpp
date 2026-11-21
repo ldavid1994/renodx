@@ -236,6 +236,10 @@ constexpr std::array<SkipInfo, static_cast<std::size_t>(Skip::COUNT)> SKIP_INFO 
 struct ResolveState {
   // The composite copied over a scene read through a view of the game's, and the debug view's output.
   std::array<ComputeTarget, 2> outputs = {};
+  // The scene alpha accumulated over the jittered frames, written back over the scene's alpha by the composite: each resolve
+  // reads depth_history[depth_history_index ^ 1] and writes depth_history[depth_history_index].
+  std::array<ComputeTarget, 2> depth_history = {};
+  std::uint32_t depth_history_index = 0u;
   // Last frame the composite went through outputs[0] (a frame whose scene was not the bound render target).
   std::uint64_t composite_output_frame = UINT64_MAX;
   std::uint32_t width = 0u;
@@ -243,11 +247,9 @@ struct ResolveState {
   reshade::api::pipeline_layout layout = {0};
   reshade::api::pipeline prepare_pipeline = {0};
   reshade::api::pipeline composite_pipeline = {0};
-  // While the scene is the bound render target, the upscaler's output is drawn over it: a triangle covering the screen that writes
-  // color only.
+  // While the scene is the bound render target, the upscaler's output is drawn over it: a triangle covering the screen.
   ID3D11VertexShader* composite_vertex_shader = nullptr;
   ID3D11PixelShader* composite_pixel_shader = nullptr;
-  ID3D11BlendState* composite_blend_state = nullptr;
   // Views of the scenes the input pass reads while they are unbound as render targets. A view keeps its scene alive, so
   // the cache stays small and goes with the outputs.
   std::unordered_map<ID3D11Resource*, ID3D11ShaderResourceView*> scene_views;
@@ -353,6 +355,8 @@ struct UpscalingConstants {
   std::array<float, 16> view_to_previous_clip = {};
   std::array<float, 4> projection_terms = {};
   float character_mask_valid = 0.f;
+  std::array<float, 2> jitter_pixels = {};
+  float depth_history_valid = 0.f;
 };
 
 constexpr std::uint32_t SCENE_DEPTH_TO_VIEW_DISTANCE_PS = 0x4FC5495Eu;
