@@ -535,53 +535,74 @@ template <typename IssueDraw>
   ID3D11HullShader* factor_hull_shader = nullptr;
   ID3D11DomainShader* factor_domain_shader = nullptr;
   ID3D11GeometryShader* domain_stream_out_shader = nullptr;
+  // The bytecode is taken out under the lock and the shaders are created without it: creating a shader calls
+  // OnInitPipeline, which takes the same lock.
   if (tessellated) {
-    const std::unique_lock lock(motion_shaders.mutex);
-    MotionHullShader& hull = motion_shaders.hull_shaders[hull_shader_hash];
-    MotionDomainShader& domain = motion_shaders.domain_shaders[domain_shader_hash];
-    if (!hull.code.empty() || !domain.code.empty()) {
+    std::vector<std::uint8_t> hull_code;
+    std::vector<std::uint8_t> domain_code;
+    std::vector<std::uint8_t> factor_domain_code;
+    {
+      const std::unique_lock lock(motion_shaders.mutex);
+      MotionHullShader& hull = motion_shaders.hull_shaders[hull_shader_hash];
+      MotionDomainShader& domain = motion_shaders.domain_shaders[domain_shader_hash];
+      hull_code = std::exchange(hull.code, {});
+      domain_code = std::exchange(domain.code, {});
+      factor_domain_code = std::exchange(domain.factor_code, {});
+      factor_hull_shader = hull.factor_hull_shader;
+      factor_domain_shader = domain.factor_domain_shader;
+      domain_stream_out_shader = domain.stream_out_shader;
+    }
+    if (!hull_code.empty() || !domain_code.empty()) {
       ID3D11Device* device = nullptr;
       context->GetDevice(&device);
-      if (!hull.code.empty()) {
-        if (const HRESULT result = device->CreateHullShader(hull.code.data(), hull.code.size(), nullptr, &hull.factor_hull_shader); FAILED(result)) {
+      if (!hull_code.empty()) {
+        if (const HRESULT result = device->CreateHullShader(hull_code.data(), hull_code.size(), nullptr, &factor_hull_shader); FAILED(result)) {
           WarnOnce("cannot create a hull shader's copy that reads the patch factors; its tessellated draws keep the camera's motion", result);
         }
-        hull.code = std::vector<std::uint8_t>();
       }
-      if (!domain.code.empty()) {
-        if (const HRESULT result = device->CreateGeometryShaderWithStreamOutput(domain.code.data(), domain.code.size(), &POSITION_ENTRY, 1u, &POSITION_STRIDE, 1u,
-                                                                                D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &domain.stream_out_shader);
+      if (!domain_code.empty()) {
+        if (const HRESULT result = device->CreateGeometryShaderWithStreamOutput(domain_code.data(), domain_code.size(), &POSITION_ENTRY, 1u, &POSITION_STRIDE, 1u,
+                                                                                D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &domain_stream_out_shader);
             FAILED(result)) {
           WarnOnce("a domain shader cannot stream out its positions; its tessellated draws keep the camera's motion", result);
         }
-        if (!domain.factor_code.empty()) {
-          if (const HRESULT result = device->CreateDomainShader(domain.factor_code.data(), domain.factor_code.size(), nullptr, &domain.factor_domain_shader); FAILED(result)) {
+        if (!factor_domain_code.empty()) {
+          if (const HRESULT result = device->CreateDomainShader(factor_domain_code.data(), factor_domain_code.size(), nullptr, &factor_domain_shader); FAILED(result)) {
             WarnOnce("cannot create the factor pass's domain shader for a domain shader; its tessellated draws keep the camera's motion", result);
           }
         }
-        domain.code = std::vector<std::uint8_t>();
-        domain.factor_code = std::vector<std::uint8_t>();
       }
       device->Release();
+      const std::unique_lock lock(motion_shaders.mutex);
+      if (!hull_code.empty()) {
+        motion_shaders.hull_shaders[hull_shader_hash].factor_hull_shader = factor_hull_shader;
+      }
+      if (!domain_code.empty()) {
+        MotionDomainShader& domain = motion_shaders.domain_shaders[domain_shader_hash];
+        domain.stream_out_shader = domain_stream_out_shader;
+        domain.factor_domain_shader = factor_domain_shader;
+      }
     }
-    factor_hull_shader = hull.factor_hull_shader;
-    factor_domain_shader = domain.factor_domain_shader;
-    domain_stream_out_shader = domain.stream_out_shader;
   } else if (stream_out_pending) {
-    const std::unique_lock lock(motion_shaders.mutex);
-    MotionVertexShader& shader = motion_shaders.vertex_shaders[vertex_shader];
-    if (!shader.code.empty()) {
+    std::vector<std::uint8_t> vertex_code;
+    {
+      const std::unique_lock lock(motion_shaders.mutex);
+      MotionVertexShader& shader = motion_shaders.vertex_shaders[vertex_shader];
+      vertex_code = std::exchange(shader.code, {});
+      stream_out_shader = shader.stream_out_shader;
+    }
+    if (!vertex_code.empty()) {
       ID3D11Device* device = nullptr;
       context->GetDevice(&device);
-      if (const HRESULT result = device->CreateGeometryShaderWithStreamOutput(shader.code.data(), shader.code.size(), &POSITION_ENTRY, 1u, &POSITION_STRIDE, 1u,
-                                                                              D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &shader.stream_out_shader);
+      if (const HRESULT result = device->CreateGeometryShaderWithStreamOutput(vertex_code.data(), vertex_code.size(), &POSITION_ENTRY, 1u, &POSITION_STRIDE, 1u,
+                                                                              D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &stream_out_shader);
           FAILED(result)) {
         WarnOnce("a moving mesh's vertex shader cannot stream out its positions; its draws keep the camera's motion", result);
       }
       device->Release();
-      shader.code = std::vector<std::uint8_t>();
+      const std::unique_lock lock(motion_shaders.mutex);
+      motion_shaders.vertex_shaders[vertex_shader].stream_out_shader = stream_out_shader;
     }
-    stream_out_shader = shader.stream_out_shader;
   }
   const bool streams_tessellation = factor_hull_shader != nullptr && factor_domain_shader != nullptr && domain_stream_out_shader != nullptr;
   // Without its motion, a CPU-animated mesh keeps the camera motion of static geometry; a moved static mesh is masked.
@@ -1113,7 +1134,7 @@ template <typename IssueDraw>
           context->DSSetConstantBuffers(0u, VERTEX_CONSTANT_SLOTS, current_domain_constants.data());
         }
         context->SOSetTargets(1u, &captured.tessellated_positions[0], &STREAM_OUT_OFFSET);
-        const bool measures = captured.tessellated_statistics != nullptr && !captured.statistics_pending;
+        const bool measures = captured.measures_positions && captured.tessellated_statistics != nullptr && !captured.statistics_pending;
         if (measures) {
           context->Begin(captured.tessellated_statistics);
         }

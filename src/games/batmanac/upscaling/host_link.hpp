@@ -433,14 +433,14 @@ static bool ReadHostAnswer(DWORD timeout) {
 }
 
 // One frame: writes the inputs (prepare), hands them to the host and composites its output (composite) after the GPU
-// waited for it. The answer is read at the next request; the first request after new textures or a preset change
+// waited for it. The answer is read at the next request; the first request after new textures or a DLSS preset change
 // waits for it, since the host then creates its DLSS feature. False when the exchange failed; the scene then stays as
 // the game drew it.
 template <typename Prepare, typename Composite>
 static bool RunUpscaler(const ViewMatrices& view, bool history_valid, const Prepare& prepare, const Composite& composite) {
   constexpr DWORD ANSWER_TIMEOUT_MILLISECONDS = 5000u;
   if (!ReadHostAnswer(ANSWER_TIMEOUT_MILLISECONDS)) return false;
-  const bool steady = host_link.steady && host_link.steady_preset == dlss_preset;
+  const bool steady = host_link.steady && (host_link.upscaler != static_cast<float>(Upscaler::DLSS) || host_link.steady_preset == dlss_preset);
   prepare();
   const std::uint64_t request_value = host_link.done_value + 1u;
   if (FAILED(host_link.context->Signal(host_link.fence, request_value))) {

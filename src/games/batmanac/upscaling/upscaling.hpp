@@ -1231,7 +1231,7 @@ static void OnInitPipeline(
       // The factor pass's domain shader takes the game's input signatures, which match what the game's hull shader hands it.
       std::vector<std::uint32_t> factor_domain(__upscaling_factor_domain.size() / sizeof(std::uint32_t));
       std::memcpy(factor_domain.data(), __upscaling_factor_domain.data(), factor_domain.size() * sizeof(std::uint32_t));
-      // Our own factor domain shaders, created through the device while the shader map is locked, come back here.
+      // Our own factor domain shaders, created through the device, come back here.
       if (std::ranges::equal(program, find_chunk(factor_domain, SHEX_FOURCC))) continue;
       const std::span<const std::uint32_t> input_signature = find_chunk(tokens, ISGN_FOURCC);
       const std::span<const std::uint32_t> patch_signature = find_chunk(tokens, PCSG_FOURCC);

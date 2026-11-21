@@ -96,8 +96,9 @@ struct FsrUpscaler {
   // The device on the game's adapter and FSR's loader from `folder`.
   bool Start(IDXGIAdapter1* adapter, const std::filesystem::path& folder) {
 #if defined(BATMANAC_FSR_SDK)
-    // Loaded once per process: FSR's restarts reuse it.
-    static HMODULE d3d12 = LoadLibraryW(L"d3d12.dll");
+    // Loaded once per process: FSR's restarts reuse it. Searched for in System32 only, not in the game's folder, which
+    // may hold another d3d12.dll.
+    static HMODULE d3d12 = LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     auto* create_device = (d3d12 != nullptr ? reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(GetProcAddress(d3d12, "D3D12CreateDevice")) : nullptr);
     if (create_device == nullptr) return Fail("cannot load d3d12.dll", HRESULT_FROM_WIN32(GetLastError()));
     if (const HRESULT result = create_device(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)); FAILED(result)) {

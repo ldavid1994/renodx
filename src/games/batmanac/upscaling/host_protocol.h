@@ -6,6 +6,7 @@
 #ifndef SRC_GAMES_BATMANAC_UPSCALING_HOST_PROTOCOL_H_
 #define SRC_GAMES_BATMANAC_UPSCALING_HOST_PROTOCOL_H_
 
+#include <cstddef>
 #include <cstdint>
 
 // Shared between the add-on (32-bit game process) and the 64-bit upscaler host: NVIDIA DLSS only ships for x64.
@@ -82,6 +83,8 @@ struct SharedBlock {
   // What evaluates the current texture generation and its version, null-terminated; set before its first answer.
   char upscaler_status[64];
 };
+static_assert(sizeof(SharedBlock) == 176u && offsetof(SharedBlock, fence_handle) == 72u && offsetof(SharedBlock, done_value) == 104u,
+              "the add-on and the 64-bit host must see the same SharedBlock layout");
 
 // Kernel object names; the game's process id and, for textures, the generation complete them.
 inline constexpr const wchar_t* SHARED_BLOCK_NAME = L"Local\\batmanac_upscaling_block_";

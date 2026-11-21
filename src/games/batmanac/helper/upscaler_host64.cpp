@@ -79,7 +79,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
     const std::uint64_t awaited_value = std::wcstoull(next, &next, 10);
     const auto luid_low = static_cast<std::uint32_t>(std::wcstoul(next, &next, 10));
     const auto luid_high = static_cast<std::int32_t>(std::wcstol(next, &next, 10));
-    HMODULE d3d12 = LoadLibraryW(L"d3d12.dll");
+    HMODULE d3d12 = LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     auto* create_device = (d3d12 != nullptr ? reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(GetProcAddress(d3d12, "D3D12CreateDevice")) : nullptr);
     IDXGIAdapter1* adapter = find_adapter(luid_low, luid_high);
     ID3D12Device* device = nullptr;
