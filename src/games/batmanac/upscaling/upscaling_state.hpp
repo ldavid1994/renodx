@@ -498,6 +498,10 @@ struct BiasedSamplers {
   std::unordered_map<std::uint64_t, ID3D11SamplerState*> game_samplers;
 };
 static BiasedSamplers biased_samplers;
+#ifndef NDEBUG
+// 1 binds the game's samplers before the resolve too (its own LOD), to tell bias shimmer from geometry aliasing.
+static float texture_lod_bias_test = 0.f;
+#endif
 
 // Failures the upscaler keeps running through, with less: each message is logged once per session.
 struct LoggedWarnings {

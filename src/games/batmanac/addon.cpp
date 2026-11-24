@@ -565,6 +565,16 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .labels = {"Off", "Motion Vectors", "Character Motion", "Raw Motion", "Warp Error", "Tracked Motion", "Dynamic Objects", "Upscaler Gets Tracked Motion"},
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f; },
         });
+        settings.push_back(new renodx::utils::settings::Setting{
+            .key = "TextureLODBiasTest",
+            .binding = &batmanac::upscaling::texture_lod_bias_test,
+            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+            .default_value = 0.f,
+            .label = "Texture LOD Bias (test)",
+            .section = "Anti-Aliasing",
+            .labels = {"-1", "0"},
+            .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f; },
+        });
 #endif
 
         initialized = true;

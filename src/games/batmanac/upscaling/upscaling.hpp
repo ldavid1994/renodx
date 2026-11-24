@@ -702,15 +702,23 @@ static void OnDestroySampler(reshade::api::device* device, reshade::api::sampler
   }
 }
 
+// The twins are bound only while the upscaler accumulates: anti-aliasing on, before the frame's resolve. Draws after the
+// resolve go straight to the output with the game's own LOD.
+[[nodiscard]] static bool BindsBiasedSamplers() {
+  if (aa_enabled == 0.f || !aa_resolving.load() || resolve_state.last_resolve_frame == resolve_state.frame_index) return false;
+#ifndef NDEBUG
+  if (texture_lod_bias_test != 0.f) return false;
+#endif
+  return true;
+}
+
 static void OnPushDescriptors(
     reshade::api::command_list* cmd_list,
     reshade::api::shader_stage stages,
     reshade::api::pipeline_layout layout,
     uint32_t layout_param,
     const reshade::api::descriptor_table_update& update) {
-  // Draws after the frame's resolve go straight to the output: the game's own LOD.
-  if (aa_enabled == 0.f || !aa_resolving.load() || resolve_state.last_resolve_frame == resolve_state.frame_index
-      || update.type != reshade::api::descriptor_type::sampler
+  if (!BindsBiasedSamplers() || update.type != reshade::api::descriptor_type::sampler
       || (stages & reshade::api::shader_stage::pixel) != reshade::api::shader_stage::pixel || update.count == 0u
       || update.count > D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT) return;
   const auto* game_samplers = static_cast<const reshade::api::sampler*>(update.descriptors);
@@ -738,6 +746,59 @@ static void OnPushDescriptors(
       twin_sampler->Release();
     }
   }
+}
+
+// Materials with fine repeating patterns that show moire at a negative LOD bias keep the game's mip selection.
+constexpr std::array<std::uint32_t, 3> UNBIASED_PIXEL_SHADERS = {
+    0x453A8264u,  // museum display window glass with wire mesh
+    0x679CA77Fu,  // museum display window glass with wire mesh, side panel
+    0x335E24A2u,  // museum display window glass with wire mesh, facing wall
+};
+
+// route: the draw's usual path, true when it issued or skipped the draw itself. Listed materials run it with the game's
+// samplers and get their twins back afterwards, as the game does not rebind samplers it believes are still bound.
+template <typename IssueDraw, typename Route>
+[[nodiscard]] static bool RouteDraw(reshade::api::command_list* cmd_list, ID3D11DeviceContext* context, const IssueDraw& issue_draw, const Route& route) {
+  if (!BindsBiasedSamplers()) return route();
+  const std::uint32_t pixel_shader_hash = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader);
+  if (std::ranges::find(UNBIASED_PIXEL_SHADERS, pixel_shader_hash) == UNBIASED_PIXEL_SHADERS.end()) return route();
+  std::array<ID3D11SamplerState*, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT> bound = {};
+  context->PSGetSamplers(0u, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT, bound.data());
+  std::array<ID3D11SamplerState*, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT> unbiased = bound;
+  bool replaced = false;
+  {
+    const std::shared_lock lock(biased_samplers.mutex);
+    for (ID3D11SamplerState*& sampler : unbiased) {
+      if (sampler == nullptr) continue;
+      if (auto game = biased_samplers.game_samplers.find(reinterpret_cast<std::uint64_t>(sampler)); game != biased_samplers.game_samplers.end()) {
+        const auto& [twin_handle, game_sampler] = *game;
+        // The map does not own the game's sampler, and its destroy callback can drop it once the lock is released.
+        game_sampler->AddRef();
+        sampler = game_sampler;
+        replaced = true;
+      }
+    }
+  }
+  bool handled = true;
+  if (replaced) {
+    context->PSSetSamplers(0u, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT, unbiased.data());
+    if (!route()) {
+      issue_draw();
+    }
+    context->PSSetSamplers(0u, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT, bound.data());
+  } else {
+    handled = route();
+  }
+  for (std::uint32_t i = 0u; i < D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT; ++i) {
+    if (unbiased[i] != bound[i]) {
+      unbiased[i]->Release();
+    }
+    // PSGetSamplers referenced each bound sampler; the twins stay alive through the draw.
+    if (bound[i] != nullptr) {
+      bound[i]->Release();
+    }
+  }
+  return handled;
 }
 
 // Copies the view constant buffer (VS b1) of the frame's first draw into the main depth before the upscaler pass into the
@@ -821,18 +882,21 @@ static bool OnDraw(reshade::api::command_list* cmd_list, uint32_t vertex_count, 
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   auto issue_draw = [&]() { context->DrawInstanced(vertex_count, instance_count, first_vertex, first_instance); };
   CaptureViewBuffer(context);
-  if (RecordParticleDraw(cmd_list, false, vertex_count, instance_count, first_vertex, 0, first_instance)
-      || MarkCharacter(cmd_list, false, {vertex_count, instance_count, first_vertex, 0u}, issue_draw)) return true;
-  return OnDrawCall(cmd_list);
+  return RouteDraw(cmd_list, context, issue_draw, [&]() {
+    return RecordParticleDraw(cmd_list, false, vertex_count, instance_count, first_vertex, 0, first_instance)
+           || MarkCharacter(cmd_list, false, {vertex_count, instance_count, first_vertex, 0u}, issue_draw) || OnDrawCall(cmd_list);
+  });
 }
 
 static bool OnDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_count, uint32_t instance_count, uint32_t first_index, int32_t vertex_offset, uint32_t first_instance) {
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   auto issue_draw = [&]() { context->DrawIndexedInstanced(index_count, instance_count, first_index, vertex_offset, first_instance); };
   CaptureViewBuffer(context);
-  if (RecordParticleDraw(cmd_list, true, index_count, instance_count, first_index, vertex_offset, first_instance)
-      || MarkCharacter(cmd_list, true, {index_count, instance_count, first_index, static_cast<std::uint32_t>(vertex_offset)}, issue_draw)) return true;
-  return OnDrawCall(cmd_list);
+  return RouteDraw(cmd_list, context, issue_draw, [&]() {
+    return RecordParticleDraw(cmd_list, true, index_count, instance_count, first_index, vertex_offset, first_instance)
+           || MarkCharacter(cmd_list, true, {index_count, instance_count, first_index, static_cast<std::uint32_t>(vertex_offset)}, issue_draw)
+           || OnDrawCall(cmd_list);
+  });
 }
 
 static void OnInitPipeline(
