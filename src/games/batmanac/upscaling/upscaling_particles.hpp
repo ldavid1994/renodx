@@ -70,14 +70,11 @@ struct RecordedDraw {
   bool world_space = false;
 };
 
-// Particle draws held back until the upscaler's output is over the scene. Render thread only.
+// Particle draws held back until the upscaler's output is over the scene. Render thread only. The particles drew into the
+// scene target, but the first post pass reads a copy of it, which the upscaler writes: the replay draws into that copy.
 struct ParticleRecorder {
   std::vector<RecordedDraw> draws;
   std::size_t count = 0u;
-  // The particles drew into the scene target, but the first post pass reads a copy of it, which the upscaler writes: the
-  // replay draws into that copy.
-  ID3D11RenderTargetView* post_input_rtv = nullptr;
-  ID3D11Resource* post_input = nullptr;
 };
 static ParticleRecorder particle_recorder;
 
@@ -122,11 +119,6 @@ static void ClearRecordedDraws(bool release_copies) {
   }
   particle_recorder.count = 0u;
   if (!release_copies) return;
-  if (particle_recorder.post_input_rtv != nullptr) {
-    particle_recorder.post_input_rtv->Release();
-    particle_recorder.post_input_rtv = nullptr;
-  }
-  particle_recorder.post_input = nullptr;
   for (RecordedDraw& draw : particle_recorder.draws) {
     for (ID3D11Buffer* copy : draw.vertex_buffer_copies) {
       if (copy != nullptr) {

@@ -57,7 +57,9 @@ struct ViewQueue {
 struct ComputeTarget {
   reshade::api::resource resource = {0};
   reshade::api::resource_view srv = {0};
+  // The view passes write it through: one of uav and rtv.
   reshade::api::resource_view uav = {0};
+  reshade::api::resource_view rtv = {0};
 };
 
 constexpr UINT VERTEX_CONSTANT_SLOTS = D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT;
@@ -232,8 +234,8 @@ constexpr std::array<SkipInfo, static_cast<std::size_t>(Skip::COUNT)> SKIP_INFO 
 
 // Render-thread state of the upscaling pass.
 struct ResolveState {
-  // The composite copied over a scene read through a view of the game's, and the debug view's output (HDR10, created only
-  // in builds with the debug views).
+  // The composite's copy for soft particles (a render target), and the debug view's output (HDR10, created only in builds
+  // with the debug views).
   std::array<ComputeTarget, 2> outputs = {};
   // The scene alpha accumulated over the jittered frames, written back over the scene's alpha by the composite: each resolve
   // reads depth_history[history_index ^ 1] and writes depth_history[history_index].
@@ -246,13 +248,18 @@ struct ResolveState {
   bool debug_view_format_logged = false;
   // The last resolve handed the upscaler the motion without the camera's (a debug view).
   bool upscaler_got_tracked_motion = false;
-  // Last frame whose composite went through outputs[0].
+  // Last frame whose composite also wrote outputs[0].
   std::uint64_t composite_output_frame = UINT64_MAX;
   std::uint32_t width = 0u;
   std::uint32_t height = 0u;
   reshade::api::pipeline_layout layout = {0};
   reshade::api::pipeline prepare_pipeline = {0};
-  reshade::api::pipeline composite_pipeline = {0};
+  ID3D11VertexShader* composite_vertex_shader = nullptr;
+  ID3D11PixelShader* composite_pixel_shader = nullptr;
+  // The first post pass's input, which the composite and the replayed particles draw into, and a view of it as a render
+  // target, kept while the game hands the same texture.
+  ID3D11Resource* post_input = nullptr;
+  ID3D11RenderTargetView* post_input_rtv = nullptr;
   ViewMatrices previous_view = {};
   std::uint64_t frame_index = 0u;
   std::uint64_t last_resolve_frame = UINT64_MAX;

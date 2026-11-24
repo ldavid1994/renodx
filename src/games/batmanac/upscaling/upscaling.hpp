@@ -114,6 +114,9 @@ static void DestroyOutputs(reshade::api::device* device) {
       if (item.uav.handle != 0u) {
         device->destroy_resource_view(item.uav);
       }
+      if (item.rtv.handle != 0u) {
+        device->destroy_resource_view(item.rtv);
+      }
       if (item.resource.handle != 0u) {
         device->destroy_resource(item.resource);
       }
@@ -126,6 +129,86 @@ static void DestroyOutputs(reshade::api::device* device) {
 
 constexpr UINT UPSCALING_SHADER_RESOURCES = 6u;
 constexpr UINT UPSCALING_UNORDERED_ACCESSES = 7u;
+
+// The render target view of the first post pass's input (post_input: the texture it reads in slot 0), created when the
+// game hands another texture. Null when it cannot be created.
+[[nodiscard]] static ID3D11RenderTargetView* PostInputRenderTarget(ID3D11DeviceContext* context, ID3D11Resource* post_input) {
+  if (post_input == resolve_state.post_input) return resolve_state.post_input_rtv;
+  if (resolve_state.post_input_rtv != nullptr) {
+    resolve_state.post_input_rtv->Release();
+    resolve_state.post_input_rtv = nullptr;
+  }
+  resolve_state.post_input = nullptr;
+  ID3D11Device* device = nullptr;
+  context->GetDevice(&device);
+  const HRESULT result = device->CreateRenderTargetView(post_input, nullptr, &resolve_state.post_input_rtv);
+  device->Release();
+  if (FAILED(result)) {
+    WarnOnce("cannot create a render target view of the first post pass's input", result);
+    return nullptr;
+  }
+  resolve_state.post_input = post_input;
+  return resolve_state.post_input_rtv;
+}
+
+// A shader input bound in one stage's slot, referenced.
+struct BoundShaderResource {
+  std::size_t stage = 0u;
+  UINT slot = 0u;
+  ID3D11ShaderResourceView* view = nullptr;
+};
+
+struct ShaderResourceStage {
+  void (STDMETHODCALLTYPE ID3D11DeviceContext::*get)(UINT, UINT, ID3D11ShaderResourceView**) = nullptr;
+  void (STDMETHODCALLTYPE ID3D11DeviceContext::*set)(UINT, UINT, ID3D11ShaderResourceView* const*) = nullptr;
+};
+constexpr std::array<ShaderResourceStage, 6> SHADER_RESOURCE_STAGES = {{
+    {.get = &ID3D11DeviceContext::VSGetShaderResources, .set = &ID3D11DeviceContext::VSSetShaderResources},
+    {.get = &ID3D11DeviceContext::HSGetShaderResources, .set = &ID3D11DeviceContext::HSSetShaderResources},
+    {.get = &ID3D11DeviceContext::DSGetShaderResources, .set = &ID3D11DeviceContext::DSSetShaderResources},
+    {.get = &ID3D11DeviceContext::GSGetShaderResources, .set = &ID3D11DeviceContext::GSSetShaderResources},
+    {.get = &ID3D11DeviceContext::PSGetShaderResources, .set = &ID3D11DeviceContext::PSSetShaderResources},
+    {.get = &ID3D11DeviceContext::CSGetShaderResources, .set = &ID3D11DeviceContext::CSSetShaderResources},
+}};
+
+// Fixed storage, collected inside the game's draw where an allocation failure must not throw.
+struct BoundShaderResources {
+  std::array<BoundShaderResource, SHADER_RESOURCE_STAGES.size() * D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> views = {};
+  std::size_t count = 0u;
+};
+// Render thread only, kept off the draw callbacks' stack. The composite collects and rebinds within Resolve, before the
+// particle replay later in the same draw.
+static BoundShaderResources post_input_views;
+
+// Collects into found the shader inputs of every stage that view resource. Binding resource as a render target unbinds
+// them all; RebindViews puts them back once the render targets are restored.
+static void CollectViewsOf(ID3D11DeviceContext* context, ID3D11Resource* resource, BoundShaderResources* found) {
+  found->count = 0u;
+  for (std::size_t stage = 0u; stage < SHADER_RESOURCE_STAGES.size(); ++stage) {
+    std::array<ID3D11ShaderResourceView*, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> views = {};
+    (context->*SHADER_RESOURCE_STAGES[stage].get)(0u, static_cast<UINT>(views.size()), views.data());
+    for (UINT slot = 0u; slot < views.size(); ++slot) {
+      if (views[slot] == nullptr) continue;
+      ID3D11Resource* viewed = nullptr;
+      views[slot]->GetResource(&viewed);
+      viewed->Release();
+      if (viewed == resource) {
+        found->views[found->count++] = {.stage = stage, .slot = slot, .view = views[slot]};
+      } else {
+        views[slot]->Release();
+      }
+    }
+  }
+}
+
+// Binds the views CollectViewsOf found again, releases them and empties views.
+static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* views) {
+  for (const BoundShaderResource& bound : std::span(views->views).first(views->count)) {
+    (context->*SHADER_RESOURCE_STAGES[bound.stage].set)(bound.slot, 1u, &bound.view);
+    bound.view->Release();
+  }
+  views->count = 0u;
+}
 
 // scene_srv: the first post pass's view of the scene.
 static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource scene, reshade::api::resource_view scene_srv) {
@@ -186,16 +269,25 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
         reshade::api::pipeline_layout_param(reshade::api::constant_range{
             .dx_register_index = 13u, .count = sizeof(ShaderInjectData) / sizeof(std::uint32_t), .visibility = reshade::api::shader_stage::compute}),
     };
-    auto create_compute_pipeline = [&](std::span<const std::uint8_t> code, reshade::api::pipeline* pipeline) {
-      const reshade::api::shader_desc compute_shader = {.code = code.data(), .code_size = code.size()};
-      const reshade::api::pipeline_subobject subobject = {
-          .type = reshade::api::pipeline_subobject_type::compute_shader, .count = 1u, .data = const_cast<reshade::api::shader_desc*>(&compute_shader)};
-      return device->create_pipeline(resolve_state.layout, 1u, &subobject, pipeline);
-    };
+    const reshade::api::shader_desc prepare_shader = {.code = __upscaling_prepare.data(), .code_size = __upscaling_prepare.size()};
+    const reshade::api::pipeline_subobject prepare_subobject = {
+        .type = reshade::api::pipeline_subobject_type::compute_shader, .count = 1u, .data = const_cast<reshade::api::shader_desc*>(&prepare_shader)};
     if (!device->create_pipeline_layout(static_cast<std::uint32_t>(params.size()), params.data(), &resolve_state.layout)
-        || !create_compute_pipeline(__upscaling_prepare, &resolve_state.prepare_pipeline)
-        || !create_compute_pipeline(__upscaling_composite, &resolve_state.composite_pipeline)) {
-      TurnOffAntiAliasing("cannot create the compute pipelines");
+        || !device->create_pipeline(resolve_state.layout, 1u, &prepare_subobject, &resolve_state.prepare_pipeline)) {
+      TurnOffAntiAliasing("cannot create the input pass pipeline");
+      return false;
+    }
+    auto* native_device = reinterpret_cast<ID3D11Device*>(device->get_native());
+    if (const HRESULT result = native_device->CreateVertexShader(__upscaling_composite_vertex.data(), __upscaling_composite_vertex.size(), nullptr, &resolve_state.composite_vertex_shader);
+        FAILED(result)) {
+      WarnOnce("cannot create the composite vertex shader", result);
+      TurnOffAntiAliasing("cannot create the composite shaders");
+      return false;
+    }
+    if (const HRESULT result = native_device->CreatePixelShader(__upscaling_composite_pixel.data(), __upscaling_composite_pixel.size(), nullptr, &resolve_state.composite_pixel_shader);
+        FAILED(result)) {
+      WarnOnce("cannot create the composite pixel shader", result);
+      TurnOffAntiAliasing("cannot create the composite shaders");
       return false;
     }
   }
@@ -211,40 +303,41 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
 #endif
   if (resolve_state.width != scene_desc.texture.width || resolve_state.height != scene_desc.texture.height) {
     DestroyOutputs(device);
-    auto create_targets = [&](std::span<ComputeTarget> targets, reshade::api::format format) {
+    // write_usage: unordered_access for compute passes, render_target for draws.
+    auto create_targets = [&](std::span<ComputeTarget> targets, reshade::api::format format, reshade::api::resource_usage write_usage) {
       const reshade::api::resource_desc target_desc(
           scene_desc.texture.width, scene_desc.texture.height, 1u, 1u, format, 1u,
           reshade::api::memory_heap::gpu_only,
-          reshade::api::resource_usage::shader_resource | reshade::api::resource_usage::unordered_access | reshade::api::resource_usage::copy_source
-              | reshade::api::resource_usage::copy_dest);
+          reshade::api::resource_usage::shader_resource | write_usage | reshade::api::resource_usage::copy_source | reshade::api::resource_usage::copy_dest);
       for (auto& item : targets) {
+        reshade::api::resource_view* write_view = (write_usage == reshade::api::resource_usage::render_target ? &item.rtv : &item.uav);
         if (!device->create_resource(target_desc, nullptr, reshade::api::resource_usage::shader_resource, &item.resource)
             || !device->create_resource_view(item.resource, reshade::api::resource_usage::shader_resource, reshade::api::resource_view_desc(format), &item.srv)
-            || !device->create_resource_view(item.resource, reshade::api::resource_usage::unordered_access, reshade::api::resource_view_desc(format), &item.uav)) {
+            || !device->create_resource_view(item.resource, write_usage, reshade::api::resource_view_desc(format), write_view)) {
           return false;
         }
       }
       return true;
     };
-    if (!create_targets(std::span(resolve_state.outputs).first(1u), scene_desc.texture.format)) {
+    if (!create_targets(std::span(resolve_state.outputs).first(1u), scene_desc.texture.format, reshade::api::resource_usage::render_target)) {
       DestroyOutputs(device);
       TurnOffAntiAliasing("cannot create the output textures");
       return false;
     }
     // Half precision, as the scene's alpha is.
-    if (!create_targets(resolve_state.depth_history, reshade::api::format::r16_float)) {
+    if (!create_targets(resolve_state.depth_history, reshade::api::format::r16_float, reshade::api::resource_usage::unordered_access)) {
       DestroyOutputs(device);
       TurnOffAntiAliasing("cannot create the depth history textures");
       return false;
     }
 #ifndef NDEBUG
-    if (!create_targets(resolve_state.color_history, scene_desc.texture.format)) {
+    if (!create_targets(resolve_state.color_history, scene_desc.texture.format, reshade::api::resource_usage::unordered_access)) {
       DestroyOutputs(device);
       TurnOffAntiAliasing("cannot create the color history textures");
       return false;
     }
     // In the swap chain's encoding, copied over the finished frame at present.
-    if (!create_targets(std::span(resolve_state.outputs).last(1u), reshade::api::format::r10g10b10a2_unorm)) {
+    if (!create_targets(std::span(resolve_state.outputs).last(1u), reshade::api::format::r10g10b10a2_unorm, reshade::api::resource_usage::unordered_access)) {
       DestroyOutputs(device);
       TurnOffAntiAliasing("cannot create the debug view texture");
       return false;
@@ -344,6 +437,11 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
   }
 
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+  ID3D11RenderTargetView* post_input_rtv = PostInputRenderTarget(context, reinterpret_cast<ID3D11Resource*>(scene.handle));
+  if (post_input_rtv == nullptr) {
+    TurnOffAntiAliasing("cannot draw into the first post pass's input");
+    return false;
+  }
   if (!StartHost(context, scene_desc.texture.width, scene_desc.texture.height)) return false;
 
   // The dispatches run inside the game's draw: save the compute bindings they overwrite and put them back.
@@ -358,31 +456,15 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
   ID3D11Buffer* saved_constants_b13 = nullptr;
   context->CSGetConstantBuffers(13u, 1u, &saved_constants_b13);
 
-  const ComputeTarget& composite_output = resolve_state.outputs[0];
+  const ComputeTarget& particle_snapshot = resolve_state.outputs[0];
   const ComputeTarget& debug_output = resolve_state.outputs[1];
   const ComputeTarget& depth_history_input = resolve_state.depth_history[resolve_state.history_index ^ 1u];
   const ComputeTarget& depth_history_output = resolve_state.depth_history[resolve_state.history_index];
   const ComputeTarget& color_history_input = resolve_state.color_history[resolve_state.history_index ^ 1u];
   const ComputeTarget& color_history_output = resolve_state.color_history[resolve_state.history_index];
   auto native_view = [](IUnknown* view) { return reshade::api::resource_view{reinterpret_cast<std::uintptr_t>(view)}; };
-  auto dispatch = [&](reshade::api::pipeline pipeline, const std::array<reshade::api::resource_view, UPSCALING_SHADER_RESOURCES>& shader_resources,
-                      const std::array<reshade::api::resource_view, UPSCALING_UNORDERED_ACCESSES>& unordered_accesses) {
-    cmd_list->bind_pipeline(reshade::api::pipeline_stage::all_compute, pipeline);
-    cmd_list->push_descriptors(reshade::api::shader_stage::compute, resolve_state.layout, 0u,
-                               {.count = UPSCALING_SHADER_RESOURCES, .type = reshade::api::descriptor_type::shader_resource_view, .descriptors = shader_resources.data()});
-    cmd_list->push_descriptors(reshade::api::shader_stage::compute, resolve_state.layout, 1u,
-                               {.count = UPSCALING_UNORDERED_ACCESSES, .type = reshade::api::descriptor_type::unordered_access_view, .descriptors = unordered_accesses.data()});
-    cmd_list->push_constants(reshade::api::shader_stage::compute, resolve_state.layout, 2u, 0u,
-                             sizeof(UpscalingConstants) / sizeof(std::uint32_t), &constants);
-    cmd_list->push_constants(reshade::api::shader_stage::compute, resolve_state.layout, 3u, 0u,
-                             sizeof(ShaderInjectData) / sizeof(std::uint32_t), shader_injection);
-    cmd_list->dispatch((resolve_state.width + 7u) / 8u, (resolve_state.height + 7u) / 8u, 1u);
-    // The host reads and writes the shared textures: they must not stay bound here.
-    const std::array<ID3D11ShaderResourceView*, UPSCALING_SHADER_RESOURCES> no_shader_resources = {};
-    const std::array<ID3D11UnorderedAccessView*, UPSCALING_UNORDERED_ACCESSES> no_unordered_accesses = {};
-    context->CSSetShaderResources(0u, static_cast<UINT>(no_shader_resources.size()), no_shader_resources.data());
-    context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(no_unordered_accesses.size()), no_unordered_accesses.data(), nullptr);
-  };
+  // Soft particles waiting for their replay read the scene they draw into: the composite also writes their copy.
+  const bool writes_particle_snapshot = (particle_recorder.count != 0u);
 
   if (const std::uint32_t check_slot = static_cast<std::uint32_t>(resolve_state.frame_index % ViewPairing::SLOTS);
       view_pairing.copied_frame[check_slot] == resolve_state.frame_index) {
@@ -394,18 +476,110 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
   const bool resolved = RunUpscaler(
       current_view, history_valid,
       [&]() {
-        dispatch(resolve_state.prepare_pipeline,
-                 {scene_srv, native_view(resolve_state.character_mask_srv), native_view(resolve_state.character_motion_srv),
-                  native_view(resolve_state.character_depth_srv), depth_history_input.srv, color_history_input.srv},
-                 {native_view(host_link.depth_uav), native_view(host_link.motion_vector_uav), native_view(host_link.bias_mask_uav),
-                  native_view(host_link.color_uav), debug_output.uav, depth_history_output.uav, color_history_output.uav});
+        const std::array<reshade::api::resource_view, UPSCALING_SHADER_RESOURCES> shader_resources = {
+            scene_srv, native_view(resolve_state.character_mask_srv), native_view(resolve_state.character_motion_srv),
+            native_view(resolve_state.character_depth_srv), depth_history_input.srv, color_history_input.srv};
+        const std::array<reshade::api::resource_view, UPSCALING_UNORDERED_ACCESSES> unordered_accesses = {
+            native_view(host_link.depth_uav), native_view(host_link.motion_vector_uav), native_view(host_link.bias_mask_uav),
+            native_view(host_link.color_uav), debug_output.uav, depth_history_output.uav, color_history_output.uav};
+        cmd_list->bind_pipeline(reshade::api::pipeline_stage::all_compute, resolve_state.prepare_pipeline);
+        cmd_list->push_descriptors(reshade::api::shader_stage::compute, resolve_state.layout, 0u,
+                                   {.count = UPSCALING_SHADER_RESOURCES, .type = reshade::api::descriptor_type::shader_resource_view, .descriptors = shader_resources.data()});
+        cmd_list->push_descriptors(reshade::api::shader_stage::compute, resolve_state.layout, 1u,
+                                   {.count = UPSCALING_UNORDERED_ACCESSES, .type = reshade::api::descriptor_type::unordered_access_view, .descriptors = unordered_accesses.data()});
+        cmd_list->push_constants(reshade::api::shader_stage::compute, resolve_state.layout, 2u, 0u,
+                                 sizeof(UpscalingConstants) / sizeof(std::uint32_t), &constants);
+        cmd_list->push_constants(reshade::api::shader_stage::compute, resolve_state.layout, 3u, 0u,
+                                 sizeof(ShaderInjectData) / sizeof(std::uint32_t), shader_injection);
+        cmd_list->dispatch((resolve_state.width + 7u) / 8u, (resolve_state.height + 7u) / 8u, 1u);
+        // The host reads and writes the shared textures: they must not stay bound here.
+        const std::array<ID3D11ShaderResourceView*, UPSCALING_SHADER_RESOURCES> no_shader_resources = {};
+        const std::array<ID3D11UnorderedAccessView*, UPSCALING_UNORDERED_ACCESSES> no_unordered_accesses = {};
+        context->CSSetShaderResources(0u, static_cast<UINT>(no_shader_resources.size()), no_shader_resources.data());
+        context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(no_unordered_accesses.size()), no_unordered_accesses.data(), nullptr);
       },
       [&]() {
-        dispatch(resolve_state.composite_pipeline,
-                 {scene_srv, native_view(host_link.output_srv), depth_history_output.srv, reshade::api::resource_view{0}, reshade::api::resource_view{0},
-                  reshade::api::resource_view{0}},
-                 {composite_output.uav, reshade::api::resource_view{0}, reshade::api::resource_view{0}, reshade::api::resource_view{0}, reshade::api::resource_view{0},
-                  reshade::api::resource_view{0}, reshade::api::resource_view{0}});
+        // Drawn inside the first post pass's draw: its state is saved and put back. Binding its input as a render target
+        // unbinds that input wherever it is bound, so the render targets are put back before the shader inputs.
+        std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> saved_render_targets = {};
+        ID3D11DepthStencilView* saved_depth_view = nullptr;
+        context->OMGetRenderTargets(static_cast<UINT>(saved_render_targets.size()), saved_render_targets.data(), &saved_depth_view);
+        ID3D11BlendState* saved_blend_state = nullptr;
+        std::array<float, 4> saved_blend_factor = {};
+        UINT saved_sample_mask = 0u;
+        context->OMGetBlendState(&saved_blend_state, saved_blend_factor.data(), &saved_sample_mask);
+        ID3D11RasterizerState* saved_rasterizer_state = nullptr;
+        context->RSGetState(&saved_rasterizer_state);
+        std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> saved_viewports = {};
+        UINT saved_viewport_count = static_cast<UINT>(saved_viewports.size());
+        context->RSGetViewports(&saved_viewport_count, saved_viewports.data());
+        ID3D11InputLayout* saved_input_layout = nullptr;
+        context->IAGetInputLayout(&saved_input_layout);
+        D3D11_PRIMITIVE_TOPOLOGY saved_topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+        context->IAGetPrimitiveTopology(&saved_topology);
+        ID3D11VertexShader* saved_vertex_shader = nullptr;
+        context->VSGetShader(&saved_vertex_shader, nullptr, nullptr);
+        ID3D11HullShader* saved_hull_shader = nullptr;
+        context->HSGetShader(&saved_hull_shader, nullptr, nullptr);
+        ID3D11DomainShader* saved_domain_shader = nullptr;
+        context->DSGetShader(&saved_domain_shader, nullptr, nullptr);
+        ID3D11GeometryShader* saved_geometry_shader = nullptr;
+        context->GSGetShader(&saved_geometry_shader, nullptr, nullptr);
+        ID3D11PixelShader* saved_pixel_shader = nullptr;
+        context->PSGetShader(&saved_pixel_shader, nullptr, nullptr);
+        // The slots the composite binds; every other view of the scene is rebound after the draw.
+        std::array<ID3D11ShaderResourceView*, 2> saved_pixel_resources = {};
+        context->PSGetShaderResources(0u, static_cast<UINT>(saved_pixel_resources.size()), saved_pixel_resources.data());
+        CollectViewsOf(context, reinterpret_cast<ID3D11Resource*>(scene.handle), &post_input_views);
+
+        const std::array<ID3D11RenderTargetView*, 2> composite_targets = {
+            post_input_rtv, (writes_particle_snapshot ? reinterpret_cast<ID3D11RenderTargetView*>(particle_snapshot.rtv.handle) : nullptr)};
+        context->OMSetRenderTargets(static_cast<UINT>(composite_targets.size()), composite_targets.data(), nullptr);
+        context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+        context->RSSetState(nullptr);
+        const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(resolve_state.width), .Height = static_cast<float>(resolve_state.height), .MaxDepth = 1.f};
+        context->RSSetViewports(1u, &viewport);
+        context->IASetInputLayout(nullptr);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetShader(resolve_state.composite_vertex_shader, nullptr, 0u);
+        context->HSSetShader(nullptr, nullptr, 0u);
+        context->DSSetShader(nullptr, nullptr, 0u);
+        context->GSSetShader(nullptr, nullptr, 0u);
+        context->PSSetShader(resolve_state.composite_pixel_shader, nullptr, 0u);
+        const std::array<ID3D11ShaderResourceView*, 2> composite_resources = {
+            host_link.output_srv, reinterpret_cast<ID3D11ShaderResourceView*>(depth_history_output.srv.handle)};
+        context->PSSetShaderResources(0u, static_cast<UINT>(composite_resources.size()), composite_resources.data());
+        context->Draw(3u, 0u);
+
+        context->OMSetRenderTargets(static_cast<UINT>(saved_render_targets.size()), saved_render_targets.data(), saved_depth_view);
+        context->PSSetShaderResources(0u, static_cast<UINT>(saved_pixel_resources.size()), saved_pixel_resources.data());
+        RebindViews(context, &post_input_views);
+        context->OMSetBlendState(saved_blend_state, saved_blend_factor.data(), saved_sample_mask);
+        context->RSSetState(saved_rasterizer_state);
+        context->RSSetViewports(saved_viewport_count, saved_viewports.data());
+        context->IASetInputLayout(saved_input_layout);
+        context->IASetPrimitiveTopology(saved_topology);
+        context->VSSetShader(saved_vertex_shader, nullptr, 0u);
+        context->HSSetShader(saved_hull_shader, nullptr, 0u);
+        context->DSSetShader(saved_domain_shader, nullptr, 0u);
+        context->GSSetShader(saved_geometry_shader, nullptr, 0u);
+        context->PSSetShader(saved_pixel_shader, nullptr, 0u);
+        for (IUnknown* saved : std::initializer_list<IUnknown*>{saved_depth_view, saved_blend_state, saved_rasterizer_state, saved_input_layout, saved_vertex_shader,
+                                                                saved_hull_shader, saved_domain_shader, saved_geometry_shader, saved_pixel_shader}) {
+          if (saved != nullptr) {
+            saved->Release();
+          }
+        }
+        for (IUnknown* saved : saved_render_targets) {
+          if (saved != nullptr) {
+            saved->Release();
+          }
+        }
+        for (IUnknown* saved : saved_pixel_resources) {
+          if (saved != nullptr) {
+            saved->Release();
+          }
+        }
       });
 
   context->CSSetShader(saved_shader, nullptr, 0u);
@@ -438,8 +612,9 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
     return false;
   }
 
-  resolve_state.composite_output_frame = resolve_state.frame_index;
-  cmd_list->copy_resource(composite_output.resource, scene);
+  if (writes_particle_snapshot) {
+    resolve_state.composite_output_frame = resolve_state.frame_index;
+  }
   resolve_state.history_index ^= 1u;
   resolve_state.last_resolve_frame = resolve_state.frame_index;
   ++resolve_state.resolves;
@@ -532,23 +707,18 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
     saved_pixel_resources[0]->GetResource(&post_input);
     post_input->Release();
   }
-  if (post_input != nullptr && post_input != particle_recorder.post_input) {
-    if (particle_recorder.post_input_rtv != nullptr) {
-      particle_recorder.post_input_rtv->Release();
-      particle_recorder.post_input_rtv = nullptr;
-    }
-    ID3D11Device* device = nullptr;
-    context->GetDevice(&device);
-    if (SUCCEEDED(device->CreateRenderTargetView(post_input, nullptr, &particle_recorder.post_input_rtv))) {
-      particle_recorder.post_input = post_input;
-    } else {
+  ID3D11RenderTargetView* post_input_rtv = nullptr;
+  if (post_input != nullptr) {
+    post_input_rtv = PostInputRenderTarget(context, post_input);
+    if (post_input_rtv == nullptr) {
       reshade::log::message(reshade::log::level::error, "batmanac upscaling: cannot draw into the post pass input; particles are drawn normally from the next frame");
       particle_replay = false;
-      particle_recorder.post_input = nullptr;
     }
-    device->Release();
   }
-  const bool replays = post_input != nullptr && post_input == particle_recorder.post_input;
+  const bool replays = (post_input_rtv != nullptr);
+  if (replays) {
+    CollectViewsOf(context, post_input, &post_input_views);
+  }
 
   for (std::size_t i = 0u; i < particle_recorder.count && replays; ++i) {
     RecordedDraw& draw = particle_recorder.draws[i];
@@ -563,7 +733,7 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
       }
     }
     // Render target first: binding the post pass input as a target unbinds it from the pixel shader inputs.
-    context->OMSetRenderTargets(1u, &particle_recorder.post_input_rtv, draw.depth_view);
+    context->OMSetRenderTargets(1u, &post_input_rtv, draw.depth_view);
     context->OMSetBlendState(draw.blend_state, draw.blend_factor.data(), draw.sample_mask);
     context->OMSetDepthStencilState(draw.depth_state, draw.stencil_ref);
     context->IASetInputLayout(draw.input_layout);
@@ -608,6 +778,7 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
   context->VSSetConstantBuffers(0u, VERTEX_CONSTANT_SLOTS, saved_vertex_constants.data());
   context->PSSetConstantBuffers(0u, VERTEX_CONSTANT_SLOTS, saved_pixel_constants.data());
   context->PSSetShaderResources(0u, RECORDED_RESOURCE_SLOTS, saved_pixel_resources.data());
+  RebindViews(context, &post_input_views);
   context->PSSetSamplers(0u, RECORDED_SAMPLER_SLOTS, saved_pixel_samplers.data());
   context->RSSetState(saved_rasterizer_state);
   context->RSSetViewports(saved_viewport_count, saved_viewports.data());
@@ -1377,9 +1548,16 @@ static void OnDestroyDevice(reshade::api::device* device) {
   if (resolve_state.prepare_pipeline.handle != 0u) {
     device->destroy_pipeline(resolve_state.prepare_pipeline);
   }
-  if (resolve_state.composite_pipeline.handle != 0u) {
-    device->destroy_pipeline(resolve_state.composite_pipeline);
-  }
+  auto release = [](auto** object) {
+    if (*object != nullptr) {
+      (*object)->Release();
+      *object = nullptr;
+    }
+  };
+  release(&resolve_state.composite_vertex_shader);
+  release(&resolve_state.composite_pixel_shader);
+  release(&resolve_state.post_input_rtv);
+  resolve_state.post_input = nullptr;
   if (resolve_state.layout.handle != 0u) {
     device->destroy_pipeline_layout(resolve_state.layout);
   }
