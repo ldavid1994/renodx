@@ -120,10 +120,6 @@ static void DestroyOutputs(reshade::api::device* device) {
       item = {};
     }
   }
-  for (auto& [scene, view] : resolve_state.scene_views) {
-    view->Release();
-  }
-  resolve_state.scene_views.clear();
   resolve_state.width = 0u;
   resolve_state.height = 0u;
 }
@@ -131,8 +127,7 @@ static void DestroyOutputs(reshade::api::device* device) {
 constexpr UINT UPSCALING_SHADER_RESOURCES = 6u;
 constexpr UINT UPSCALING_UNORDERED_ACCESSES = 7u;
 
-// scene_srv: a view of the scene, or null when the scene is the bound render target (it is then unbound and read through
-// a cached view).
+// scene_srv: the first post pass's view of the scene.
 static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource scene, reshade::api::resource_view scene_srv) {
   auto* device = cmd_list->get_device();
   const reshade::api::resource_desc scene_desc = device->get_resource_desc(scene);
@@ -349,40 +344,6 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
   }
 
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
-  // Without a view of the game's, the scene is the bound render target: the input pass reads it through a view of its own
-  // while it is unbound, and the upscaler's output is drawn back over it.
-  const bool scene_is_target = (scene_srv.handle == 0u);
-  if (scene_is_target) {
-    auto* scene_resource = reinterpret_cast<ID3D11Resource*>(scene.handle);
-    if (resolve_state.scene_views.size() >= 4u && !resolve_state.scene_views.contains(scene_resource)) {
-      for (auto& [cached_scene, view] : resolve_state.scene_views) {
-        view->Release();
-      }
-      resolve_state.scene_views.clear();
-    }
-    ID3D11ShaderResourceView*& scene_view = resolve_state.scene_views[scene_resource];
-    if (scene_view == nullptr || resolve_state.composite_pixel_shader == nullptr) {
-      ID3D11Device* native_device = nullptr;
-      context->GetDevice(&native_device);
-      const D3D11_SHADER_RESOURCE_VIEW_DESC scene_view_desc = {
-          .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1u}};
-      const bool created = (scene_view != nullptr || SUCCEEDED(native_device->CreateShaderResourceView(scene_resource, &scene_view_desc, &scene_view)))
-                           && (resolve_state.composite_vertex_shader != nullptr
-                               || SUCCEEDED(native_device->CreateVertexShader(__upscaling_composite_vertex.data(), __upscaling_composite_vertex.size(), nullptr, &resolve_state.composite_vertex_shader)))
-                           && (resolve_state.composite_pixel_shader != nullptr
-                               || SUCCEEDED(native_device->CreatePixelShader(__upscaling_composite_pixel.data(), __upscaling_composite_pixel.size(), nullptr, &resolve_state.composite_pixel_shader)));
-      native_device->Release();
-      if (!created) {
-        if (scene_view != nullptr) {
-          scene_view->Release();
-        }
-        resolve_state.scene_views.erase(scene_resource);
-        TurnOffAntiAliasing("cannot create the composite draw");
-        return false;
-      }
-    }
-    scene_srv = reshade::api::resource_view{reinterpret_cast<std::uintptr_t>(scene_view)};
-  }
   if (!StartHost(context, scene_desc.texture.width, scene_desc.texture.height)) return false;
 
   // The dispatches run inside the game's draw: save the compute bindings they overwrite and put them back.
@@ -430,96 +391,22 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
     view_pairing.used_position[check_slot] = used_position;
     view_pairing.resolved[check_slot] = true;
   }
-  std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> saved_render_targets = {};
-  ID3D11DepthStencilView* saved_depth_view = nullptr;
-  if (scene_is_target) {
-    context->OMGetRenderTargets(static_cast<UINT>(saved_render_targets.size()), saved_render_targets.data(), &saved_depth_view);
-    context->OMSetRenderTargets(0u, nullptr, nullptr);
-  }
-  const bool resolved = RunUpscaler(current_view, history_valid, [&]() { dispatch(resolve_state.prepare_pipeline,
-                                                                                  {scene_srv, native_view(resolve_state.character_mask_srv), native_view(resolve_state.character_motion_srv),
-                                                                                   native_view(resolve_state.character_depth_srv), depth_history_input.srv, color_history_input.srv},
-                                                                                  {native_view(host_link.depth_uav), native_view(host_link.motion_vector_uav), native_view(host_link.bias_mask_uav),
-                                                                                   native_view(host_link.color_uav), debug_output.uav, depth_history_output.uav, color_history_output.uav}); }, [&]() {
-    if (!scene_is_target) {
-      dispatch(resolve_state.composite_pipeline,
-               {scene_srv, native_view(host_link.output_srv), depth_history_output.srv, reshade::api::resource_view{0}, reshade::api::resource_view{0},
-                reshade::api::resource_view{0}},
-               {composite_output.uav, reshade::api::resource_view{0}, reshade::api::resource_view{0}, reshade::api::resource_view{0}, reshade::api::resource_view{0},
-                reshade::api::resource_view{0}, reshade::api::resource_view{0}});
-      return;
-    }
-    ID3D11BlendState* saved_blend_state = nullptr;
-    std::array<float, 4> saved_blend_factor = {};
-    UINT saved_sample_mask = 0u;
-    context->OMGetBlendState(&saved_blend_state, saved_blend_factor.data(), &saved_sample_mask);
-    ID3D11RasterizerState* saved_rasterizer_state = nullptr;
-    context->RSGetState(&saved_rasterizer_state);
-    std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> saved_viewports = {};
-    UINT saved_viewport_count = static_cast<UINT>(saved_viewports.size());
-    context->RSGetViewports(&saved_viewport_count, saved_viewports.data());
-    ID3D11InputLayout* saved_input_layout = nullptr;
-    context->IAGetInputLayout(&saved_input_layout);
-    D3D11_PRIMITIVE_TOPOLOGY saved_topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
-    context->IAGetPrimitiveTopology(&saved_topology);
-    ID3D11VertexShader* saved_vertex_shader = nullptr;
-    context->VSGetShader(&saved_vertex_shader, nullptr, nullptr);
-    ID3D11HullShader* saved_hull_shader = nullptr;
-    context->HSGetShader(&saved_hull_shader, nullptr, nullptr);
-    ID3D11DomainShader* saved_domain_shader = nullptr;
-    context->DSGetShader(&saved_domain_shader, nullptr, nullptr);
-    ID3D11GeometryShader* saved_geometry_shader = nullptr;
-    context->GSGetShader(&saved_geometry_shader, nullptr, nullptr);
-    ID3D11PixelShader* saved_pixel_shader = nullptr;
-    context->PSGetShader(&saved_pixel_shader, nullptr, nullptr);
-    std::array<ID3D11ShaderResourceView*, 2> saved_pixel_resources = {};
-    context->PSGetShaderResources(0u, static_cast<UINT>(saved_pixel_resources.size()), saved_pixel_resources.data());
-
-    context->OMSetRenderTargets(1u, &saved_render_targets[0], nullptr);
-    context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
-    context->RSSetState(nullptr);
-    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(resolve_state.width), .Height = static_cast<float>(resolve_state.height), .MaxDepth = 1.f};
-    context->RSSetViewports(1u, &viewport);
-    context->IASetInputLayout(nullptr);
-    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    context->VSSetShader(resolve_state.composite_vertex_shader, nullptr, 0u);
-    context->HSSetShader(nullptr, nullptr, 0u);
-    context->DSSetShader(nullptr, nullptr, 0u);
-    context->GSSetShader(nullptr, nullptr, 0u);
-    context->PSSetShader(resolve_state.composite_pixel_shader, nullptr, 0u);
-    const std::array<ID3D11ShaderResourceView*, 2> composite_resources = {
-        host_link.output_srv, reinterpret_cast<ID3D11ShaderResourceView*>(depth_history_output.srv.handle)};
-    context->PSSetShaderResources(0u, static_cast<UINT>(composite_resources.size()), composite_resources.data());
-    context->Draw(3u, 0u);
-
-    context->PSSetShaderResources(0u, static_cast<UINT>(saved_pixel_resources.size()), saved_pixel_resources.data());
-    context->OMSetBlendState(saved_blend_state, saved_blend_factor.data(), saved_sample_mask);
-    context->RSSetState(saved_rasterizer_state);
-    context->RSSetViewports(saved_viewport_count, saved_viewports.data());
-    context->IASetInputLayout(saved_input_layout);
-    context->IASetPrimitiveTopology(saved_topology);
-    context->VSSetShader(saved_vertex_shader, nullptr, 0u);
-    context->HSSetShader(saved_hull_shader, nullptr, 0u);
-    context->DSSetShader(saved_domain_shader, nullptr, 0u);
-    context->GSSetShader(saved_geometry_shader, nullptr, 0u);
-    context->PSSetShader(saved_pixel_shader, nullptr, 0u);
-    for (IUnknown* saved : std::initializer_list<IUnknown*>{saved_blend_state, saved_rasterizer_state, saved_input_layout, saved_vertex_shader, saved_hull_shader,
-                                                            saved_domain_shader, saved_geometry_shader, saved_pixel_shader, saved_pixel_resources[0], saved_pixel_resources[1]}) {
-      if (saved != nullptr) {
-        saved->Release();
-      }
-    } });
-  if (scene_is_target) {
-    context->OMSetRenderTargets(static_cast<UINT>(saved_render_targets.size()), saved_render_targets.data(), saved_depth_view);
-    for (ID3D11RenderTargetView* render_target : saved_render_targets) {
-      if (render_target != nullptr) {
-        render_target->Release();
-      }
-    }
-    if (saved_depth_view != nullptr) {
-      saved_depth_view->Release();
-    }
-  }
+  const bool resolved = RunUpscaler(
+      current_view, history_valid,
+      [&]() {
+        dispatch(resolve_state.prepare_pipeline,
+                 {scene_srv, native_view(resolve_state.character_mask_srv), native_view(resolve_state.character_motion_srv),
+                  native_view(resolve_state.character_depth_srv), depth_history_input.srv, color_history_input.srv},
+                 {native_view(host_link.depth_uav), native_view(host_link.motion_vector_uav), native_view(host_link.bias_mask_uav),
+                  native_view(host_link.color_uav), debug_output.uav, depth_history_output.uav, color_history_output.uav});
+      },
+      [&]() {
+        dispatch(resolve_state.composite_pipeline,
+                 {scene_srv, native_view(host_link.output_srv), depth_history_output.srv, reshade::api::resource_view{0}, reshade::api::resource_view{0},
+                  reshade::api::resource_view{0}},
+                 {composite_output.uav, reshade::api::resource_view{0}, reshade::api::resource_view{0}, reshade::api::resource_view{0}, reshade::api::resource_view{0},
+                  reshade::api::resource_view{0}, reshade::api::resource_view{0}});
+      });
 
   context->CSSetShader(saved_shader, nullptr, 0u);
   context->CSSetShaderResources(0u, static_cast<UINT>(saved_srvs.size()), saved_srvs.data());
@@ -551,44 +438,24 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
     return false;
   }
 
-  if (!scene_is_target) {
-    resolve_state.composite_output_frame = resolve_state.frame_index;
-    cmd_list->copy_resource(composite_output.resource, scene);
-  }
+  resolve_state.composite_output_frame = resolve_state.frame_index;
+  cmd_list->copy_resource(composite_output.resource, scene);
   resolve_state.history_index ^= 1u;
   resolve_state.last_resolve_frame = resolve_state.frame_index;
   ++resolve_state.resolves;
   return true;
 }
 
-template <typename IssueDraw>
-[[nodiscard]] static bool OnDrawCall(reshade::api::command_list* cmd_list, const IssueDraw& issue_draw) {
+[[nodiscard]] static bool OnDrawCall(reshade::api::command_list* cmd_list) {
   if (aa_enabled == 0.f && particle_recorder.count == 0u) return false;
   const std::uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader);
   if (pixel_shader == PAUSE_FILTER_PS) {
     resolve_state.last_pause_filter_frame = resolve_state.frame_index;
     return false;
   }
-  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   if (renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader) == SCENE_FOG_VS) {
-    if (aa_enabled == 0.f || resolve_state.last_attempt_frame == resolve_state.frame_index) return CountSkip(Skip::FOG_AFTER_ATTEMPT, 0u);
-    ID3D11RenderTargetView* scene_rtv = nullptr;
-    context->OMGetRenderTargets(1u, &scene_rtv, nullptr);
-    if (scene_rtv == nullptr) {
-      // The fog pass draws into the scene.
-      WarnOnce("the fog pass has no render target; that frame stays as the game drew it", E_UNEXPECTED);
-      return false;
-    }
-    // The scene stays bound as the render target, which keeps it alive.
-    ID3D11Resource* scene = nullptr;
-    scene_rtv->GetResource(&scene);
-    scene->Release();
-    scene_rtv->Release();
-    issue_draw();
-    if (Resolve(cmd_list, reshade::api::resource{reinterpret_cast<std::uintptr_t>(scene)}, reshade::api::resource_view{0u})) {
-      ++resolve_state.fog_resolves;
-    }
-    return true;
+    resolve_state.last_fog_frame = resolve_state.frame_index;
+    return false;
   }
   if (pixel_shader != SCENE_DEPTH_TO_VIEW_DISTANCE_PS) return false;
   if (aa_enabled != 0.f) {
@@ -614,6 +481,7 @@ template <typename IssueDraw>
     post_input_snapshot = reinterpret_cast<ID3D11ShaderResourceView*>(resolve_state.outputs[0].srv.handle);
   }
 
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   ID3D11InputLayout* saved_input_layout = nullptr;
   context->IAGetInputLayout(&saved_input_layout);
   D3D11_PRIMITIVE_TOPOLOGY saved_topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
@@ -710,7 +578,13 @@ template <typename IssueDraw>
     context->PSSetShaderResources(0u, RECORDED_RESOURCE_SLOTS, pixel_resources.data());
     context->PSSetSamplers(0u, RECORDED_SAMPLER_SLOTS, draw.pixel_samplers.data());
     context->RSSetState(draw.rasterizer_state);
-    context->RSSetViewports(1u, &draw.viewport);
+    D3D11_VIEWPORT viewport = draw.viewport;
+    if (draw.world_space && resolve_state.last_resolve_frame == resolve_state.frame_index) {
+      // The jittered projection moved the scene right and down by jitter_pixels.
+      viewport.TopLeftX -= resolve_state.previous_view.jitter_pixels[0];
+      viewport.TopLeftY -= resolve_state.previous_view.jitter_pixels[1];
+    }
+    context->RSSetViewports(1u, &viewport);
     context->RSSetScissorRects(1u, &draw.scissor);
     if (draw.indexed) {
       context->DrawIndexedInstanced(draw.count, draw.instance_count, draw.first, draw.base_vertex, draw.first_instance);
@@ -774,14 +648,6 @@ template <typename IssueDraw>
   return false;
 }
 
-// Texture LOD bias of -1 while the upscaler runs, DLSS's recommendation at native resolution. Every mipmapped sampler gets a
-// biased twin at creation, bound after the game binds pixel samplers, so toggling anti-aliasing applies at once.
-struct BiasedSamplers {
-  std::shared_mutex mutex;
-  std::unordered_map<std::uint64_t, ID3D11SamplerState*> twins;
-};
-static BiasedSamplers biased_samplers;
-
 static void OnInitSampler(reshade::api::device* device, const reshade::api::sampler_desc& desc, reshade::api::sampler sampler) {
   auto* game_sampler = reinterpret_cast<ID3D11SamplerState*>(sampler.handle);
   if (game_sampler == nullptr) return;
@@ -809,6 +675,11 @@ static void OnInitSampler(reshade::api::device* device, const reshade::api::samp
     ID3D11SamplerState*& stored_twin = biased_samplers.twins[sampler.handle];
     replaced_twin = stored_twin;
     stored_twin = twin_sampler;
+    // An identical description gives back the same twin.
+    if (replaced_twin != nullptr && replaced_twin != twin_sampler) {
+      biased_samplers.game_samplers.erase(reinterpret_cast<std::uint64_t>(replaced_twin));
+    }
+    biased_samplers.game_samplers[reinterpret_cast<std::uint64_t>(twin_sampler)] = game_sampler;
   }
   if (replaced_twin != nullptr) {
     replaced_twin->Release();
@@ -822,6 +693,7 @@ static void OnDestroySampler(reshade::api::device* device, reshade::api::sampler
     if (auto twin = biased_samplers.twins.find(sampler.handle); twin != biased_samplers.twins.end()) {
       const auto& [game_sampler, twin_sampler] = *twin;
       released_twin = twin_sampler;
+      biased_samplers.game_samplers.erase(reinterpret_cast<std::uint64_t>(twin_sampler));
       biased_samplers.twins.erase(twin);
     }
   }
@@ -836,7 +708,9 @@ static void OnPushDescriptors(
     reshade::api::pipeline_layout layout,
     uint32_t layout_param,
     const reshade::api::descriptor_table_update& update) {
-  if (aa_enabled == 0.f || !aa_resolving.load() || update.type != reshade::api::descriptor_type::sampler
+  // Draws after the frame's resolve go straight to the output: the game's own LOD.
+  if (aa_enabled == 0.f || !aa_resolving.load() || resolve_state.last_resolve_frame == resolve_state.frame_index
+      || update.type != reshade::api::descriptor_type::sampler
       || (stages & reshade::api::shader_stage::pixel) != reshade::api::shader_stage::pixel || update.count == 0u
       || update.count > D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT) return;
   const auto* game_samplers = static_cast<const reshade::api::sampler*>(update.descriptors);
@@ -949,7 +823,7 @@ static bool OnDraw(reshade::api::command_list* cmd_list, uint32_t vertex_count, 
   CaptureViewBuffer(context);
   if (RecordParticleDraw(cmd_list, false, vertex_count, instance_count, first_vertex, 0, first_instance)
       || MarkCharacter(cmd_list, false, {vertex_count, instance_count, first_vertex, 0u}, issue_draw)) return true;
-  return OnDrawCall(cmd_list, issue_draw);
+  return OnDrawCall(cmd_list);
 }
 
 static bool OnDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_count, uint32_t instance_count, uint32_t first_index, int32_t vertex_offset, uint32_t first_instance) {
@@ -958,7 +832,7 @@ static bool OnDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_c
   CaptureViewBuffer(context);
   if (RecordParticleDraw(cmd_list, true, index_count, instance_count, first_index, vertex_offset, first_instance)
       || MarkCharacter(cmd_list, true, {index_count, instance_count, first_index, static_cast<std::uint32_t>(vertex_offset)}, issue_draw)) return true;
-  return OnDrawCall(cmd_list, issue_draw);
+  return OnDrawCall(cmd_list);
 }
 
 static void OnInitPipeline(
@@ -1442,11 +1316,6 @@ static void OnDestroyDevice(reshade::api::device* device) {
   if (resolve_state.composite_pipeline.handle != 0u) {
     device->destroy_pipeline(resolve_state.composite_pipeline);
   }
-  for (IUnknown* object : std::initializer_list<IUnknown*>{resolve_state.composite_vertex_shader, resolve_state.composite_pixel_shader}) {
-    if (object != nullptr) {
-      object->Release();
-    }
-  }
   if (resolve_state.layout.handle != 0u) {
     device->destroy_pipeline_layout(resolve_state.layout);
   }
@@ -1685,9 +1554,9 @@ static void OnPresent(
     resolve_state.last_logged_frame = resolve_state.frame_index;
     if (aa_enabled != 0.f) {
       reshade::log::message(reshade::log::level::info,
-                            std::format("batmanac upscaling: last 120 frames: {} pass draws, {} resolves ({} after the fog), host wait {:.2f} ms per resolve (max {:.2f}), {} empty-queue reuses, {} scene skips, "
+                            std::format("batmanac upscaling: last 120 frames: {} pass draws, {} resolves, host wait {:.2f} ms per resolve (max {:.2f}), {} empty-queue reuses, {} scene skips, "
                                         "max queue {} (at present {}), {} moving draws with motion, {} without, {} captured draws, {} particle draws replayed after the upscaler, view pairing {} match / {} mismatch / {} position changes (now {}) / {} unread",
-                                        resolve_state.pass_draws, resolve_state.resolves, resolve_state.fog_resolves,
+                                        resolve_state.pass_draws, resolve_state.resolves,
                                         resolve_state.host_wait_milliseconds / std::max(resolve_state.resolves, 1u), resolve_state.host_wait_max_milliseconds,
                                         resolve_state.empty_queue_reuses, resolve_state.scene_skips,
                                         resolve_state.max_queue_size, resolve_state.max_present_queue_size,
@@ -1732,7 +1601,6 @@ static void OnPresent(
     }
     resolve_state.pass_draws = 0u;
     resolve_state.resolves = 0u;
-    resolve_state.fog_resolves = 0u;
     resolve_state.host_wait_milliseconds = 0.0;
     resolve_state.host_wait_max_milliseconds = 0.0;
     resolve_state.empty_queue_reuses = 0u;

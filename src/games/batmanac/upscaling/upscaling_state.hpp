@@ -192,7 +192,6 @@ enum class Skip : std::uint8_t {
   PARTICLE_PAUSE_MENU,
   PARTICLE_NOT_REPLAYED,
   PARTICLE_NOT_QUALIFYING,
-  FOG_AFTER_ATTEMPT,
   NO_UPSCALER_FRAME,
   NO_VIEW_YET,
   HOST_STARTING,
@@ -208,7 +207,7 @@ struct SkipInfo {
 };
 
 constexpr std::array<SkipInfo, static_cast<std::size_t>(Skip::COUNT)> SKIP_INFO = {{
-    {.text = "motion: drawn after the upscaler or with anti-aliasing off", .shader_stage = nullptr, .logs_first = false},
+    {.text = "motion: drawn after the fog or the upscaler, or with anti-aliasing off", .shader_stage = nullptr, .logs_first = false},
     {.text = "motion: not a moving mesh's vertex shader", .shader_stage = nullptr, .logs_first = false},
     {.text = "motion: a static mesh's shader reads no cb7 transform and does not animate", .shader_stage = "vertex shader", .logs_first = true},
     {.text = "motion: no depth target", .shader_stage = "vertex shader", .logs_first = true},
@@ -226,7 +225,6 @@ constexpr std::array<SkipInfo, static_cast<std::size_t>(Skip::COUNT)> SKIP_INFO 
     {.text = "particle replay: pause menu", .shader_stage = nullptr, .logs_first = false},
     {.text = "particle replay: not a replayed pixel shader", .shader_stage = nullptr, .logs_first = false},
     {.text = "particle replay: no blending, writes depth, not the main scene target, or tessellated", .shader_stage = "pixel shader", .logs_first = true},
-    {.text = "resolve: fog pass with anti-aliasing off or after this frame's attempt", .shader_stage = nullptr, .logs_first = false},
     {.text = "resolve: the upscaler returned no frame", .shader_stage = nullptr, .logs_first = true},
     {.text = "resolve: no camera view yet", .shader_stage = nullptr, .logs_first = true},
     {.text = "resolve: the host is still starting", .shader_stage = nullptr, .logs_first = true},
@@ -248,19 +246,13 @@ struct ResolveState {
   bool debug_view_format_logged = false;
   // The last resolve handed the upscaler the motion without the camera's (a debug view).
   bool upscaler_got_tracked_motion = false;
-  // Last frame the composite went through outputs[0] (a frame whose scene was not the bound render target).
+  // Last frame whose composite went through outputs[0].
   std::uint64_t composite_output_frame = UINT64_MAX;
   std::uint32_t width = 0u;
   std::uint32_t height = 0u;
   reshade::api::pipeline_layout layout = {0};
   reshade::api::pipeline prepare_pipeline = {0};
   reshade::api::pipeline composite_pipeline = {0};
-  // While the scene is the bound render target, the upscaler's output is drawn over it: a triangle covering the screen.
-  ID3D11VertexShader* composite_vertex_shader = nullptr;
-  ID3D11PixelShader* composite_pixel_shader = nullptr;
-  // Views of the scenes the input pass reads while they are unbound as render targets. A view keeps its scene alive, so
-  // the cache stays small and goes with the outputs.
-  std::unordered_map<ID3D11Resource*, ID3D11ShaderResourceView*> scene_views;
   ViewMatrices previous_view = {};
   std::uint64_t frame_index = 0u;
   std::uint64_t last_resolve_frame = UINT64_MAX;
@@ -268,11 +260,12 @@ struct ResolveState {
   std::uint64_t last_attempt_frame = UINT64_MAX;
   // Last frame that drew the pause menu's filter over the scene.
   std::uint64_t last_pause_filter_frame = UINT64_MAX;
+  // Last frame that drew the scene fog.
+  std::uint64_t last_fog_frame = UINT64_MAX;
   std::uint64_t last_logged_frame = 0u;
   // Diagnostics, logged once per 120 frames.
   std::uint32_t pass_draws = 0u;
   std::uint32_t resolves = 0u;
-  std::uint32_t fog_resolves = 0u;
   // The render thread waited for the host's answer, in milliseconds.
   double host_wait_milliseconds = 0.0;
   double host_wait_max_milliseconds = 0.0;
@@ -490,9 +483,21 @@ static float upscaler = 0.f;
 // FSR's RCAS pass (1 on) and its strength, 0 to 1.
 static float fsr_sharpening = 1.f;
 static float fsr_sharpness = 0.8f;
-// Frames without the scene fog run the upscaler before the first post pass instead: snow, rain and the main menu's dirt
-// overlay are held back and replayed over its output. Off when the replay target cannot be created.
+// Snow, rain and the main menu's dirt overlay are held back and replayed over the upscaler's output. Off when the replay
+// target cannot be created.
 static bool particle_replay = true;
+
+// Texture LOD bias of -1 for what the upscaler accumulates, DLSS's recommendation at native resolution. Every mipmapped
+// sampler gets a biased twin at creation, bound in its place before the frame's resolve, so toggling anti-aliasing applies
+// at once.
+struct BiasedSamplers {
+  std::shared_mutex mutex;
+  // Game sampler -> its twin, referenced.
+  std::unordered_map<std::uint64_t, ID3D11SamplerState*> twins;
+  // Twin -> its game sampler, unreferenced: the game keeps it alive until its destroy callback drops the pair.
+  std::unordered_map<std::uint64_t, ID3D11SamplerState*> game_samplers;
+};
+static BiasedSamplers biased_samplers;
 
 // Failures the upscaler keeps running through, with less: each message is logged once per session.
 struct LoggedWarnings {

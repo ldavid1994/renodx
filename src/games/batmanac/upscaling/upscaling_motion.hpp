@@ -276,8 +276,9 @@ static std::array<double, 3> CameraPosition(const ViewMatrices& view) {
 // base vertex.
 template <typename IssueDraw>
 [[nodiscard]] static bool MarkCharacter(reshade::api::command_list* cmd_list, bool indexed, const std::array<std::uint32_t, 4>& draw_range, const IssueDraw& issue_draw) {
-  // Skinned draws after the upscaler ran this frame (translucent hair, for example) have nothing to hand it.
-  if (aa_enabled == 0.f || resolve_state.last_resolve_frame == resolve_state.frame_index) return CountSkip(Skip::AFTER_UPSCALER, 0u);
+  // Translucent draws (after the fog, or after the upscaler where the fog is missing) carry no motion of their own.
+  if (aa_enabled == 0.f || resolve_state.last_fog_frame == resolve_state.frame_index
+      || resolve_state.last_resolve_frame == resolve_state.frame_index) return CountSkip(Skip::AFTER_UPSCALER, 0u);
   const std::uint32_t vertex_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader);
   bool skinned = false;
   bool reads_object_transform = false;

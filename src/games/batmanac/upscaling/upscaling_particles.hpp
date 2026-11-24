@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <shared_mutex>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -66,6 +67,7 @@ struct RecordedDraw {
   UINT first = 0u;
   INT base_vertex = 0;
   UINT first_instance = 0u;
+  bool world_space = false;
 };
 
 // Particle draws held back until the upscaler's output is over the scene. Render thread only.
@@ -148,9 +150,17 @@ static void ClearRecordedDraws(bool release_copies) {
   particle_recorder.draws.clear();
 }
 
-// Pixel shaders of draws that change in place with no motion vectors, so DLSS would average them away: the falling snow
-// and rain mesh, the distant rain curtain and the main menu's scrolling dirt overlay.
-constexpr std::array<std::uint32_t, 3> REPLAYED_PIXEL_SHADERS = {0x19F9FBC2u, 0x03DE17F0u, 0x71D465C2u};
+// Pixel shaders of draws that change in place with no motion vectors, so DLSS would average them away.
+struct ReplayedShader {
+  std::uint32_t hash;
+  // Drawn with the scene's camera: the replay takes its jitter out, as the upscaler's output has none.
+  bool world_space;
+};
+constexpr std::array<ReplayedShader, 3> REPLAYED_PIXEL_SHADERS = {{
+    {.hash = 0x19F9FBC2u, .world_space = true},   // falling snow and rain mesh
+    {.hash = 0x03DE17F0u, .world_space = true},   // distant rain curtain
+    {.hash = 0x71D465C2u, .world_space = false},  // main menu's scrolling dirt overlay
+}};
 
 // One of those draws (blending on, no depth writes) into the main scene target before the upscaler pass is held back and
 // replayed over the upscaler's output.
@@ -166,7 +176,8 @@ constexpr std::array<std::uint32_t, 3> REPLAYED_PIXEL_SHADERS = {0x19F9FBC2u, 0x
     return CountSkip(Skip::PARTICLE_PAUSE_MENU, 0u);
   }
   const std::uint32_t pixel_shader_hash = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader);
-  if (std::ranges::find(REPLAYED_PIXEL_SHADERS, pixel_shader_hash) == REPLAYED_PIXEL_SHADERS.end()) {
+  const auto replayed_shader = std::ranges::find(REPLAYED_PIXEL_SHADERS, pixel_shader_hash, &ReplayedShader::hash);
+  if (replayed_shader == REPLAYED_PIXEL_SHADERS.end()) {
     return CountSkip(Skip::PARTICLE_NOT_REPLAYED, pixel_shader_hash);
   }
 
@@ -266,6 +277,19 @@ constexpr std::array<std::uint32_t, 3> REPLAYED_PIXEL_SHADERS = {0x19F9FBC2u, 0x
   context->PSGetShader(&recorded.pixel_shader, nullptr, nullptr);
   context->PSGetShaderResources(0u, RECORDED_RESOURCE_SLOTS, recorded.pixel_resources.data());
   context->PSGetSamplers(0u, RECORDED_SAMPLER_SLOTS, recorded.pixel_samplers.data());
+  {
+    // The replay draws over the upscaler's output, with nothing to accumulate the LOD bias: the game's samplers.
+    const std::shared_lock lock(biased_samplers.mutex);
+    for (ID3D11SamplerState*& sampler : recorded.pixel_samplers) {
+      if (sampler == nullptr) continue;
+      if (auto game = biased_samplers.game_samplers.find(reinterpret_cast<std::uint64_t>(sampler)); game != biased_samplers.game_samplers.end()) {
+        const auto& [twin_handle, game_sampler] = *game;
+        game_sampler->AddRef();
+        sampler->Release();
+        sampler = game_sampler;
+      }
+    }
+  }
   context->RSGetState(&recorded.rasterizer_state);
   UINT viewport_count = 1u;
   context->RSGetViewports(&viewport_count, &recorded.viewport);
@@ -277,6 +301,7 @@ constexpr std::array<std::uint32_t, 3> REPLAYED_PIXEL_SHADERS = {0x19F9FBC2u, 0x
   recorded.first = first;
   recorded.base_vertex = base_vertex;
   recorded.first_instance = first_instance;
+  recorded.world_space = replayed_shader->world_space;
 
   bool copied = true;
   // Constants are small and rewritten between draws: always copied.
