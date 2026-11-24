@@ -292,11 +292,13 @@ struct ResolveState {
   double static_move_max = 0.0;
   std::uint32_t cpu_built_captures = 0u;
   std::uint32_t cpu_built_with_history = 0u;
+#ifndef NDEBUG
   // Debug log: stream-out statistics read for tessellated position buffers, and the smallest and largest share of a
   // buffer's bytes the tessellation needed.
   std::uint32_t tessellated_measures = 0u;
   double tessellated_fill_min = 0.0;
   double tessellated_fill_max = 0.0;
+#endif
   std::uint32_t recorded_particle_draws = 0u;
   // Per-object motion of skinned draws: previous minus current NDC, cleared to CHARACTER_MOTION_UNKNOWN.
   ID3D11Texture2D* character_motion = nullptr;

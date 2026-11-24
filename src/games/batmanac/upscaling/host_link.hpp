@@ -15,7 +15,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <filesystem>
 #include <format>
 #include <initializer_list>
 #include <mutex>
@@ -314,7 +313,8 @@ static bool ReadHostAnswer(DWORD timeout) {
     STARTUPINFOW startup_info = {.cb = sizeof(STARTUPINFOW)};
     PROCESS_INFORMATION process_info = {};
     if (CreateProcessW(host_link.host_path.c_str(), command_line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup_info, &process_info) == FALSE) {
-      TurnOffAntiAliasing(std::format("cannot start {} (error {})", std::filesystem::path(host_link.host_path).string(), GetLastError()));
+      const DWORD error = GetLastError();
+      TurnOffAntiAliasing(std::format("cannot start renodx-batmanac-dlaa-host64.exe next to the add-on (error {})", error));
       return false;
     }
     CloseHandle(process_info.hThread);

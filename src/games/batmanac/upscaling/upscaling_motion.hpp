@@ -20,6 +20,7 @@
 #include <iterator>
 #include <mutex>
 #include <shared_mutex>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -684,29 +685,36 @@ template <typename IssueDraw>
         {.SemanticName = "CURRENT", .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .InputSlot = 0u, .InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA},
         {.SemanticName = "PREVIOUS", .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .InputSlot = 1u, .InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA},
     }};
-    const bool created = SUCCEEDED(device->CreateTexture2D(&mask_desc, nullptr, &resolve_state.character_mask))
-                         && SUCCEEDED(device->CreateRenderTargetView(resolve_state.character_mask, nullptr, &resolve_state.character_mask_rtv))
-                         && SUCCEEDED(device->CreateShaderResourceView(resolve_state.character_mask, nullptr, &resolve_state.character_mask_srv))
-                         && SUCCEEDED(device->CreatePixelShader(__upscaling_character_mask.data(), __upscaling_character_mask.size(), nullptr, &resolve_state.character_mask_shader))
-                         && SUCCEEDED(device->CreatePixelShader(__upscaling_batched_mask.data(), __upscaling_batched_mask.size(), nullptr, &resolve_state.batched_mask_shader))
-                         && SUCCEEDED(device->CreateDepthStencilState(&depth_state_desc, &resolve_state.character_mask_depth_state))
-                         && SUCCEEDED(device->CreateTexture2D(&motion_desc, nullptr, &resolve_state.character_motion))
-                         && SUCCEEDED(device->CreateRenderTargetView(resolve_state.character_motion, nullptr, &resolve_state.character_motion_rtv))
-                         && SUCCEEDED(device->CreateShaderResourceView(resolve_state.character_motion, nullptr, &resolve_state.character_motion_srv))
-                         && SUCCEEDED(device->CreateTexture2D(&character_depth_desc, nullptr, &resolve_state.character_depth))
-                         && SUCCEEDED(device->CreateRenderTargetView(resolve_state.character_depth, nullptr, &resolve_state.character_depth_rtv))
-                         && SUCCEEDED(device->CreateShaderResourceView(resolve_state.character_depth, nullptr, &resolve_state.character_depth_srv))
-                         && SUCCEEDED(device->CreateVertexShader(__upscaling_motion_vertex.data(), __upscaling_motion_vertex.size(), nullptr, &resolve_state.motion_vertex_shader))
-                         && SUCCEEDED(device->CreatePixelShader(__upscaling_motion_pixel.data(), __upscaling_motion_pixel.size(), nullptr, &resolve_state.motion_pixel_shader))
-                         && SUCCEEDED(device->CreateInputLayout(motion_input_elements.data(), static_cast<UINT>(motion_input_elements.size()),
-                                                                __upscaling_motion_vertex.data(), __upscaling_motion_vertex.size(), &resolve_state.motion_input_layout))
-                         && SUCCEEDED(device->CreateTexture2D(&factors_desc, nullptr, &resolve_state.tessellation_factors))
-                         && SUCCEEDED(device->CreateRenderTargetView(resolve_state.tessellation_factors, nullptr, &resolve_state.tessellation_factors_rtv))
-                         && SUCCEEDED(device->CreateShaderResourceView(resolve_state.tessellation_factors, nullptr, &resolve_state.tessellation_factors_srv))
-                         && SUCCEEDED(device->CreateGeometryShader(__upscaling_factor_geometry.data(), __upscaling_factor_geometry.size(), nullptr, &resolve_state.factor_geometry_shader))
-                         && SUCCEEDED(device->CreatePixelShader(__upscaling_factor_pixel.data(), __upscaling_factor_pixel.size(), nullptr, &resolve_state.factor_pixel_shader));
+    // WarnOnce keeps the message text, so each creation names its failure with a literal.
+    auto created = [](HRESULT result, std::string_view message) {
+      if (FAILED(result)) {
+        WarnOnce(message, result);
+      }
+      return SUCCEEDED(result);
+    };
+    const bool targets_created = created(device->CreateTexture2D(&mask_desc, nullptr, &resolve_state.character_mask), "cannot create the character mask")
+                                 && created(device->CreateRenderTargetView(resolve_state.character_mask, nullptr, &resolve_state.character_mask_rtv), "cannot create the character mask's render target view")
+                                 && created(device->CreateShaderResourceView(resolve_state.character_mask, nullptr, &resolve_state.character_mask_srv), "cannot create the character mask's shader resource view")
+                                 && created(device->CreatePixelShader(__upscaling_character_mask.data(), __upscaling_character_mask.size(), nullptr, &resolve_state.character_mask_shader), "cannot create the character mask shader")
+                                 && created(device->CreatePixelShader(__upscaling_batched_mask.data(), __upscaling_batched_mask.size(), nullptr, &resolve_state.batched_mask_shader), "cannot create the batched mask shader")
+                                 && created(device->CreateDepthStencilState(&depth_state_desc, &resolve_state.character_mask_depth_state), "cannot create the character mask's depth state")
+                                 && created(device->CreateTexture2D(&motion_desc, nullptr, &resolve_state.character_motion), "cannot create the character motion target")
+                                 && created(device->CreateRenderTargetView(resolve_state.character_motion, nullptr, &resolve_state.character_motion_rtv), "cannot create the character motion's render target view")
+                                 && created(device->CreateShaderResourceView(resolve_state.character_motion, nullptr, &resolve_state.character_motion_srv), "cannot create the character motion's shader resource view")
+                                 && created(device->CreateTexture2D(&character_depth_desc, nullptr, &resolve_state.character_depth), "cannot create the character depth target")
+                                 && created(device->CreateRenderTargetView(resolve_state.character_depth, nullptr, &resolve_state.character_depth_rtv), "cannot create the character depth's render target view")
+                                 && created(device->CreateShaderResourceView(resolve_state.character_depth, nullptr, &resolve_state.character_depth_srv), "cannot create the character depth's shader resource view")
+                                 && created(device->CreateVertexShader(__upscaling_motion_vertex.data(), __upscaling_motion_vertex.size(), nullptr, &resolve_state.motion_vertex_shader), "cannot create the motion vertex shader")
+                                 && created(device->CreatePixelShader(__upscaling_motion_pixel.data(), __upscaling_motion_pixel.size(), nullptr, &resolve_state.motion_pixel_shader), "cannot create the motion pixel shader")
+                                 && created(device->CreateInputLayout(motion_input_elements.data(), static_cast<UINT>(motion_input_elements.size()),
+                                                                      __upscaling_motion_vertex.data(), __upscaling_motion_vertex.size(), &resolve_state.motion_input_layout), "cannot create the motion input layout")
+                                 && created(device->CreateTexture2D(&factors_desc, nullptr, &resolve_state.tessellation_factors), "cannot create the tessellation factor target")
+                                 && created(device->CreateRenderTargetView(resolve_state.tessellation_factors, nullptr, &resolve_state.tessellation_factors_rtv), "cannot create the tessellation factors' render target view")
+                                 && created(device->CreateShaderResourceView(resolve_state.tessellation_factors, nullptr, &resolve_state.tessellation_factors_srv), "cannot create the tessellation factors' shader resource view")
+                                 && created(device->CreateGeometryShader(__upscaling_factor_geometry.data(), __upscaling_factor_geometry.size(), nullptr, &resolve_state.factor_geometry_shader), "cannot create the factor geometry shader")
+                                 && created(device->CreatePixelShader(__upscaling_factor_pixel.data(), __upscaling_factor_pixel.size(), nullptr, &resolve_state.factor_pixel_shader), "cannot create the factor pixel shader");
     device->Release();
-    if (!created) {
+    if (!targets_created) {
       ReleaseCharacterTargets();
       TurnOffAntiAliasing("cannot create the character targets");
       release_render_targets();

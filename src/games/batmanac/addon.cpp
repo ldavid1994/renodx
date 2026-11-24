@@ -532,8 +532,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .label = "DLAA Preset",
             .section = "Anti-Aliasing",
             .tooltip =
-                "K: steadiest on railings and grates, but falling snow and animated lights fade.\n"
-                "L: keeps snow and animated lights, with more shimmer on thin geometry.",
+                "K: steadiest on railings and grates, but animated lights fade.\n"
+                "L: keeps animated lights, with more shimmer on thin geometry.",
             .labels = {"Default", "J", "K", "L", "M"},
             // Menu index -> NVSDK_NGX_DLSS_Hint_Render_Preset: J is 10, then one per letter.
             .parse = [](float value) { return (value == 0.f ? 0.f : value + 9.f); },

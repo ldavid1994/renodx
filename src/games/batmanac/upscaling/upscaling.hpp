@@ -214,13 +214,6 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
 static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource scene, reshade::api::resource_view scene_srv) {
   auto* device = cmd_list->get_device();
   const reshade::api::resource_desc scene_desc = device->get_resource_desc(scene);
-  // With MSAA on, the full-screen scene and the main depth are multisampled: the upscaler would only run later on the game's
-  // resolved copy, without the characters' own motion, on top of MSAA's cost. It turns itself off instead.
-  if (scene_desc.texture.samples != 1u && static_cast<float>(scene_desc.texture.width) == view_queue.render_width
-      && static_cast<float>(scene_desc.texture.height) == view_queue.render_height) {
-    TurnOffAntiAliasing("the scene is multisampled; turn MSAA off in the game's launcher to use anti-aliasing");
-    return false;
-  }
   if (scene_desc.texture.samples != 1u || scene_desc.texture.format != reshade::api::format::r16g16b16a16_float) {
     ++resolve_state.scene_skips;
     return false;
@@ -630,6 +623,23 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
   }
   if (renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader) == SCENE_FOG_VS) {
     resolve_state.last_fog_frame = resolve_state.frame_index;
+    if (aa_enabled != 0.f) {
+      // With MSAA on, the scene the fog draws into and the main depth are multisampled, and the first post pass reads the
+      // game's resolved copy: the upscaler would run there without the moving objects' motion, on top of MSAA's cost.
+      ID3D11RenderTargetView* scene_target = nullptr;
+      reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->OMGetRenderTargets(1u, &scene_target, nullptr);
+      if (scene_target != nullptr) {
+        ID3D11Resource* scene = nullptr;
+        scene_target->GetResource(&scene);
+        scene_target->Release();
+        const reshade::api::resource_desc scene_desc = cmd_list->get_device()->get_resource_desc({reinterpret_cast<std::uintptr_t>(scene)});
+        scene->Release();
+        if (scene_desc.texture.samples != 1u && static_cast<float>(scene_desc.texture.width) == view_queue.render_width
+            && static_cast<float>(scene_desc.texture.height) == view_queue.render_height) {
+          TurnOffAntiAliasing("the scene is multisampled; turn MSAA off in the game's launcher to use anti-aliasing");
+        }
+      }
+    }
     return false;
   }
   if (pixel_shader != SCENE_DEPTH_TO_VIEW_DISTANCE_PS) return false;
@@ -1610,6 +1620,11 @@ static void OnDestroyDevice(reshade::api::device* device) {
     WarnOnce("the host's last fence signal was not confirmed; the host is ended anyway", signal_result);
   }
   if (host_link.host_process != nullptr) {
+    // A fence already past the game's last GPU wait needs no rescue once the host is ended.
+    if (host_link.fence == nullptr || host_link.fence->GetCompletedValue() >= host_link.gpu_waited_value) {
+      const std::unique_lock lock(host_watch.mutex);
+      host_watch.awaited_value = 0u;
+    }
     TerminateProcess(host_link.host_process, 1u);
     WaitForSingleObject(host_link.host_process, INFINITE);
   }
