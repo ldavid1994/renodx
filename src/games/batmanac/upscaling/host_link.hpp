@@ -17,6 +17,7 @@
 #include <cstring>
 #include <format>
 #include <initializer_list>
+#include <memory>
 #include <mutex>
 #include <ratio>
 #include <shared_mutex>
@@ -82,6 +83,7 @@ static HostLink host_link;
 static void TurnOffAntiAliasing(const std::string& reason) {
   host_link.failed = true;
   aa_enabled = 0.f;
+  aa_resolving.store(false);
   {
     const std::unique_lock lock(upscaler_status.mutex);
     upscaler_status.text = std::format("Off: {}", reason);
@@ -143,10 +145,24 @@ static void ReleaseSharedTextures() {
 // is ended. Once the host exits after any request, a host process started with "signal" opens the fence by name and
 // answers, from the CPU, each request of the game's that the GPU still waits on, retrying once a second until it
 // succeeds or the watcher stops.
+// The watcher's own copies of its host's link, taken when the host starts: a watcher that outlives its device's teardown
+// keeps these open and never reads the next device's link.
+struct WatchedHost {
+  HANDLE host_process = nullptr;
+  HANDLE watcher_stop = nullptr;
+  const SharedBlock* block = nullptr;
+  std::wstring host_path;
+};
+
 static DWORD WINAPI WatchHost(void* parameter) {
   constexpr DWORD POLL_MILLISECONDS = 500u;
   constexpr std::uint64_t HANG_MILLISECONDS = 5000u;
-  const std::array<HANDLE, 2> handles = {host_link.host_process, host_link.watcher_stop};
+  const std::unique_ptr<const WatchedHost> watched(static_cast<const WatchedHost*>(parameter));
+  const HANDLE host_process = watched->host_process;
+  const HANDLE watcher_stop = watched->watcher_stop;
+  const SharedBlock* const block = watched->block;
+  const std::wstring& host_path = watched->host_path;
+  const std::array<HANDLE, 2> handles = {host_process, watcher_stop};
   for (;;) {
     const DWORD woken = WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, POLL_MILLISECONDS);
     if (woken == WAIT_FAILED) {
@@ -163,20 +179,31 @@ static DWORD WINAPI WatchHost(void* parameter) {
       requested_tick = host_watch.requested_tick;
     }
     if (woken == WAIT_TIMEOUT) {
-      if (awaited_value != 0u && host_link.block->done_value < awaited_value && GetTickCount64() - requested_tick > HANG_MILLISECONDS) {
+      if (awaited_value != 0u && block->done_value < awaited_value && GetTickCount64() - requested_tick > HANG_MILLISECONDS) {
         // An answer to a newer request (a new texture generation restarts the values) is not this request's: only this
         // request still being the last one ends the host.
-        const std::shared_lock lock(host_watch.mutex);
-        if (host_watch.awaited_value == awaited_value && host_watch.generation == generation && host_link.block->done_value < awaited_value) {
-          TerminateProcess(host_link.host_process, 1u);
+        DWORD end_error = ERROR_SUCCESS;
+        {
+          const std::shared_lock lock(host_watch.mutex);
+          if (host_watch.awaited_value == awaited_value && host_watch.generation == generation && block->done_value < awaited_value
+              && TerminateProcess(host_process, 1u) == FALSE) {
+            end_error = GetLastError();
+          }
+        }
+        // A host that exited since the wait refuses to be ended: only one still running is a failure.
+        if (end_error != ERROR_SUCCESS && WaitForSingleObject(host_process, 0u) != WAIT_OBJECT_0) {
+          WarnOnce("cannot end a host that left a request unanswered", HRESULT_FROM_WIN32(end_error));
         }
       }
       continue;
     }
+    // Teardown stops the watcher only after its own wait for the rescue: a stopped watcher acts on no request, which may
+    // already be the next device's.
+    if (WaitForSingleObject(watcher_stop, 0u) == WAIT_OBJECT_0) return 0u;
     if (awaited_value == 0u) return 0u;
     auto signal_command_line = [&]() {
-      return std::format(L"\"{}\" signal {} {} {} {} {}", host_link.host_path, GetCurrentProcessId(), generation, awaited_value,
-                         host_link.block->adapter_luid_low, host_link.block->adapter_luid_high);
+      return std::format(L"\"{}\" signal {} {} {} {} {}", host_path, GetCurrentProcessId(), generation, awaited_value,
+                         block->adapter_luid_low, block->adapter_luid_high);
     };
     std::wstring command_line = signal_command_line();
     // Until one signals, the game's GPU waits for good: attempts repeat once a second until one succeeds or the watcher
@@ -185,25 +212,46 @@ static DWORD WINAPI WatchHost(void* parameter) {
     while (exit_code != 0u) {
       STARTUPINFOW startup_info = {.cb = sizeof(STARTUPINFOW)};
       PROCESS_INFORMATION process_info = {};
-      if (CreateProcessW(host_link.host_path.c_str(), command_line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup_info, &process_info) != FALSE) {
-        // A signalling process that hangs is ended before the next attempt.
-        if (WaitForSingleObject(process_info.hProcess, 15000u) != WAIT_OBJECT_0) {
-          TerminateProcess(process_info.hProcess, 1u);
-          WaitForSingleObject(process_info.hProcess, INFINITE);
+      if (CreateProcessW(host_path.c_str(), command_line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup_info, &process_info) != FALSE) {
+        // A signalling process that hangs, or one still running when the watcher is stopped, is ended.
+        const std::array<HANDLE, 2> child_handles = {process_info.hProcess, watcher_stop};
+        const DWORD child_woken = WaitForMultipleObjects(static_cast<DWORD>(child_handles.size()), child_handles.data(), FALSE, 15000u);
+        if (child_woken == WAIT_FAILED) {
+          WarnOnce("the wait for the signal helper failed", HRESULT_FROM_WIN32(GetLastError()));
+        }
+        if (child_woken != WAIT_OBJECT_0) {
+          // An exited helper refuses to be ended: only a helper still running after the wait is a failure.
+          const bool ended = TerminateProcess(process_info.hProcess, 1u) != FALSE;
+          const DWORD end_error = GetLastError();
+          const DWORD exited = WaitForSingleObject(process_info.hProcess, 5000u);
+          if (exited != WAIT_OBJECT_0) {
+            if (exited == WAIT_FAILED) {
+              WarnOnce("the wait for an ended signal helper failed; the host watcher stops", HRESULT_FROM_WIN32(GetLastError()));
+            } else if (ended) {
+              WarnOnce("a signal helper did not exit within 5 s of being ended; the host watcher stops", HRESULT_FROM_WIN32(WAIT_TIMEOUT));
+            } else {
+              WarnOnce("cannot end a signal helper; the host watcher stops", HRESULT_FROM_WIN32(end_error));
+            }
+            // Retrying would pile up helpers that do not exit.
+            CloseHandle(process_info.hThread);
+            CloseHandle(process_info.hProcess);
+            return 0u;
+          }
         }
         GetExitCodeProcess(process_info.hProcess, &exit_code);
         CloseHandle(process_info.hThread);
         CloseHandle(process_info.hProcess);
+        if (child_woken == WAIT_OBJECT_0 + 1u) return 0u;
       } else {
         WarnOnce("cannot start the signal helper; retrying every second", HRESULT_FROM_WIN32(GetLastError()));
       }
-      if (exit_code != 0u && WaitForSingleObject(host_link.watcher_stop, 1000u) == WAIT_OBJECT_0) return 0u;
+      if (exit_code != 0u && WaitForSingleObject(watcher_stop, 1000u) == WAIT_OBJECT_0) return 0u;
       if (exit_code != 0u) {
         // A retired fence (cleared once it passed every value, then replaced by a new set) needs no rescue. A newer
         // request on the same fence doesn't mean the older wait passed: the signal process answers every request up to
-        // the newest.
+        // the newest. A stopped watcher acts on no request, which may already be the next device's.
         const std::shared_lock lock(host_watch.mutex);
-        if (host_watch.awaited_value == 0u || host_watch.generation != generation) return 0u;
+        if (WaitForSingleObject(watcher_stop, 0u) == WAIT_OBJECT_0 || host_watch.awaited_value == 0u || host_watch.generation != generation) return 0u;
         if (host_watch.awaited_value != awaited_value) {
           awaited_value = host_watch.awaited_value;
           command_line = signal_command_line();
@@ -320,12 +368,20 @@ static bool ReadHostAnswer(DWORD timeout) {
     CloseHandle(process_info.hThread);
     host_link.host_process = process_info.hProcess;
     host_link.host_started_tick = GetTickCount64();
-    host_link.watcher = CreateThread(nullptr, 0u, &WatchHost, nullptr, 0u, nullptr);
+    auto watched = std::make_unique<WatchedHost>(WatchedHost{
+        .host_process = host_link.host_process,
+        .watcher_stop = host_link.watcher_stop,
+        .block = host_link.block,
+        .host_path = host_link.host_path,
+    });
+    host_link.watcher = CreateThread(nullptr, 0u, &WatchHost, watched.get(), 0u, nullptr);
     if (host_link.watcher == nullptr) {
       TerminateProcess(host_link.host_process, 1u);
       TurnOffAntiAliasing("cannot start the host watcher");
       return false;
     }
+    // The thread owns its copies from now on.
+    watched.release();
     reshade::log::message(reshade::log::level::info, "batmanac upscaling: host started");
   }
 

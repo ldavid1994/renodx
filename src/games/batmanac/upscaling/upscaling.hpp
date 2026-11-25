@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <bitset>
 #include <cassert>
@@ -54,16 +55,18 @@ namespace batmanac::upscaling {
 
 static void* scene_view_trampoline = nullptr;
 // The game's device: the first one created while none is tracked. Other devices leave the upscaler alone.
-static reshade::api::device* game_device = nullptr;
+static std::atomic<reshade::api::device*> game_device = nullptr;
 
 static void __cdecl OnCalcSceneView(const Matrix4* view_matrix, Matrix4* projection_matrix) {
   const std::unique_lock lock(view_queue.mutex);
+  // Present sets the render size and device teardown clears it: no views queue in between.
+  if (view_queue.render_width == 0.f || view_queue.render_height == 0.f) return;
   ViewMatrices& view = view_queue.pending_views.emplace_back(ViewMatrices{.view_matrix = *view_matrix, .projection_matrix = *projection_matrix});
   while (view_queue.pending_views.size() > 4u) {
     view_queue.pending_views.pop_front();
   }
 
-  if (aa_enabled == 0.f || !aa_resolving.load() || view_queue.render_width == 0.f || view_queue.render_height == 0.f) return;
+  if (!aa_resolving.load()) return;
 
   auto halton = [](std::uint32_t index, std::uint32_t base) {
     float fraction = 1.f;
@@ -830,6 +833,7 @@ static bool Resolve(reshade::api::command_list* cmd_list, reshade::api::resource
 }
 
 static void OnInitSampler(reshade::api::device* device, const reshade::api::sampler_desc& desc, reshade::api::sampler sampler) {
+  if (device != game_device.load()) return;
   auto* game_sampler = reinterpret_cast<ID3D11SamplerState*>(sampler.handle);
   if (game_sampler == nullptr) return;
   D3D11_SAMPLER_DESC sampler_desc = {};
@@ -899,6 +903,7 @@ static void OnPushDescriptors(
     reshade::api::pipeline_layout layout,
     uint32_t layout_param,
     const reshade::api::descriptor_table_update& update) {
+  if (cmd_list->get_device() != game_device.load()) return;
   if (!BindsBiasedSamplers() || update.type != reshade::api::descriptor_type::sampler
       || (stages & reshade::api::shader_stage::pixel) != reshade::api::shader_stage::pixel || update.count == 0u
       || update.count > D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT) return;
@@ -1038,6 +1043,7 @@ static void CaptureViewBuffer(ID3D11DeviceContext* context) {
 // Cloth simulated on the CPU uploads its vertices into default-usage vertex buffers every frame; CPU-built meshes also
 // upload their indices.
 static bool OnUpdateBufferRegion(reshade::api::device* device, const void* data, reshade::api::resource dest, uint64_t dest_offset, uint64_t size) {
+  if (device != game_device.load()) return false;
   const reshade::api::resource_desc desc = device->get_resource_desc(dest);
   const reshade::api::resource_usage usage = desc.usage;
   if ((usage & (reshade::api::resource_usage::vertex_buffer | reshade::api::resource_usage::index_buffer)) != 0) {
@@ -1060,6 +1066,7 @@ static bool OnUpdateBufferRegion(reshade::api::device* device, const void* data,
 }
 
 static bool OnDraw(reshade::api::command_list* cmd_list, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance) {
+  if (cmd_list->get_device() != game_device.load()) return false;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   auto issue_draw = [&]() { context->DrawInstanced(vertex_count, instance_count, first_vertex, first_instance); };
   CaptureViewBuffer(context);
@@ -1070,6 +1077,7 @@ static bool OnDraw(reshade::api::command_list* cmd_list, uint32_t vertex_count, 
 }
 
 static bool OnDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_count, uint32_t instance_count, uint32_t first_index, int32_t vertex_offset, uint32_t first_instance) {
+  if (cmd_list->get_device() != game_device.load()) return false;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   auto issue_draw = [&]() { context->DrawIndexedInstanced(index_count, instance_count, first_index, vertex_offset, first_instance); };
   CaptureViewBuffer(context);
@@ -1086,6 +1094,7 @@ static void OnInitPipeline(
     uint32_t subobject_count,
     const reshade::api::pipeline_subobject* subobjects,
     reshade::api::pipeline pipeline) {
+  if (device != game_device.load()) return;
   constexpr std::uint32_t DXBC_MAGIC = 0x43425844u;
   constexpr std::uint32_t SHEX_FOURCC = 0x58454853u;
   constexpr std::uint32_t SHDR_FOURCC = 0x52444853u;
@@ -1429,8 +1438,7 @@ static void OnInitPipeline(
 }
 
 static void OnInitDevice(reshade::api::device* device) {
-  if (game_device != nullptr) return;
-  game_device = device;
+  if (reshade::api::device* tracked = nullptr; !game_device.compare_exchange_strong(tracked, device)) return;
 
   // The game's GPU, where the host makes its devices, and whether DLSS can run there (an NVIDIA GPU and nvngx_dlss.dll
   // next to the host): read now, so the menu offers only what can run.
@@ -1552,8 +1560,7 @@ static void OnInitDevice(reshade::api::device* device) {
 }
 
 static void OnDestroyDevice(reshade::api::device* device) {
-  if (device != game_device) return;
-  game_device = nullptr;
+  if (device != game_device.load()) return;
   DestroyOutputs(device);
   if (resolve_state.prepare_pipeline.handle != 0u) {
     device->destroy_pipeline(resolve_state.prepare_pipeline);
@@ -1580,6 +1587,14 @@ static void OnDestroyDevice(reshade::api::device* device) {
     staging = nullptr;
   }
   view_pairing = {};
+  {
+    // Views queued for this device would pair with the next device's first frames.
+    const std::unique_lock lock(view_queue.mutex);
+    view_queue.pending_views.clear();
+    view_queue.jitter_index = 0u;
+    view_queue.render_width = 0.f;
+    view_queue.render_height = 0.f;
+  }
   for (auto& [draw_key, captured] : resolve_state.captured_constants) {
     ReleaseCapturedConstants(&captured);
   }
@@ -1613,6 +1628,7 @@ static void OnDestroyDevice(reshade::api::device* device) {
   // The last answer is read while the watcher can still free the GPU from a host that does not give it; a host ended
   // for it has exited before the watcher is stopped, so the watcher sees the exit.
   ReadHostAnswer(1000u);
+  constexpr DWORD TEARDOWN_WAIT_MILLISECONDS = 5000u;
   // The host is ended in any case: after a failure it may still wait for requests from this live process, and a healthy
   // one holds the names a new device's host would use. Its last signal runs first; if it never does, the watcher frees
   // the game's GPU once the host has exited.
@@ -1625,8 +1641,19 @@ static void OnDestroyDevice(reshade::api::device* device) {
       const std::unique_lock lock(host_watch.mutex);
       host_watch.awaited_value = 0u;
     }
-    TerminateProcess(host_link.host_process, 1u);
-    WaitForSingleObject(host_link.host_process, INFINITE);
+    // An exited host refuses to be ended: only a host still running after the wait is a failure.
+    const bool ended = TerminateProcess(host_link.host_process, 1u) != FALSE;
+    const DWORD end_error = GetLastError();
+    const DWORD exited = WaitForSingleObject(host_link.host_process, TEARDOWN_WAIT_MILLISECONDS);
+    if (exited == WAIT_FAILED) {
+      WarnOnce("the wait for the ended host failed", HRESULT_FROM_WIN32(GetLastError()));
+    } else if (exited != WAIT_OBJECT_0) {
+      if (ended) {
+        WarnOnce("the host did not exit within 5 s of being ended", HRESULT_FROM_WIN32(WAIT_TIMEOUT));
+      } else {
+        WarnOnce("cannot end the host", HRESULT_FROM_WIN32(end_error));
+      }
+    }
   }
   if (host_link.watcher != nullptr) {
     // The game's GPU may wait on a newer request than the last answer: the watcher rescues it now that the host has
@@ -1634,8 +1661,26 @@ static void OnDestroyDevice(reshade::api::device* device) {
     if (const HRESULT rescue_result = WaitForFenceValue(host_link.gpu_waited_value, 15000u); FAILED(rescue_result)) {
       WarnOnce("the game's last request was not answered before the watcher stopped", rescue_result);
     }
-    SetEvent(host_link.watcher_stop);
-    WaitForSingleObject(host_link.watcher, INFINITE);
+    if (SetEvent(host_link.watcher_stop) == FALSE) {
+      WarnOnce("cannot stop the host watcher", HRESULT_FROM_WIN32(GetLastError()));
+    }
+    const DWORD stopped = WaitForSingleObject(host_link.watcher, TEARDOWN_WAIT_MILLISECONDS);
+    if (stopped != WAIT_OBJECT_0) {
+      if (stopped == WAIT_FAILED) {
+        WarnOnce("the wait for the host watcher failed", HRESULT_FROM_WIN32(GetLastError()));
+      } else {
+        WarnOnce("the host watcher did not stop within 5 s; the add-on, its handles and the shared block stay", HRESULT_FROM_WIN32(WAIT_TIMEOUT));
+      }
+      // The watcher may still run: it keeps running this module's code and reading its block view and its process and
+      // stop handles, so the module stays loaded for good and those stay open.
+      HMODULE module = nullptr;
+      if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&WatchHost), &module) == FALSE) {
+        WarnOnce("cannot keep the add-on loaded for its host watcher", HRESULT_FROM_WIN32(GetLastError()));
+      }
+      host_link.block = nullptr;
+      host_link.host_process = nullptr;
+      host_link.watcher_stop = nullptr;
+    }
   }
   ReleaseSharedTextures();
   if (host_link.block != nullptr) {
@@ -1672,14 +1717,17 @@ static void OnDestroyDevice(reshade::api::device* device) {
       reshade::log::message(reshade::log::level::error, std::format("batmanac upscaling: DrawRichMesh unhook failed: {}", error.what()).c_str());
     }
   }
-  if (scene_view_trampoline == nullptr) return;
-  try {
-    renodx::utils::detour::Uninstall(std::array{renodx::utils::detour::Function(&scene_view_trampoline, &SceneViewAllocationStub)});
-  } catch (const std::exception& error) {
-    reshade::log::message(reshade::log::level::error, std::format("batmanac upscaling: unhook failed: {}", error.what()).c_str());
-    return;
+  if (scene_view_trampoline != nullptr) {
+    try {
+      renodx::utils::detour::Uninstall(std::array{renodx::utils::detour::Function(&scene_view_trampoline, &SceneViewAllocationStub)});
+      scene_view_trampoline = nullptr;
+    } catch (const std::exception& error) {
+      reshade::log::message(reshade::log::level::error, std::format("batmanac upscaling: unhook failed: {}", error.what()).c_str());
+    }
   }
-  scene_view_trampoline = nullptr;
+  // Released last, so no device starts on this teardown's half-cleared state; one created before this point is left
+  // alone, like any device created while the game's device exists.
+  game_device.store(nullptr);
 }
 
 static void OnPresent(
@@ -1689,7 +1737,7 @@ static void OnPresent(
     const reshade::api::rect* dest_rect,
     uint32_t dirty_rect_count,
     const reshade::api::rect* dirty_rects) {
-  if (swapchain->get_device() != game_device) return;
+  if (swapchain->get_device() != game_device.load()) return;
   const reshade::api::resource_desc back_buffer_desc = swapchain->get_device()->get_resource_desc(swapchain->get_current_back_buffer());
 #ifndef NDEBUG
   // A debug view replaces the finished frame, after the game's post passes and the HUD. The swap chain proxy registers its
@@ -1713,7 +1761,7 @@ static void OnPresent(
   }
 #endif
   ++resolve_state.frame_index;
-  aa_resolving.store(resolve_state.last_resolve_frame != UINT64_MAX && resolve_state.last_resolve_frame + 2u >= resolve_state.frame_index);
+  aa_resolving.store(aa_enabled != 0.f && resolve_state.last_resolve_frame != UINT64_MAX && resolve_state.last_resolve_frame + 2u >= resolve_state.frame_index);
   auto* immediate_context = reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native());
   if (resolve_state.frame_index >= 3u) {
     const std::uint64_t checked_frame = resolve_state.frame_index - 3u;
