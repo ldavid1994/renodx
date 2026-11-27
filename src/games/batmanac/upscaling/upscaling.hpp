@@ -78,8 +78,8 @@ static void __cdecl OnCalcSceneView(const Matrix4* view_matrix, Matrix4* project
     }
     return result;
   };
-  // DLSS recommends a long Halton sequence for DLAA.
-  constexpr std::uint32_t PHASE_COUNT = 32u;
+  // DLSS's guideline: 8 Halton phases times (output / render size)^2, and the jitter here is at native resolution.
+  constexpr std::uint32_t PHASE_COUNT = 8u;
   const std::uint32_t sample = (view_queue.jitter_index++ % PHASE_COUNT) + 1u;
   const float jitter_x_pixels = halton(sample, 2u) - 0.5f;
   const float jitter_y_pixels = halton(sample, 3u) - 0.5f;
