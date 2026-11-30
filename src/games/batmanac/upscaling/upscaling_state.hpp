@@ -26,6 +26,7 @@
 
 #include <include/reshade.hpp>
 
+#include "../../../utils/data.hpp"
 #include "../shared.h"
 
 // State the upscaling passes share: the views the game thread queues for the render thread and their pairing, each
@@ -508,6 +509,11 @@ struct BiasedSamplers {
   std::unordered_map<std::uint64_t, ID3D11SamplerState*> game_samplers;
 };
 static BiasedSamplers biased_samplers;
+
+// Per game input layout and vertex buffer slot: the largest element end past a record's start; UINT_MAX (copy whole)
+// when an element's size is unknown or its end does not fit in 32 bits.
+static renodx::utils::data::ParallelFlatHashMap<std::uint64_t, std::array<UINT, D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT>, std::shared_mutex>
+    input_layout_extents;
 #ifndef NDEBUG
 // 1 binds the game's samplers before the resolve too (its own LOD), to tell bias shimmer from geometry aliasing.
 static float texture_lod_bias_test = 0.f;

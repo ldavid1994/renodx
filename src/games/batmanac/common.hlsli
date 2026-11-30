@@ -37,6 +37,14 @@ float3 MatchHotLuminance(float3 cool_color, float3 hot_color) {
   return hot_color * max(1.f, cool_luminance / hot_luminance);
 }
 
+// Glows clamp their color at 1 though their particle colors go far above it: outside Vanilla the part above 1 rolls off
+// toward GLOW_CEILING instead, and 0 to 1 is unchanged.
+static const float GLOW_CEILING = 4.f;
+float3 ClampGlow(float3 color) {
+  if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) return saturate(color);
+  return renodx::tonemap::ExponentialRollOff(max(0.f, color), 1.f, GLOW_CEILING);
+}
+
 // Renders a pass's encoded output: decoded as sRGB, as Vanilla does; Gamma Correction then shows it as a 2.2 display
 // would. PsychoV-30 tone maps it and None grades it; Vanilla's clip at white is done by the passes themselves.
 float3 RenderEncoded(float3 encoded) {

@@ -31,6 +31,10 @@
 #include "./shared.h"
 #include "./upscaling/upscaling.hpp"
 
+#ifndef NDEBUG
+#include "./clamp_census.hpp"
+#endif
+
 namespace {
 
 renodx::mods::shader::CustomShaders custom_shaders = {
@@ -591,6 +595,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 
   renodx::utils::settings::Use(fdw_reason, &settings, &OnPresetOff);
   renodx::mods::swapchain::Use(fdw_reason, &shader_injection);
+#ifndef NDEBUG
+  batmanac::clamp_census::Use(fdw_reason, &custom_shaders);
+#endif
   renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
   batmanac::upscaling::Use(fdw_reason, &shader_injection);
 

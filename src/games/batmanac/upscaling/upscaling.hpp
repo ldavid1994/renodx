@@ -871,6 +871,10 @@ static void OnInitSampler(reshade::api::device* device, const reshade::api::samp
   }
 }
 
+static void OnDestroyPipeline(reshade::api::device* /*device*/, reshade::api::pipeline pipeline) {
+  input_layout_extents.erase(pipeline.handle);
+}
+
 static void OnDestroySampler(reshade::api::device* device, reshade::api::sampler sampler) {
   ID3D11SamplerState* released_twin = nullptr;
   {
@@ -1068,8 +1072,11 @@ static bool OnUpdateBufferRegion(reshade::api::device* device, const void* data,
 static bool OnDraw(reshade::api::command_list* cmd_list, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance) {
   if (cmd_list->get_device() != game_device.load()) return false;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
-  auto issue_draw = [&]() { context->DrawInstanced(vertex_count, instance_count, first_vertex, first_instance); };
   CaptureViewBuffer(context);
+  // Zero counts: an empty draw, or DrawAuto, whose vertex count is in the stream output. Neither is held back or issued
+  // again from here.
+  if (vertex_count == 0u || instance_count == 0u) return OnDrawCall(cmd_list);
+  auto issue_draw = [&]() { context->DrawInstanced(vertex_count, instance_count, first_vertex, first_instance); };
   return RouteDraw(cmd_list, context, issue_draw, [&]() {
     return RecordParticleDraw(cmd_list, false, vertex_count, instance_count, first_vertex, 0, first_instance)
            || MarkCharacter(cmd_list, false, {vertex_count, instance_count, first_vertex, 0u}, issue_draw) || OnDrawCall(cmd_list);
@@ -1079,8 +1086,10 @@ static bool OnDraw(reshade::api::command_list* cmd_list, uint32_t vertex_count, 
 static bool OnDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_count, uint32_t instance_count, uint32_t first_index, int32_t vertex_offset, uint32_t first_instance) {
   if (cmd_list->get_device() != game_device.load()) return false;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
-  auto issue_draw = [&]() { context->DrawIndexedInstanced(index_count, instance_count, first_index, vertex_offset, first_instance); };
   CaptureViewBuffer(context);
+  // An empty draw reads nothing, so there is nothing to hold back or issue again.
+  if (index_count == 0u || instance_count == 0u) return OnDrawCall(cmd_list);
+  auto issue_draw = [&]() { context->DrawIndexedInstanced(index_count, instance_count, first_index, vertex_offset, first_instance); };
   return RouteDraw(cmd_list, context, issue_draw, [&]() {
     return RecordParticleDraw(cmd_list, true, index_count, instance_count, first_index, vertex_offset, first_instance)
            || MarkCharacter(cmd_list, true, {index_count, instance_count, first_index, static_cast<std::uint32_t>(vertex_offset)}, issue_draw)
@@ -1095,6 +1104,29 @@ static void OnInitPipeline(
     const reshade::api::pipeline_subobject* subobjects,
     reshade::api::pipeline pipeline) {
   if (device != game_device.load()) return;
+  for (std::uint32_t i = 0u; i < subobject_count; ++i) {
+    if (subobjects[i].type != reshade::api::pipeline_subobject_type::input_layout) continue;
+    std::array<UINT, D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT> extents = {};
+    // Where an appended element starts: after the slot's previous one, rounded up to 4 bytes so it never starts too
+    // early.
+    std::array<std::uint64_t, D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT> appended = {};
+    for (const std::span elements(static_cast<const reshade::api::input_element*>(subobjects[i].data), subobjects[i].count);
+         const reshade::api::input_element& element : elements) {
+      const std::uint32_t slot = element.buffer_binding;
+      const std::uint64_t size = reshade::api::format_row_pitch(element.format, 1u);
+      const std::uint64_t appended_offset = (appended[slot] + 3u) & ~std::uint64_t{3u};
+      const std::uint64_t offset = (element.offset == D3D11_APPEND_ALIGNED_ELEMENT ? appended_offset : element.offset);
+      const std::uint64_t end = offset + size;
+      appended[slot] = end;
+      // An unknown size, or an end past 32 bits, leaves the slot's extent unknown, so it is copied whole.
+      if (size == 0u || end >= UINT_MAX || extents[slot] == UINT_MAX) {
+        extents[slot] = UINT_MAX;
+      } else {
+        extents[slot] = std::max(extents[slot], static_cast<UINT>(end));
+      }
+    }
+    input_layout_extents.insert_or_assign(pipeline.handle, extents);
+  }
   constexpr std::uint32_t DXBC_MAGIC = 0x43425844u;
   constexpr std::uint32_t SHEX_FOURCC = 0x58454853u;
   constexpr std::uint32_t SHDR_FOURCC = 0x52444853u;
@@ -1949,6 +1981,7 @@ static void Use(DWORD fdw_reason, ShaderInjectData* injection) {
       reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
       reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
       reshade::register_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
+      reshade::register_event<reshade::addon_event::destroy_pipeline>(OnDestroyPipeline);
       reshade::register_event<reshade::addon_event::init_sampler>(OnInitSampler);
       reshade::register_event<reshade::addon_event::destroy_sampler>(OnDestroySampler);
       reshade::register_event<reshade::addon_event::push_descriptors>(OnPushDescriptors);
@@ -1965,6 +1998,7 @@ static void Use(DWORD fdw_reason, ShaderInjectData* injection) {
       reshade::unregister_event<reshade::addon_event::push_descriptors>(OnPushDescriptors);
       reshade::unregister_event<reshade::addon_event::destroy_sampler>(OnDestroySampler);
       reshade::unregister_event<reshade::addon_event::init_sampler>(OnInitSampler);
+      reshade::unregister_event<reshade::addon_event::destroy_pipeline>(OnDestroyPipeline);
       reshade::unregister_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
       reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
       reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);

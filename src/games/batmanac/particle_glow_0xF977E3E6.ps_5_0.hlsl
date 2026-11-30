@@ -1,0 +1,18 @@
+// Particle glow 0xF977E3E6: one vertex factory's inputs passed to the shared material.
+
+#include "./particle_glow.hlsli"
+
+void main(
+    float4 particle_color: COLOR0,
+    float4 uv: TEXCOORD0,
+    float4 fog: TEXCOORD4,
+    float4 texcoord6: TEXCOORD6,
+    float4 screen_position: TEXCOORD5,
+    uint is_front_face: SV_IsFrontFace0,
+    out float4 o0: SV_Target0,
+    out float4 o1: SV_Target1,
+    out float4 o2: SV_Target2) {
+  o0 = ParticleGlow(uv.xy, particle_color, fog, screen_position);
+  o1 = 0;
+  o2 = 0;
+}
