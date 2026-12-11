@@ -13,7 +13,7 @@
 // Fixed-width fields only, so both bitnesses see the same layout.
 namespace batmanac::upscaling {
 
-inline constexpr std::uint32_t PROTOCOL_VERSION = 5u;
+inline constexpr std::uint32_t PROTOCOL_VERSION = 6u;
 
 enum class HostState : std::uint32_t {
   STARTING = 0u,
@@ -33,9 +33,11 @@ enum class SharedTexture : std::uint32_t {
   MOTION_VECTORS = 2u,
   BIAS_CURRENT_COLOR_MASK = 3u,
   OUTPUT = 4u,
+  // FSR's transparency & composition mask; DLSS has no such input.
+  TRANSPARENCY_AND_COMPOSITION = 5u,
 };
-inline constexpr std::uint32_t SHARED_TEXTURE_COUNT = 5u;
-inline constexpr const wchar_t* SHARED_TEXTURE_NAMES[SHARED_TEXTURE_COUNT] = {L"color", L"depth", L"motion", L"bias", L"output"};
+inline constexpr std::uint32_t SHARED_TEXTURE_COUNT = 6u;
+inline constexpr const wchar_t* SHARED_TEXTURE_NAMES[SHARED_TEXTURE_COUNT] = {L"color", L"depth", L"motion", L"bias", L"output", L"composition"};
 
 // The textures are ordered by a shared fence: the add-on signals a request's value (odd) once its inputs are written, the
 // host waits for it on its GPU, evaluates and signals the value after it (even), which the add-on's GPU waits for before

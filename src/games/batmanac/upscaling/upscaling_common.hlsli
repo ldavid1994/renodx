@@ -1,4 +1,4 @@
-// Shared by the upscaler's input and composite passes: the scene and the per-frame constants.
+// The upscaler's input pass: the scene and the per-frame constants.
 
 #include "../shared.h"
 
@@ -18,4 +18,12 @@ cbuffer upscaling_constants : register(b0) {
   float depth_history_valid;
   // jitter_pixels of the previous resolved frame.
   float2 previous_jitter_pixels;
+  // Frames in one cycle of the jitter sequence.
+  float jitter_phase_count;
+  // 1 when this frame's projection got a jitter sample: only those frames count toward the depth history's average.
+  float jitter_sampled;
+  // 1 when FSR evaluates the frame: its reactive and transparency & composition masks replace DLSS's bias mask.
+  float fsr_masks;
+  // 1 when the glass depth (t8) holds this frame's museum glass.
+  float glass_depth_valid;
 };

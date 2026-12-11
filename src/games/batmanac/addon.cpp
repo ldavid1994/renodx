@@ -50,8 +50,8 @@ constexpr float TONE_MAP_TYPE_VANILLA = 0.f;
 
 bool IsToneMapped() { return shader_injection.tone_map_type != TONE_MAP_TYPE_VANILLA; }
 
-// Hue Clip and Compression apply to PsychoV-30 only.
-bool IsPsychoV() { return shader_injection.tone_map_type == CUSTOM_TONE_MAP_TYPE_PSYCHOV30; }
+bool IsPrism() { return shader_injection.tone_map_type == CUSTOM_TONE_MAP_TYPE_PRISM; }
+
 
 auto* peak_nits_setting = new renodx::utils::settings::Setting{
     .key = "ToneMapPeakNits",
@@ -114,10 +114,10 @@ renodx::utils::settings::Settings settings = {
         .label = "Tone Mapper",
         .section = "Tone Mapping",
         .tooltip = "Sets the tone mapper type",
-        // Menu index -> type: Vanilla and None are renodx::draw's; PsychoV-30 is the mod's own type 4.
-        .labels = {"Vanilla", "None", "PsychoV-30"},
+        // Menu index -> type: Vanilla and None are renodx::draw's; Prism is the mod's own type 4.
+        .labels = {"Vanilla", "None", "Prism"},
         .parse = [](float value) {
-          if (value >= 2.f) return CUSTOM_TONE_MAP_TYPE_PSYCHOV30;
+          if (value >= 2.f) return CUSTOM_TONE_MAP_TYPE_PRISM;
           return value;
         },
     },
@@ -153,32 +153,9 @@ renodx::utils::settings::Settings settings = {
         .labels = {"Off", "2.2"},
     },
     new renodx::utils::settings::Setting{
-        .key = "FxHueClip",
-        .binding = &shader_injection.custom_hue_clip,
-        .default_value = 50.f,
-        .label = "Hue Clip",
-        .section = "Tone Mapping",
-        .tooltip = "Emulates the vanilla hue clip effect.",
-        .max = 100.f,
-        .parse = [](float value) { return value * 0.01f; },
-        .is_visible = &IsPsychoV,
-    },
-    new renodx::utils::settings::Setting{
-        .key = "PsychoVCompression",
-        .binding = &shader_injection.custom_psychov_compression,
-        .default_value = 2.f,
-        .label = "Compression",
-        .section = "Tone Mapping",
-        .tooltip = "Controls PsychoV-30's finite-response compression power.\n"
-                   "0 selects automatic compression; positive values select a manual power.",
-        .max = 2.f,
-        .format = "%.2f",
-        .is_visible = &IsPsychoV,
-    },
-    new renodx::utils::settings::Setting{
         .key = "ColorGradeExposure",
         .binding = &shader_injection.tone_map_exposure,
-        .default_value = 1.f,
+        .default_value = 1.15f,
         .label = "Exposure",
         .section = "Color Grading",
         .max = 2.f,
@@ -189,31 +166,61 @@ renodx::utils::settings::Settings settings = {
         .key = "ColorGradeHighlights",
         .binding = &shader_injection.tone_map_highlights,
         .default_value = 50.f,
-        .label = "Highlights",
+        .label = "Highlight Intensity",
         .section = "Color Grading",
         .max = 100.f,
-        .is_enabled = &IsToneMapped,
+        .is_enabled = &IsPrism,
+        .parse = [](float value) { return value * 0.02f; },
+    },
+    new renodx::utils::settings::Setting{
+        .key = "ColorGradeHighlightContrast",
+        .binding = &shader_injection.tone_map_highlight_definition,
+        .default_value = 60.f,
+        .label = "Highlight Definition",
+        .section = "Color Grading",
+        .max = 100.f,
+        .is_enabled = &IsPrism,
+        .parse = [](float value) { return value * 0.02f; },
+    },
+    new renodx::utils::settings::Setting{
+        .key = "ColorGradeContrast",
+        .binding = &shader_injection.tone_map_contrast,
+        .default_value = 53.f,
+        .label = "Contrast",
+        .section = "Color Grading",
+        .max = 100.f,
+        .is_enabled = &IsPrism,
+        .parse = [](float value) { return value * 0.02f; },
+    },
+    new renodx::utils::settings::Setting{
+        .key = "ColorGradeShadowContrast",
+        .binding = &shader_injection.tone_map_shadow_softness,
+        .default_value = 50.f,
+        .label = "Shadow Softness",
+        .section = "Color Grading",
+        .max = 100.f,
+        .is_enabled = &IsPrism,
         .parse = [](float value) { return value * 0.02f; },
     },
     new renodx::utils::settings::Setting{
         .key = "ColorGradeShadows",
         .binding = &shader_injection.tone_map_shadows,
         .default_value = 50.f,
-        .label = "Shadows",
+        .label = "Shadow Brightness",
         .section = "Color Grading",
         .max = 100.f,
-        .is_enabled = &IsToneMapped,
+        .is_enabled = &IsPrism,
         .parse = [](float value) { return value * 0.02f; },
     },
     new renodx::utils::settings::Setting{
-        .key = "ColorGradeContrast",
-        .binding = &shader_injection.tone_map_contrast,
-        .default_value = 50.f,
-        .label = "Contrast",
+        .key = "ColorGradeFlare",
+        .binding = &shader_injection.tone_map_deep_shadow,
+        .default_value = 0.f,
+        .label = "Deep Shadow",
         .section = "Color Grading",
         .max = 100.f,
-        .is_enabled = &IsToneMapped,
-        .parse = [](float value) { return value * 0.02f; },
+        .is_enabled = &IsPrism,
+        .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{
         .key = "ColorGradeSaturation",
@@ -222,8 +229,30 @@ renodx::utils::settings::Settings settings = {
         .label = "Saturation",
         .section = "Color Grading",
         .max = 100.f,
-        .is_enabled = &IsToneMapped,
+        .is_enabled = &IsPrism,
         .parse = [](float value) { return value * 0.02f; },
+    },
+    new renodx::utils::settings::Setting{
+        .key = "ColorGradeHighlightSaturation",
+        .binding = &shader_injection.tone_map_highlight_saturation,
+        .default_value = 50.f,
+        .label = "Highlight Saturation",
+        .section = "Color Grading",
+        .tooltip = "Adds or removes highlight color.",
+        .max = 100.f,
+        .is_enabled = &IsPrism,
+        .parse = [](float value) { return value * 0.02f; },
+    },
+    new renodx::utils::settings::Setting{
+        .key = "ColorGradeBlowout",
+        .binding = &shader_injection.tone_map_blowout,
+        .default_value = 0.f,
+        .label = "Blowout",
+        .section = "Color Grading",
+        .tooltip = "Controls highlight desaturation due to overexposure.",
+        .max = 100.f,
+        .is_enabled = &IsPrism,
+        .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{
         .key = "ColorGradeScene",
@@ -317,8 +346,12 @@ renodx::utils::settings::Settings settings = {
     },
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
-        .label = "- PsychoV-30 tone mapper by ShortFuse\n"
-                 "- Special thanks to ShortFuse and Musa",
+        .label = "- Special thanks to ShortFuse, Musa and Jon",
+        .section = "About",
+    },
+    new renodx::utils::settings::Setting{
+        .value_type = renodx::utils::settings::SettingValueType::TEXT,
+        .label = "- Prism tone mapper by Jon",
         .section = "About",
     },
     new renodx::utils::settings::Setting{
@@ -337,11 +370,14 @@ void OnPresetOff() {
       {"GammaCorrection", 1.f},
       {"ColorGradeExposure", 1.f},
       {"ColorGradeHighlights", 50.f},
+      {"ColorGradeHighlightContrast", 50.f},
+      {"ColorGradeShadowContrast", 50.f},
       {"ColorGradeShadows", 50.f},
+      {"ColorGradeFlare", 0.f},
       {"ColorGradeContrast", 50.f},
       {"ColorGradeSaturation", 50.f},
-      {"FxHueClip", 50.f},
-      {"PsychoVCompression", 2.f},
+      {"ColorGradeHighlightSaturation", 50.f},
+      {"ColorGradeBlowout", 0.f},
       {"ColorGradeScene", 100.f},
       {"FxBloom", 50.f},
       {"FxDoF", 50.f},
@@ -537,7 +573,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .section = "Anti-Aliasing",
             .tooltip =
                 "K: steadiest on railings and grates, but animated lights fade.\n"
-                "L: keeps animated lights, with more shimmer on thin geometry.",
+                "L: keeps animated lights, with more shimmer on thin geometry.\n"
+                "L and M: fog, light beams and lens flares trail less than with K.",
             .labels = {"Default", "J", "K", "L", "M"},
             // Menu index -> NVSDK_NGX_DLSS_Hint_Render_Preset: J is 10, then one per letter.
             .parse = [](float value) { return (value == 0.f ? 0.f : value + 9.f); },
@@ -566,7 +603,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .default_value = 0.f,
             .label = "DLAA Debug View",
             .section = "Anti-Aliasing",
-            .labels = {"Off", "Motion Vectors", "Character Motion", "Raw Motion", "Warp Error", "Tracked Motion", "Dynamic Objects", "Upscaler Gets Tracked Motion"},
+            .labels = {"Off", "Motion Vectors", "Character Motion", "Raw Motion", "Warp Error", "Tracked Motion", "Dynamic Objects", "Upscaler Gets Tracked Motion", "Upscaler Depth"},
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f; },
         });
         settings.push_back(new renodx::utils::settings::Setting{
@@ -577,6 +614,16 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .label = "Texture LOD Bias (test)",
             .section = "Anti-Aliasing",
             .labels = {"-1", "0"},
+            .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f; },
+        });
+        settings.push_back(new renodx::utils::settings::Setting{
+            .key = "ParticleReplayTest",
+            .binding = &batmanac::upscaling::particle_replay_test,
+            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+            .default_value = 0.f,
+            .label = "Snow and Rain (test)",
+            .section = "Anti-Aliasing",
+            .labels = {"Replayed", "In Place"},
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f; },
         });
 #endif

@@ -11,22 +11,24 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <format>
 #include <initializer_list>
-#include <memory>
 #include <mutex>
+#include <new>
 #include <ratio>
-#include <shared_mutex>
 #include <string>
 #include <string_view>
 
 #include <include/reshade.hpp>
 
 #include "./host_protocol.h"
+#include "./upscaling_types.hpp"
 #include "./upscaling_state.hpp"
 
 namespace batmanac::upscaling {
@@ -54,21 +56,17 @@ struct HostLink {
   ID3D11DeviceContext4* context = nullptr;
   // The value the host last signalled; a request waits for it plus one.
   std::uint64_t done_value = 0u;
-  // The last value the game's GPU was given to wait for (0: none on this fence).
-  std::uint64_t gpu_waited_value = 0u;
   // A request whose answer has not been read yet: read at the next request, normally long there.
   bool pending = false;
   // The last answer was an evaluated frame for the preset requested: the host's feature is ready, so the next request
   // need not wait for the answer.
   bool steady = false;
   float steady_preset = 0.f;
-  // Frees the game's GPU if the host stops while it waits for the host's signal.
-  HANDLE watcher = nullptr;
-  HANDLE watcher_stop = nullptr;
   ID3D11UnorderedAccessView* depth_uav = nullptr;
   ID3D11UnorderedAccessView* motion_vector_uav = nullptr;
   ID3D11UnorderedAccessView* bias_mask_uav = nullptr;
   ID3D11ShaderResourceView* output_srv = nullptr;
+  ID3D11UnorderedAccessView* transparency_composition_uav = nullptr;
   ID3D11UnorderedAccessView* color_uav = nullptr;
   std::uint32_t width = 0u;
   std::uint32_t height = 0u;
@@ -80,29 +78,44 @@ struct HostLink {
 static HostLink host_link;
 
 // Also stops the camera jitter, which without the upscaler would shake the image.
-static void TurnOffAntiAliasing(const std::string& reason) {
+static void TurnOffAntiAliasing(std::string_view reason) {
   host_link.failed = true;
   aa_enabled = 0.f;
   aa_resolving.store(false);
-  {
+  // Formatted on the stack: the Debug library's strings allocate even when empty.
+  std::array<char, 512> line = {};
+  std::snprintf(line.data(), line.size(), "batmanac upscaling: %.*s; anti-aliasing off", static_cast<int>(reason.size()), reason.data());
+  reshade::log::message(reshade::log::level::warning, line.data());
+  std::array<char, 512> status = {};
+  std::snprintf(status.data(), status.size(), "Off: %.*s", static_cast<int>(reason.size()), reason.data());
+  try {
+    // One assignment: out of memory it leaves the previous text.
     const std::unique_lock lock(upscaler_status.mutex);
-    upscaler_status.text = std::format("Off: {}", reason);
+    upscaler_status.text.assign(status.data());
+  } catch (const std::bad_alloc&) {
+    // No-op: out of memory the settings keep the previous status text; the log has the reason.
   }
-  reshade::log::message(reshade::log::level::warning, std::format("batmanac upscaling: {}; anti-aliasing off", reason).c_str());
 }
 
-// The last request the game's GPU waits on, for the watcher thread: the value it waits for (0: none to rescue), the set's
-// generation and when it was handed over.
-struct HostWatch {
-  std::shared_mutex mutex;
-  std::uint64_t awaited_value = 0u;
-  std::uint32_t generation = 0u;
-  std::uint64_t requested_tick = 0u;
-};
-static HostWatch host_watch;
+// Detours also run on the game thread and TurnOffAntiAliasing writes the render thread's settings, so the next present turns anti-aliasing off with it.
+static std::atomic<const char*> out_of_memory_operation = nullptr;
+
+// The add-on's work at an engine detour or ReShade callback. Out of memory its records may be half written, so resolving
+// stops at once and the next present turns anti-aliasing off for the session; the caller still makes the game's call once.
+template <typename Work>
+static void RunAtBoundary(const char* operation, Work&& work) noexcept {
+  try {
+    work();
+  } catch (const std::bad_alloc&) {
+    aa_resolving.store(false);
+    const char* none = nullptr;
+    out_of_memory_operation.compare_exchange_strong(none, operation);
+  }
+}
 
 static void ReleaseSharedTextures() {
-  for (IUnknown* view : std::initializer_list<IUnknown*>{host_link.color_uav, host_link.depth_uav, host_link.motion_vector_uav, host_link.bias_mask_uav, host_link.output_srv}) {
+  for (IUnknown* view : std::initializer_list<IUnknown*>{host_link.color_uav, host_link.depth_uav, host_link.motion_vector_uav, host_link.bias_mask_uav, host_link.output_srv,
+                                                          host_link.transparency_composition_uav}) {
     if (view != nullptr) {
       view->Release();
     }
@@ -112,6 +125,7 @@ static void ReleaseSharedTextures() {
   host_link.motion_vector_uav = nullptr;
   host_link.bias_mask_uav = nullptr;
   host_link.output_srv = nullptr;
+  host_link.transparency_composition_uav = nullptr;
   for (std::uint32_t i = 0u; i < SHARED_TEXTURE_COUNT; ++i) {
     if (host_link.textures[i] != nullptr) {
       host_link.textures[i]->Release();
@@ -135,136 +149,13 @@ static void ReleaseSharedTextures() {
   host_link.fence_handle = nullptr;
   host_link.context = nullptr;
   host_link.done_value = 0u;
-  host_link.gpu_waited_value = 0u;
   host_link.steady = false;
   host_link.width = 0u;
   host_link.height = 0u;
 }
 
-// Watches the host on its own thread; its exit outranks the stop event. A host that leaves a request unanswered for 5 s
-// is ended. Once the host exits after any request, a host process started with "signal" opens the fence by name and
-// answers, from the CPU, each request of the game's that the GPU still waits on, retrying once a second until it
-// succeeds or the watcher stops.
-// The watcher's own copies of its host's link, taken when the host starts: a watcher that outlives its device's teardown
-// keeps these open and never reads the next device's link.
-struct WatchedHost {
-  HANDLE host_process = nullptr;
-  HANDLE watcher_stop = nullptr;
-  const SharedBlock* block = nullptr;
-  std::wstring host_path;
-};
-
-static DWORD WINAPI WatchHost(void* parameter) {
-  constexpr DWORD POLL_MILLISECONDS = 500u;
-  constexpr std::uint64_t HANG_MILLISECONDS = 5000u;
-  const std::unique_ptr<const WatchedHost> watched(static_cast<const WatchedHost*>(parameter));
-  const HANDLE host_process = watched->host_process;
-  const HANDLE watcher_stop = watched->watcher_stop;
-  const SharedBlock* const block = watched->block;
-  const std::wstring& host_path = watched->host_path;
-  const std::array<HANDLE, 2> handles = {host_process, watcher_stop};
-  for (;;) {
-    const DWORD woken = WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, POLL_MILLISECONDS);
-    if (woken == WAIT_FAILED) {
-      WarnOnce("the host watcher's wait failed; it stops and can no longer free the game's GPU if the host dies", HRESULT_FROM_WIN32(GetLastError()));
-    }
-    if (woken != WAIT_TIMEOUT && woken != WAIT_OBJECT_0) return 0u;
-    std::uint64_t awaited_value = 0u;
-    std::uint32_t generation = 0u;
-    std::uint64_t requested_tick = 0u;
-    {
-      const std::shared_lock lock(host_watch.mutex);
-      awaited_value = host_watch.awaited_value;
-      generation = host_watch.generation;
-      requested_tick = host_watch.requested_tick;
-    }
-    if (woken == WAIT_TIMEOUT) {
-      if (awaited_value != 0u && block->done_value < awaited_value && GetTickCount64() - requested_tick > HANG_MILLISECONDS) {
-        // An answer to a newer request (a new texture generation restarts the values) is not this request's: only this
-        // request still being the last one ends the host.
-        DWORD end_error = ERROR_SUCCESS;
-        {
-          const std::shared_lock lock(host_watch.mutex);
-          if (host_watch.awaited_value == awaited_value && host_watch.generation == generation && block->done_value < awaited_value
-              && TerminateProcess(host_process, 1u) == FALSE) {
-            end_error = GetLastError();
-          }
-        }
-        // A host that exited since the wait refuses to be ended: only one still running is a failure.
-        if (end_error != ERROR_SUCCESS && WaitForSingleObject(host_process, 0u) != WAIT_OBJECT_0) {
-          WarnOnce("cannot end a host that left a request unanswered", HRESULT_FROM_WIN32(end_error));
-        }
-      }
-      continue;
-    }
-    // Teardown stops the watcher only after its own wait for the rescue: a stopped watcher acts on no request, which may
-    // already be the next device's.
-    if (WaitForSingleObject(watcher_stop, 0u) == WAIT_OBJECT_0) return 0u;
-    if (awaited_value == 0u) return 0u;
-    auto signal_command_line = [&]() {
-      return std::format(L"\"{}\" signal {} {} {} {} {}", host_path, GetCurrentProcessId(), generation, awaited_value,
-                         block->adapter_luid_low, block->adapter_luid_high);
-    };
-    std::wstring command_line = signal_command_line();
-    // Until one signals, the game's GPU waits for good: attempts repeat once a second until one succeeds or the watcher
-    // is stopped.
-    DWORD exit_code = 1u;
-    while (exit_code != 0u) {
-      STARTUPINFOW startup_info = {.cb = sizeof(STARTUPINFOW)};
-      PROCESS_INFORMATION process_info = {};
-      if (CreateProcessW(host_path.c_str(), command_line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup_info, &process_info) != FALSE) {
-        // A signalling process that hangs, or one still running when the watcher is stopped, is ended.
-        const std::array<HANDLE, 2> child_handles = {process_info.hProcess, watcher_stop};
-        const DWORD child_woken = WaitForMultipleObjects(static_cast<DWORD>(child_handles.size()), child_handles.data(), FALSE, 15000u);
-        if (child_woken == WAIT_FAILED) {
-          WarnOnce("the wait for the signal helper failed", HRESULT_FROM_WIN32(GetLastError()));
-        }
-        if (child_woken != WAIT_OBJECT_0) {
-          // An exited helper refuses to be ended: only a helper still running after the wait is a failure.
-          const bool ended = TerminateProcess(process_info.hProcess, 1u) != FALSE;
-          const DWORD end_error = GetLastError();
-          const DWORD exited = WaitForSingleObject(process_info.hProcess, 5000u);
-          if (exited != WAIT_OBJECT_0) {
-            if (exited == WAIT_FAILED) {
-              WarnOnce("the wait for an ended signal helper failed; the host watcher stops", HRESULT_FROM_WIN32(GetLastError()));
-            } else if (ended) {
-              WarnOnce("a signal helper did not exit within 5 s of being ended; the host watcher stops", HRESULT_FROM_WIN32(WAIT_TIMEOUT));
-            } else {
-              WarnOnce("cannot end a signal helper; the host watcher stops", HRESULT_FROM_WIN32(end_error));
-            }
-            // Retrying would pile up helpers that do not exit.
-            CloseHandle(process_info.hThread);
-            CloseHandle(process_info.hProcess);
-            return 0u;
-          }
-        }
-        GetExitCodeProcess(process_info.hProcess, &exit_code);
-        CloseHandle(process_info.hThread);
-        CloseHandle(process_info.hProcess);
-        if (child_woken == WAIT_OBJECT_0 + 1u) return 0u;
-      } else {
-        WarnOnce("cannot start the signal helper; retrying every second", HRESULT_FROM_WIN32(GetLastError()));
-      }
-      if (exit_code != 0u && WaitForSingleObject(watcher_stop, 1000u) == WAIT_OBJECT_0) return 0u;
-      if (exit_code != 0u) {
-        // A retired fence (cleared once it passed every value, then replaced by a new set) needs no rescue. A newer
-        // request on the same fence doesn't mean the older wait passed: the signal process answers every request up to
-        // the newest. A stopped watcher acts on no request, which may already be the next device's.
-        const std::shared_lock lock(host_watch.mutex);
-        if (WaitForSingleObject(watcher_stop, 0u) == WAIT_OBJECT_0 || host_watch.awaited_value == 0u || host_watch.generation != generation) return 0u;
-        if (host_watch.awaited_value != awaited_value) {
-          awaited_value = host_watch.awaited_value;
-          command_line = signal_command_line();
-        }
-      }
-    }
-    return 0u;
-  }
-}
-
 // The host answers before its fence signal runs on the GPU. S_OK once the fence has reached `value` (within `timeout`
-// ms), else the timeout or the error that stopped the wait: until then a host that dies leaves the game's GPU waiting,
-// and only the watcher can free it.
+// ms), else the timeout or the error that stopped the wait.
 static HRESULT WaitForFenceValue(std::uint64_t value, DWORD timeout) {
   if (host_link.fence == nullptr || host_link.fence->GetCompletedValue() >= value) return S_OK;
   HANDLE completed_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -298,8 +189,8 @@ static std::string HostFailure(std::string_view otherwise) {
 }
 
 // Reads the host's answer to the pending request (waiting at most `timeout` ms). False when the host did not answer or
-// did not evaluate the frame: anti-aliasing is then off, and a host that hangs is ended so the watcher frees the game's GPU.
-static bool ReadHostAnswer(DWORD timeout) {
+// did not evaluate the frame: anti-aliasing is then off, and a host that did not answer is ended.
+[[nodiscard]] static bool ReadHostAnswer(DWORD timeout) {
   if (!host_link.pending) return true;
   host_link.pending = false;
   const auto start = std::chrono::steady_clock::now();
@@ -343,11 +234,10 @@ static bool ReadHostAnswer(DWORD timeout) {
                                            std::format(L"{}{}", SHARED_BLOCK_NAME, process_id).c_str());
     host_link.request_event = CreateEventW(nullptr, FALSE, FALSE, std::format(L"{}{}", REQUEST_EVENT_NAME, process_id).c_str());
     host_link.done_event = CreateEventW(nullptr, FALSE, FALSE, std::format(L"{}{}", DONE_EVENT_NAME, process_id).c_str());
-    host_link.watcher_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (host_link.mapping != nullptr) {
       host_link.block = static_cast<SharedBlock*>(MapViewOfFile(host_link.mapping, FILE_MAP_ALL_ACCESS, 0u, 0u, sizeof(SharedBlock)));
     }
-    if (host_link.block == nullptr || host_link.request_event == nullptr || host_link.done_event == nullptr || host_link.watcher_stop == nullptr) {
+    if (host_link.block == nullptr || host_link.request_event == nullptr || host_link.done_event == nullptr) {
       TurnOffAntiAliasing("cannot create the shared block");
       return false;
     }
@@ -368,20 +258,6 @@ static bool ReadHostAnswer(DWORD timeout) {
     CloseHandle(process_info.hThread);
     host_link.host_process = process_info.hProcess;
     host_link.host_started_tick = GetTickCount64();
-    auto watched = std::make_unique<WatchedHost>(WatchedHost{
-        .host_process = host_link.host_process,
-        .watcher_stop = host_link.watcher_stop,
-        .block = host_link.block,
-        .host_path = host_link.host_path,
-    });
-    host_link.watcher = CreateThread(nullptr, 0u, &WatchHost, watched.get(), 0u, nullptr);
-    if (host_link.watcher == nullptr) {
-      TerminateProcess(host_link.host_process, 1u);
-      TurnOffAntiAliasing("cannot start the host watcher");
-      return false;
-    }
-    // The thread owns its copies from now on.
-    watched.release();
     reshade::log::message(reshade::log::level::info, "batmanac upscaling: host started");
   }
 
@@ -408,24 +284,19 @@ static bool ReadHostAnswer(DWORD timeout) {
 
   if (host_link.width == width && host_link.height == height && host_link.upscaler == used_upscaler) return true;
 
-  // The host may still read the old textures, and the old fence is retired only once the watcher no longer has to signal
-  // it.
+  // The host may still read the old textures and signal the old fence.
   if (!ReadHostAnswer(5000u)) return false;
   if (FAILED(WaitForFenceValue(host_link.done_value, 5000u))) {
     TerminateProcess(host_link.host_process, 1u);
     TurnOffAntiAliasing("the host's last frame did not finish");
     return false;
   }
-  {
-    // The old fence passed every value the game waits on: nothing to rescue if the host exits now.
-    const std::unique_lock lock(host_watch.mutex);
-    host_watch.awaited_value = 0u;
-  }
   ReleaseSharedTextures();
   ID3D11Device* device = nullptr;
   context->GetDevice(&device);
   constexpr std::array<DXGI_FORMAT, SHARED_TEXTURE_COUNT> FORMATS = {
-      DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT};
+      DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+      DXGI_FORMAT_R8_UNORM};
   const std::uint32_t generation = host_link.block->texture_generation + 1u;
   bool created = true;
   for (std::uint32_t i = 0u; i < SHARED_TEXTURE_COUNT && created; ++i) {
@@ -454,8 +325,10 @@ static bool ReadHostAnswer(DWORD timeout) {
             && SUCCEEDED(device->CreateUnorderedAccessView(host_link.textures[static_cast<std::uint32_t>(SharedTexture::DEPTH)], nullptr, &host_link.depth_uav))
             && SUCCEEDED(device->CreateUnorderedAccessView(host_link.textures[static_cast<std::uint32_t>(SharedTexture::MOTION_VECTORS)], nullptr, &host_link.motion_vector_uav))
             && SUCCEEDED(device->CreateUnorderedAccessView(host_link.textures[static_cast<std::uint32_t>(SharedTexture::BIAS_CURRENT_COLOR_MASK)], nullptr, &host_link.bias_mask_uav))
-            && SUCCEEDED(device->CreateShaderResourceView(host_link.textures[static_cast<std::uint32_t>(SharedTexture::OUTPUT)], nullptr, &host_link.output_srv));
-  // The fence, shared by name (the watcher's signalling process opens it so) and duplicated into the host.
+            && SUCCEEDED(device->CreateShaderResourceView(host_link.textures[static_cast<std::uint32_t>(SharedTexture::OUTPUT)], nullptr, &host_link.output_srv))
+            && SUCCEEDED(device->CreateUnorderedAccessView(host_link.textures[static_cast<std::uint32_t>(SharedTexture::TRANSPARENCY_AND_COMPOSITION)], nullptr,
+                                                           &host_link.transparency_composition_uav));
+  // The fence, shared by name (the host's FSR device opens it so) and duplicated into the host.
   ID3D11Device5* device5 = nullptr;
   HANDLE host_fence_handle = nullptr;
   created = created && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&device5)))
@@ -493,7 +366,7 @@ static bool ReadHostAnswer(DWORD timeout) {
 // waits for it, since the host then creates its DLSS feature. False when the exchange failed; the scene then stays as
 // the game drew it.
 template <typename Prepare, typename Composite>
-static bool RunUpscaler(const ViewMatrices& view, bool history_valid, const Prepare& prepare, const Composite& composite) {
+[[nodiscard]] static bool RunUpscaler(const ViewMatrices& view, bool history_valid, const Prepare& prepare, const Composite& composite) {
   constexpr DWORD ANSWER_TIMEOUT_MILLISECONDS = 5000u;
   if (!ReadHostAnswer(ANSWER_TIMEOUT_MILLISECONDS)) return false;
   const bool steady = host_link.steady && (host_link.upscaler != static_cast<float>(Upscaler::DLSS) || host_link.steady_preset == dlss_preset);
@@ -518,16 +391,10 @@ static bool RunUpscaler(const ViewMatrices& view, bool history_valid, const Prep
   host_link.block->preset = static_cast<std::uint32_t>(dlss_preset);
   host_link.block->request_value = request_value;
   ++host_link.block->frame;
-  {
-    const std::unique_lock lock(host_watch.mutex);
-    host_watch.awaited_value = request_value + 1u;
-    host_watch.generation = host_link.block->texture_generation;
-    host_watch.requested_tick = GetTickCount64();
-  }
   host_link.pending = true;
   host_link.steady_preset = dlss_preset;
   SetEvent(host_link.request_event);
-  // A host that exited before the request was published may have been seen by the watcher too early: no GPU wait then.
+  // A host that has exited answers no request: no GPU wait then.
   if (WaitForSingleObject(host_link.host_process, 0u) == WAIT_OBJECT_0) {
     host_link.pending = false;
     TurnOffAntiAliasing(HostFailure("the host exited"));
@@ -538,7 +405,6 @@ static bool RunUpscaler(const ViewMatrices& view, bool history_valid, const Prep
     TurnOffAntiAliasing("cannot wait for the host");
     return false;
   }
-  host_link.gpu_waited_value = request_value + 1u;
   composite();
   return true;
 }

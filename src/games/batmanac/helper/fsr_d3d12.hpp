@@ -94,7 +94,7 @@ struct FsrUpscaler {
   }
 
   // The device on the game's adapter and FSR's loader from `folder`.
-  bool Start(IDXGIAdapter1* adapter, const std::filesystem::path& folder) {
+  [[nodiscard]] bool Start(IDXGIAdapter1* adapter, const std::filesystem::path& folder) {
 #if defined(BATMANAC_FSR_SDK)
     // Loaded once per process: FSR's restarts reuse it. Searched for in System32 only, not in the game's folder, which
     // may hold another d3d12.dll.
@@ -153,7 +153,7 @@ struct FsrUpscaler {
   }
 
   // Opens a generation's textures and fence by name and makes FSR's context for its size; the previous ones must be idle.
-  bool Open(DWORD game_process_id, const SharedBlock& block) {
+  [[nodiscard]] bool Open(DWORD game_process_id, const SharedBlock& block) {
 #if defined(BATMANAC_FSR_SDK)
     CloseShared();
     auto open = [&](const std::wstring& name, auto** object) {
@@ -209,7 +209,7 @@ struct FsrUpscaler {
 
   // One request: `evaluated` says whether FSR ran. False when the add-on's value could not be waited for or signalled
   // (no answer); otherwise it is signalled, also when FSR did not run.
-  bool Evaluate(const SharedBlock& block, bool* evaluated) {
+  [[nodiscard]] bool Evaluate(const SharedBlock& block, bool* evaluated) {
     *evaluated = false;
 #if defined(BATMANAC_FSR_SDK)
     Slot& slot = slots[next_slot];
@@ -223,8 +223,8 @@ struct FsrUpscaler {
       Fail("cannot reset FSR's command list", list_result);
     } else {
       // D3D11's shared textures are in the common state between the two devices.
-      constexpr std::array<SharedTexture, 5> USED = {SharedTexture::COLOR, SharedTexture::DEPTH, SharedTexture::MOTION_VECTORS, SharedTexture::BIAS_CURRENT_COLOR_MASK,
-                                                     SharedTexture::OUTPUT};
+      constexpr std::array<SharedTexture, 6> USED = {SharedTexture::COLOR, SharedTexture::DEPTH, SharedTexture::MOTION_VECTORS, SharedTexture::BIAS_CURRENT_COLOR_MASK,
+                                                     SharedTexture::TRANSPARENCY_AND_COMPOSITION, SharedTexture::OUTPUT};
       std::array<D3D12_RESOURCE_BARRIER, USED.size()> barriers = {};
       for (std::uint32_t i = 0u; i < USED.size(); ++i) {
         barriers[i] = {
@@ -248,6 +248,9 @@ struct FsrUpscaler {
           // Moving meshes without motion of their own (a mesh's first frames, a rope whose vertex count changes): FSR relies
           // on the current frame there instead of reprojecting history with the camera's motion.
           .reactive = ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::BIAS_CURRENT_COLOR_MASK)], FFX_API_RESOURCE_STATE_COMPUTE_READ),
+          // Translucent effects: FSR keeps their history there, clamped tighter and without its locks.
+          .transparencyAndComposition =
+              ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::TRANSPARENCY_AND_COMPOSITION)], FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .output = ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::OUTPUT)], FFX_API_RESOURCE_STATE_UNORDERED_ACCESS),
           // FSR takes the image's shift as it is.
           .jitterOffset = {.x = block.jitter_x, .y = block.jitter_y},
@@ -280,7 +283,6 @@ struct FsrUpscaler {
         history_reset = false;
       }
     }
-    // A failed wait or signal leaves the game's GPU to the add-on's watcher once the helper exits.
     HRESULT result = queue->Wait(shared_fence, block.request_value);
     if (SUCCEEDED(result) && recorded) {
       ID3D12CommandList* list = slot.list;

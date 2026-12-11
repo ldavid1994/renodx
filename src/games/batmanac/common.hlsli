@@ -2,73 +2,103 @@
 #define SRC_GAMES_BATMANAC_COMMON_HLSLI_
 
 #include "./shared.h"
+#include "./prism.hlsl"
 
-// Hue Clip (PsychoV-30): bends hue before the LUT lookup as the original's per-channel clip did. Preserves signs and
-// magnitude endpoints, transfers only Neutwo's per-channel positions, not its whitening, then restores the luminance.
-// Clip bend by ShortFuse.
-float3 ApplyHueClip(float3 color) {
-  if (RENODX_TONE_MAP_TYPE != CUSTOM_TONE_MAP_TYPE_PSYCHOV30) return color;
-  const float3 magnitude = abs(color);
-  const float3 reference = renodx::tonemap::neutwo::PerChannel(magnitude);
-  const float reference_min = renodx::math::Min(reference);
-  const float reference_range = renodx::math::Max(reference) - reference_min;
-  const bool neutral = reference_range == 0.f;
-  float3 transferred = renodx::math::Rescale(reference - reference_min, 0.f,
-      renodx::math::Select(neutral, 1.f, reference_range),
-      renodx::math::Min(magnitude), renodx::math::Max(magnitude));
-  transferred = renodx::math::CopySign(transferred, color);
-  transferred = renodx::math::Select(neutral, color, transferred);
-  // Sky blue (blue > green > red) bends twice as far, toward cyan, as the original's clip turned it; fire and the
-  // other channel orders keep the slider's strength.
-  const bool sky_blue = color.b >= color.g && color.g >= color.r;
-  float3 bent = lerp(color, transferred, saturate(CUSTOM_HUE_CLIP * (sky_blue ? 2.f : 1.f)));
-  const float original_y = renodx::color::y::from::BT709(color);
-  const float bent_y = renodx::color::y::from::BT709(bent);
-  return (original_y > 0.f && bent_y > 0.f) ? bent * (original_y / bent_y) : color;
-}
+// Prism formation matrices from Jon's Prism Primary Tool: BT.709 reference, D65, red / green / blue reach 0.87 / 0.835 /
+// 0.9025 and hue offsets 2.85 / -2.85 / -2.2 degrees.
+static const float3x3 PRISM_INSET = {
+  0.837994375f, 0.121985708f, 0.040019924f,
+  0.053515674f, 0.840078424f, 0.106405900f,
+  0.027223711f, 0.062720803f, 0.910055471f
+};
+static const float3x3 PRISM_INSET_TO_XYZ = {
+  0.465447028f, 0.347827434f, 0.137181465f,
+  0.201971916f, 0.823916833f, -0.025888749f,
+  -0.014885053f, 0.066597872f, 1.037344947f
+};
+static const float3x3 PRISM_OUTSET = {
+  1.205413449f, -0.172584036f, -0.032829421f,
+  -0.072857369f, 1.211279154f, -0.138421785f,
+  -0.031037839f, -0.078318328f, 1.109356184f
+};
 
 // Emissive flame sheets author their cool (edge) color above SDR white but their hot (core) color at it, darkening the
-// core once nothing clips. Raises a dimmer hot color, hue kept, to the cool color's luminance.
+// core once nothing clips. Outside Vanilla a dimmer hot color is raised, hue kept, by the cool color's luminance above
+// white; cool colors at or below white keep the game's colors.
 float3 MatchHotLuminance(float3 cool_color, float3 hot_color) {
   if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) return hot_color;
   const float cool_luminance = renodx::color::y::from::BT709(cool_color);
   const float hot_luminance = renodx::color::y::from::BT709(hot_color);
-  if (cool_luminance <= 1.f || hot_luminance <= 0.f) return hot_color;
-  return hot_color * max(1.f, cool_luminance / hot_luminance);
+  if (hot_luminance <= 0.f) return hot_color;
+  const float target_luminance = max(hot_luminance, cool_luminance - max(0.f, 1.f - hot_luminance));
+  return hot_color * (target_luminance / hot_luminance);
 }
 
-// Glows clamp their color at 1 though their particle colors go far above it: outside Vanilla the part above 1 rolls off
-// toward GLOW_CEILING instead, and 0 to 1 is unchanged.
-static const float GLOW_CEILING = 4.f;
+// Green / red (linear) of each flipbook fire texture just below its red ceiling; the torch and Exp-test4_16 values are
+// softened so stacked torch layers keep their color and the explosion stays orange instead of salmon.
+static const float EXPLOSION_GREEN_RATIO = 0.25f;      // Exp-test4_16 explosion
+static const float EXPLOSION_SET_GREEN_RATIO = 0.22f;   // Exp-test, Exp-test4, museum and theatre explosions
+static const float FLAMES_GREEN_RATIO = 0.4f;           // Flames_Upright, Low_Flames
+static const float EXPLOSION_ANIM_GREEN_RATIO = 0.36f;  // fx_Explosion2Big
+static const float TORCH_GREEN_RATIO = 0.2f;            // Torch_RGB
+static const float FIRE_GREEN_RATIO = 0.3f;             // Flaming_Torch_RGB, Low_Flames
+
+// 8-bit flipbook fire textures store red at 1 over their bright body while green keeps rising. Outside Vanilla, red
+// there is rebuilt from green at the texture's green / red ratio below 1; texels with blue (white, grey) keep theirs.
+float3 RebuildClippedRed(float3 texel, float green_ratio) {
+  if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) return texel;
+  const float flame = smoothstep(0.9f, 1.f, texel.r) * (1.f - smoothstep(0.1f, 0.3f, texel.b));
+  texel.r = lerp(texel.r, max(texel.r, texel.g / green_ratio), flame);
+  return texel;
+}
+
+// A green-heavy particle color over a yellow fire texture, which the original's clip turned yellow once its layers
+// summed past white. Outside Vanilla the color takes the hue it has with green no higher than red (OKLab hue).
+float3 YellowFireHue(float3 color) {
+  if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) return color;
+  color = max(0.f, color);
+  return renodx::color::correct::HueOKLab(color, float3(color.r, min(color.g, color.r), color.b));
+}
+
+// Glows and reflections clamp their color at 1 though their inputs go far above it: the clamp at 1 applies in Vanilla
+// only.
 float3 ClampGlow(float3 color) {
   if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) return saturate(color);
-  return renodx::tonemap::ExponentialRollOff(max(0.f, color), 1.f, GLOW_CEILING);
+  return max(0.f, color);
 }
 
 // Renders a pass's encoded output: decoded as sRGB, as Vanilla does; Gamma Correction then shows it as a 2.2 display
-// would. PsychoV-30 tone maps it and None grades it; Vanilla's clip at white is done by the passes themselves.
+// would. Prism tone maps and grades it; None applies Exposure only. Vanilla's clip at white is done by the passes
+// themselves.
 float3 RenderEncoded(float3 encoded) {
   float3 color = renodx::color::srgb::DecodeSafe(encoded);
   [branch]
-  if (RENODX_TONE_MAP_TYPE == CUSTOM_TONE_MAP_TYPE_PSYCHOV30) {
+  if (RENODX_TONE_MAP_TYPE == CUSTOM_TONE_MAP_TYPE_PRISM) {
     float peak = max(1.f, RENODX_PEAK_WHITE_NITS / RENODX_DIFFUSE_WHITE_NITS);
     if (RENODX_GAMMA_CORRECTION == renodx::draw::GAMMA_CORRECTION_GAMMA_2_2) {
       peak = renodx::color::correct::Gamma(peak, true, 2.2f);
     }
-    // Compression above PsychoV-30's own default of 1 keeps the toe nearer the identity below white; how near depends
-    // on peak (the toe steepens as anchor / peak grows).
-    color = renodx::tonemap::psychov::psychotm_test30(
-        color, peak,
-        RENODX_TONE_MAP_EXPOSURE, RENODX_TONE_MAP_HIGHLIGHTS, RENODX_TONE_MAP_SHADOWS, RENODX_TONE_MAP_CONTRAST,
-        RENODX_TONE_MAP_SATURATION,
-        1.f, 100.f, 1.f, 1.f, 0,  // placeholders: bleaching, clip point, hue restore, response power, white curve
-        1.f,                      // cone response: the game has no tone curve around the anchor
-        0.18f, 0.18f,             // input and output anchors: midgray
-        1.f, 1,                   // gamut compression, BT.2020 target (HDR10 output only)
-        1.f,                      // placeholder: adaptive normalization
-        CUSTOM_PSYCHOV_COMPRESSION);
+    renodx::tonemap::prism::Config prism_config = renodx::tonemap::prism::config::CreateResolved(
+        peak, 0.18f, 0.18f, PRISM_INSET, PRISM_OUTSET, PRISM_INSET_TO_XYZ);
+    prism_config.highlight_intensity = RENODX_TONE_MAP_HIGHLIGHTS;
+    prism_config.shadow_brightness = RENODX_TONE_MAP_SHADOWS;
+    prism_config.contrast = RENODX_TONE_MAP_CONTRAST;
+    prism_config.saturation = RENODX_TONE_MAP_SATURATION;
+    prism_config.highlight_definition = CUSTOM_HIGHLIGHT_DEFINITION;
+    prism_config.shadow_softness = CUSTOM_SHADOW_SOFTNESS;
+    prism_config.deep_shadow = CUSTOM_DEEP_SHADOW;
+    prism_config.highlight_saturation = CUSTOM_HIGHLIGHT_SATURATION;
+    prism_config.blowout = CUSTOM_BLOWOUT;
+    prism_config.shoulder_mode = renodx::tonemap::prism::SHOUDER_CINFINITY_ROLLOFF;
+    prism_config.gamut_compression_mode = renodx::tonemap::prism::GAMUT_CLIP_BT2020;
+    color = renodx::tonemap::prism::BT709(color * RENODX_TONE_MAP_EXPOSURE, prism_config);
   } else if (RENODX_TONE_MAP_TYPE != renodx::draw::TONE_MAP_TYPE_VANILLA) {
-    color = renodx::draw::ToneMapPass(color);
+    renodx::draw::Config draw_config = renodx::draw::BuildConfig();
+    draw_config.tone_map_highlights = 1.f;
+    draw_config.tone_map_shadows = 1.f;
+    draw_config.tone_map_contrast = 1.f;
+    draw_config.tone_map_saturation = 1.f;
+    color = renodx::draw::ToneMapPass(color, draw_config);
   }
   return renodx::draw::RenderIntermediatePass(color);
 }

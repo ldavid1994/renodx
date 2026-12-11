@@ -1,5 +1,5 @@
 // Detective-mode final pass 0xC1C294D3: saturate(lerp(scene * tint, color, fade)), then pow(cb0[2].x).
-// The HDR tone mappers drop the saturate; under PsychoV-30, Hue Clip emulates its hue bend.
+// The HDR tone mappers drop the saturate.
 
 #include "../common.hlsli"
 
@@ -25,5 +25,5 @@ void main(
   }
 
   // max(0) keeps negatives out of pow, as the original's saturate did.
-  o0.rgb = RenderEncoded(pow(ApplyHueClip(max(0, untonemapped)), cb0[2].x));
+  o0.rgb = RenderEncoded(pow(max(0, untonemapped), cb0[2].x));
 }

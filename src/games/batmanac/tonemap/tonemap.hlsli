@@ -49,9 +49,8 @@ float4 GradeAndRender(float3 untonemapped, float3 bloom, Texture2D<float4> lut, 
     return float4(RenderEncoded(graded_encoded), dot(graded_encoded, float3(0.299f, 0.587f, 0.114f)));
   } else {
     // Rolled off and scaled back in linear; only the LUT's input and output are 2.2-encoded.
-    float3 clipped = ApplyHueClip(untonemapped);
-    float sdr_scale = renodx::tonemap::c_infinity_rolloff::ComputeMaxChannelScale(clipped, 1.f, BRIDGE_ANCHOR);
-    float3 sdr = saturate(renodx::color::gamma::Encode(clipped * sdr_scale, 2.2f));
+    float sdr_scale = renodx::tonemap::c_infinity_rolloff::ComputeMaxChannelScale(untonemapped, 1.f, BRIDGE_ANCHOR);
+    float3 sdr = saturate(renodx::color::gamma::Encode(untonemapped * sdr_scale, 2.2f));
     float3 graded_sdr_linear = lerp(renodx::color::gamma::Decode(sdr, 2.2f),
                                     renodx::color::gamma::DecodeSafe(SampleLut(lut, lut_sampler, sdr), 2.2f),
                                     RENODX_COLOR_GRADE_STRENGTH);

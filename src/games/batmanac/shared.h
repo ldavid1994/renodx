@@ -14,23 +14,22 @@ struct ShaderInjectData {
   float tone_map_shadows;
   float tone_map_contrast;
   float tone_map_saturation;
+  float tone_map_highlight_definition;
+  float tone_map_shadow_softness;
+  float tone_map_deep_shadow;
+  float tone_map_highlight_saturation;
+  float tone_map_blowout;
   float gamma_correction;
   float custom_bloom;
   float custom_dof;
-  float custom_hue_clip;
-  float custom_psychov_compression;
   float custom_dlaa_debug_view;
 };
 
-#define CUSTOM_TONE_MAP_TYPE_PSYCHOV30 4.f
+#define CUSTOM_TONE_MAP_TYPE_PRISM 4.f
 // Debug view that hands the upscaler the motion without the camera's, for the upscaler's own debug overlay.
 #define CUSTOM_DLAA_DEBUG_VIEW_UPSCALER_TRACKED_MOTION 7.f
 // Clear value of the character motion texture where no motion was captured.
 #define CHARACTER_MOTION_UNKNOWN 32768.f
-// Size of the target that holds a tessellated draw's patch factors, patch i at (i % width, i / width); the width is a
-// power of two.
-#define TESSELLATION_FACTOR_TARGET_WIDTH  1024
-#define TESSELLATION_FACTOR_TARGET_HEIGHT 128
 
 #ifndef __cplusplus
 #if ((__SHADER_TARGET_MAJOR == 5 && __SHADER_TARGET_MINOR >= 1) || __SHADER_TARGET_MAJOR >= 6)
@@ -54,8 +53,11 @@ cbuffer shader_injection : register(b13) {
 #define RENODX_COLOR_GRADE_STRENGTH shader_injection.color_grade_strength
 #define CUSTOM_BLOOM                shader_injection.custom_bloom
 #define CUSTOM_DOF                  shader_injection.custom_dof
-#define CUSTOM_HUE_CLIP             shader_injection.custom_hue_clip
-#define CUSTOM_PSYCHOV_COMPRESSION  shader_injection.custom_psychov_compression
+#define CUSTOM_HIGHLIGHT_DEFINITION shader_injection.tone_map_highlight_definition
+#define CUSTOM_SHADOW_SOFTNESS      shader_injection.tone_map_shadow_softness
+#define CUSTOM_DEEP_SHADOW          shader_injection.tone_map_deep_shadow
+#define CUSTOM_HIGHLIGHT_SATURATION shader_injection.tone_map_highlight_saturation
+#define CUSTOM_BLOWOUT              shader_injection.tone_map_blowout
 #define CUSTOM_DLAA_DEBUG_VIEW      shader_injection.custom_dlaa_debug_view
 
 // No peak clamp in the tone map pass (the swap chain proxy scales down colors whose largest channel exceeds Peak

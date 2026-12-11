@@ -65,63 +65,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
   std::array<wchar_t, MAX_PATH> executable_path = {};
   GetModuleFileNameW(nullptr, executable_path.data(), static_cast<DWORD>(executable_path.size()));
   const std::filesystem::path host_folder = std::filesystem::path(executable_path.data()).parent_path();
-  constexpr std::wstring_view SIGNAL_COMMAND = L"signal ";
-  // "signal <game process id> <generation> <awaited value> <adapter LUID low> <adapter LUID high>": started by the add-on
-  // when the host stopped after a request. Opens the shared fence by name on a D3D12 device, which can signal from the CPU
-  // (a D3D11 device cannot). Each odd value is a request the game signaled; it is answered with the next even value until
-  // the fence reaches the awaited value. Answering only requests that already landed keeps the game's later signals from
-  // moving the fence backwards.
-  if (std::wstring_view(command_line).starts_with(SIGNAL_COMMAND)) {
-    log_file.open(host_folder / L"renodx-batmanac-dlaa-host64.log", std::ios::app);
-    wchar_t* next = nullptr;
-    const auto game_process_id = static_cast<DWORD>(std::wcstoul(command_line + SIGNAL_COMMAND.size(), &next, 10));
-    const auto generation = static_cast<std::uint32_t>(std::wcstoul(next, &next, 10));
-    const std::uint64_t awaited_value = std::wcstoull(next, &next, 10);
-    const auto luid_low = static_cast<std::uint32_t>(std::wcstoul(next, &next, 10));
-    const auto luid_high = static_cast<std::int32_t>(std::wcstol(next, &next, 10));
-    HMODULE d3d12 = LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    auto* create_device = (d3d12 != nullptr ? reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(GetProcAddress(d3d12, "D3D12CreateDevice")) : nullptr);
-    IDXGIAdapter1* adapter = find_adapter(luid_low, luid_high);
-    ID3D12Device* device = nullptr;
-    HANDLE handle = nullptr;
-    ID3D12Fence* fence = nullptr;
-    HANDLE changed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    bool signalled = changed != nullptr && create_device != nullptr && adapter != nullptr && SUCCEEDED(create_device(adapter, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))
-                     && SUCCEEDED(device->OpenSharedHandleByName(std::format(L"{}{}_{}", batmanac::upscaling::SHARED_FENCE_NAME_PREFIX, game_process_id, generation).c_str(),
-                                                                 GENERIC_ALL, &handle))
-                     && SUCCEEDED(device->OpenSharedHandle(handle, IID_PPV_ARGS(&fence)));
-    if (signalled) {
-      const std::uint64_t deadline = GetTickCount64() + 10000u;
-      std::uint64_t completed = fence->GetCompletedValue();
-      while (completed < awaited_value && GetTickCount64() < deadline) {
-        if ((completed & 1u) != 0u) {
-          if (FAILED(fence->Signal(completed + 1u))) break;
-        } else if (SUCCEEDED(fence->SetEventOnCompletion(completed + 1u, changed))) {
-          // The game's next request signal has not landed yet.
-          WaitForSingleObject(changed, 100u);
-        }
-        completed = fence->GetCompletedValue();
-      }
-      signalled = completed >= awaited_value;
-    }
-    Log(std::format("signal up to {} for process {}: {}", awaited_value, game_process_id, signalled ? "done" : "failed"));
-    if (changed != nullptr) {
-      CloseHandle(changed);
-    }
-    if (fence != nullptr) {
-      fence->Release();
-    }
-    if (handle != nullptr) {
-      CloseHandle(handle);
-    }
-    if (device != nullptr) {
-      device->Release();
-    }
-    if (adapter != nullptr) {
-      adapter->Release();
-    }
-    return signalled ? 0 : 1;
-  }
   const DWORD game_process_id = std::wcstoul(command_line, nullptr, 10);
   log_file.open(host_folder / L"renodx-batmanac-dlaa-host64.log", std::ios::trunc);
   Log(std::format("Upscaler host for process {}", game_process_id));
@@ -287,7 +230,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
     SetEvent(done_event);
   };
   // Signals the value after the request's, failed or not, so the game's GPU never waits for a frame that will not come.
-  // False when the signal failed: the host then stops and the add-on frees its GPU.
+  // False when the signal failed: the host then stops.
   auto answer = [&]() {
     if (const HRESULT result = context4->Signal(fence, block->request_value + 1u); FAILED(result)) {
       fail("cannot signal the add-on", result);
@@ -322,8 +265,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
     // only once it finished.
     if (feature != nullptr && (new_generation || block->preset != created_preset)) {
       if (const HRESULT idle_result = wait_for_d3d11_idle(); idle_result != S_OK) {
-        // Releasing the feature now could fault in the driver: the host ends without cleanup, and the add-on's watcher
-        // answers the game's requests.
+        // Releasing the feature now could fault in the driver: the host ends without cleanup.
         fail("the previous frame did not finish", idle_result);
         return 1;
       }
@@ -361,7 +303,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
         opened = opened && fsr.Open(game_process_id, *block);
         if (!opened) {
           fail((fsr.failure.empty() ? "the game's adapter was not found" : fsr.failure), fsr.failure_code);
-          // A failed wait gives no answer: the host stops and the add-on's watcher answers in order.
+          // A failed wait gives no answer: the host stops.
           if (SUCCEEDED(context4->Wait(fence, block->request_value))) {
             answer();
           }
@@ -389,7 +331,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
       fsr.CloseShared();
     }
     // The add-on's inputs are written once its value is signalled; every answer after this is ordered behind it. A failed
-    // wait gives no answer: the host stops and the add-on's watcher answers in order.
+    // wait gives no answer: the host stops.
     if (const HRESULT result = context4->Wait(fence, block->request_value); FAILED(result)) {
       fail("cannot wait for the add-on", result);
       break;
