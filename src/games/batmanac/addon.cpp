@@ -356,7 +356,7 @@ renodx::utils::settings::Settings settings = {
     },
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
-        .label = std::string("Build: ") + renodx::utils::date::ISO_DATE_TIME,
+        .label = "Version: 1.8 (" + std::string(renodx::utils::date::ISO_DATE) + ")",
         .section = "About",
     },
 };
