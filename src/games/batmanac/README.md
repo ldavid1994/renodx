@@ -7,7 +7,7 @@ HDR10 and native-resolution DLAA / FSR anti-aliasing for the **Steam GOTY** rele
 
 ## Installation
 
-1. Extract `renodx-batmanac.addon32`, `renodx-batmanac-dlaa-host64.exe`, and the two AMD FSR DLLs (`amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll`) into `Binaries\Win32\` next to `BatmanAC.exe`.
+1. Extract `renodx-batmanac.addon32` and `renodx-batmanac-dlaa-host64.exe` from `renodx-batmanac.zip` (it holds the add-on and helper only) into `Binaries\Win32\` next to `BatmanAC.exe`. **For AMD FSR:** grab `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from AMD's FidelityFX SDK v2.4.0 (not bundled, just like `nvngx_dlss.dll` for DLAA) and place them in `Binaries\Win32\` too.
 2. **For NVIDIA DLAA (optional):** Place `nvngx_dlss.dll` (DLSS 310 or newer, not bundled due to NVIDIA's license) into `Binaries\Win32\`. Without it, or on non-RTX GPUs, the mod automatically falls back to FSR.
 3. **Recommended launcher settings:**
    - **DirectX 11 Features:** On (DX9 is unsupported).
