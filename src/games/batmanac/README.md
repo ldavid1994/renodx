@@ -45,6 +45,7 @@ Because DLSS and FSR 3.1/4 only ship as 64-bit DLLs while `BatmanAC.exe` is 32-b
 - **Anti-Aliasing:** Off by default. **Upscaling Method** selects `DLAA` (RTX + `nvngx_dlss.dll`) or `FSR` (FSR 4 where supported, FSR 3.1 elsewhere, requires D3D12 FL 12_0).
   - **DLAA Preset:** `K` (default, steadiest on thin geometry/grates), `L` / `M` (less trailing on fog/beams/flares, more shimmer on thin edges).
   - **FSR Sharpening / Sharpness:** Built-in RCAS pass (default On, `80`).
+- **Motion Blur** (with Anti-Aliasing on): `Off` (default), `Object Only` (characters and other draws with motion of their own, not the camera), or `Camera + Object`. McGuire/Guertin reconstruction filter on the anti-aliased HDR image, from the same motion vectors and depth the upscaler gets. **Strength** is the shutter angle (`50` = 180°), **Quality** the taps per pixel (`Low (9)`, `Medium (15)` default, `High (21)`). Turn the game's own Motion Blur off in the launcher.
 - **Upscaler Status:** Displays the active upscaler and DLL version, or explains why anti-aliasing was disabled.
 
 ## Known Limitations

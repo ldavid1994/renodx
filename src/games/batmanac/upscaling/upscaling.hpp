@@ -54,6 +54,7 @@
 #include "./upscaling_particles.hpp"
 #include "./upscaling_ocean.hpp"
 #include "./upscaling_motion.hpp"
+#include "./upscaling_motion_blur.hpp"
 #include "./upscaling_resolve.hpp"
 #include "./upscaling_passes.hpp"
 #include "./upscaling_hooks.hpp"
@@ -1066,6 +1067,13 @@ static void OnDestroyDevice(reshade::api::device* device) {
   if (resolve_state.prepare_pipeline.handle != 0u) {
     device->destroy_pipeline(resolve_state.prepare_pipeline);
   }
+  for (const reshade::api::pipeline pipeline : {motion_blur.tile_max_pipeline, motion_blur.neighbor_max_pipeline, motion_blur.gather_pipeline}) {
+    if (pipeline.handle != 0u) {
+      device->destroy_pipeline(pipeline);
+    }
+  }
+  // Also ends a creation failure's hold: the next device tries again.
+  motion_blur = {};
   auto release = [](auto** object) {
     if (*object != nullptr) {
       (*object)->Release();

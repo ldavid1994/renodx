@@ -12,6 +12,7 @@
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <shared_mutex>
@@ -81,6 +82,19 @@ struct ComputeTarget {
   reshade::api::resource_view uav = {0};
   reshade::api::resource_view rtv = {0};
 };
+
+// Destroys the target's views and texture and empties it.
+static void DestroyComputeTarget(reshade::api::device* device, ComputeTarget* target) {
+  for (const reshade::api::resource_view view : {target->srv, target->uav, target->rtv}) {
+    if (view.handle != 0u) {
+      device->destroy_resource_view(view);
+    }
+  }
+  if (target->resource.handle != 0u) {
+    device->destroy_resource(target->resource);
+  }
+  *target = {};
+}
 
 // A game draw's arguments, to issue the same draw again: in place of the game's, or with other targets and shaders.
 struct DrawArguments {

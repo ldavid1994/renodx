@@ -23,11 +23,16 @@ struct ShaderInjectData {
   float custom_bloom;
   float custom_dof;
   float custom_dlaa_debug_view;
+  float custom_motion_blur;
+  float custom_motion_blur_strength;
+  float custom_motion_blur_taps;
 };
 
 #define CUSTOM_TONE_MAP_TYPE_PRISM 4.f
 // Debug view that hands the upscaler the motion without the camera's, for the upscaler's own debug overlay.
 #define CUSTOM_DLAA_DEBUG_VIEW_UPSCALER_TRACKED_MOTION 7.f
+// Motion Blur setting: blur only the motion of draws that move on their own.
+#define CUSTOM_MOTION_BLUR_OBJECT_ONLY 1.f
 // Clear value of the character motion texture where no motion was captured.
 #define CHARACTER_MOTION_UNKNOWN 32768.f
 
@@ -59,6 +64,9 @@ cbuffer shader_injection : register(b13) {
 #define CUSTOM_HIGHLIGHT_SATURATION shader_injection.tone_map_highlight_saturation
 #define CUSTOM_BLOWOUT              shader_injection.tone_map_blowout
 #define CUSTOM_DLAA_DEBUG_VIEW      shader_injection.custom_dlaa_debug_view
+#define CUSTOM_MOTION_BLUR          shader_injection.custom_motion_blur
+#define CUSTOM_MOTION_BLUR_STRENGTH shader_injection.custom_motion_blur_strength
+#define CUSTOM_MOTION_BLUR_TAPS     shader_injection.custom_motion_blur_taps
 
 // No peak clamp in the tone map pass (the swap chain proxy scales down colors whose largest channel exceeds Peak
 // Brightness); the rest are draw.hlsl's defaults.

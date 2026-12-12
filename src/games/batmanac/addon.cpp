@@ -595,6 +595,46 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             // Also after a failure, which turns anti-aliasing off and names the reason.
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f || batmanac::upscaling::host_link.failed; },
         });
+        settings.push_back(new renodx::utils::settings::Setting{
+            .key = "MotionBlur",
+            .binding = &shader_injection.custom_motion_blur,
+            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+            .default_value = 0.f,
+            .label = "Motion Blur",
+            .section = "Motion Blur",
+            .tooltip =
+                "Object Only: blurs what moves on its own (characters, capes, combat), not the camera's motion.\n"
+                "Camera + Object: also blurs the camera's motion.\n"
+                "Turn Motion Blur off in the game's launcher.",
+            .labels = {"Off", "Object Only", "Camera + Object"},
+            // Greyed out after a failure to create its passes or textures, until the game restarts its renderer.
+            .is_enabled = []() { return !batmanac::upscaling::motion_blur.failed; },
+            .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f; },
+        });
+        settings.push_back(new renodx::utils::settings::Setting{
+            .key = "MotionBlurStrength",
+            .binding = &shader_injection.custom_motion_blur_strength,
+            .default_value = 50.f,
+            .label = "Strength",
+            .section = "Motion Blur",
+            .tooltip = "The shutter angle: 50 is a 180-degree shutter, 100 a 360-degree one.",
+            .max = 100.f,
+            .parse = [](float value) { return value * 0.01f; },
+            .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f && shader_injection.custom_motion_blur != 0.f; },
+        });
+        settings.push_back(new renodx::utils::settings::Setting{
+            .key = "MotionBlurQuality",
+            .binding = &shader_injection.custom_motion_blur_taps,
+            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+            .default_value = 1.f,
+            .label = "Quality",
+            .section = "Motion Blur",
+            .tooltip = "Samples per pixel along the motion.",
+            .labels = {"Low (9)", "Medium (15)", "High (21)"},
+            // Menu index -> taps: 9, 15, 21.
+            .parse = [](float value) { return 9.f + value * 6.f; },
+            .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f && shader_injection.custom_motion_blur != 0.f; },
+        });
 #ifndef NDEBUG
         settings.push_back(new renodx::utils::settings::Setting{
             .key = "DLAADebugView",

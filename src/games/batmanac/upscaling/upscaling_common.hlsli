@@ -1,9 +1,6 @@
-// The upscaler's input pass: the scene and the per-frame constants.
+// The per-frame constants of the upscaler's input pass and of the motion blur passes after the upscale.
 
 #include "../shared.h"
-
-// rgb: jittered scene color, a: 1 - device depth (the CPU projection's z), where the scene stores depth.
-Texture2D<float4> scene_texture : register(t0);
 
 cbuffer upscaling_constants : register(b0) {
   // A camera-relative point of the current view to the previous frame's clip space, row vectors.
@@ -26,4 +23,19 @@ cbuffer upscaling_constants : register(b0) {
   float fsr_masks;
   // 1 when the glass depth (t8) holds this frame's museum glass.
   float glass_depth_valid;
+  // The motion blur's tile size in pixels, its longest blur half-vector.
+  float motion_blur_tile_size;
 };
+
+// The camera's motion in pixels of a still point on the unjittered ray of uv at the given device depth. The view point is
+// homogeneous, (x, y, 1, 1 / view distance): distant surfaces keep their precision, and the sky becomes a point at
+// infinity. A point behind the previous camera has no previous position on screen: no motion, not reprojected.
+float2 CameraMotion(float2 unjittered_uv, float device_depth, float infinite_depth, float2 screen_size, out bool reprojected) {
+  const float2 ndc = float2(unjittered_uv.x * 2.f - 1.f, 1.f - unjittered_uv.y * 2.f);
+  const float4 view_point = float4(ndc * projection_terms.xy, 1.f, (device_depth - infinite_depth) * projection_terms.w);
+  const float4 previous_clip = mul(view_point, view_to_previous_clip);
+  const float2 previous_uv = float2(previous_clip.x, -previous_clip.y) / previous_clip.w * 0.5f + 0.5f;
+  const float2 motion = (previous_uv - unjittered_uv) * screen_size;
+  reprojected = previous_clip.w > 0.f && all(isfinite(motion));
+  return (reprojected ? motion : 0.f);
+}

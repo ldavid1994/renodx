@@ -39,6 +39,7 @@
 #include "./upscaling_samplers.hpp"
 #include "./upscaling_particles.hpp"
 #include "./upscaling_motion.hpp"
+#include "./upscaling_motion_blur.hpp"
 
 namespace batmanac::upscaling {
 
@@ -53,21 +54,10 @@ static void DestroyOutputs(reshade::api::device* device) {
   for (const std::span<ComputeTarget> targets : {std::span<ComputeTarget>(resolve_state.outputs), std::span<ComputeTarget>(resolve_state.depth_history),
                                                  std::span<ComputeTarget>(resolve_state.color_history)}) {
     for (auto& item : targets) {
-      if (item.srv.handle != 0u) {
-        device->destroy_resource_view(item.srv);
-      }
-      if (item.uav.handle != 0u) {
-        device->destroy_resource_view(item.uav);
-      }
-      if (item.rtv.handle != 0u) {
-        device->destroy_resource_view(item.rtv);
-      }
-      if (item.resource.handle != 0u) {
-        device->destroy_resource(item.resource);
-      }
-      item = {};
+      DestroyComputeTarget(device, &item);
     }
   }
+  DestroyMotionBlurTargets(device);
   resolve_state.effect_color_frame = UINT64_MAX;
   resolve_state.glass_depth_frame = UINT64_MAX;
   resolve_state.width = 0u;
@@ -459,6 +449,7 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
         }
       },
       [&]() {
+        ID3D11ShaderResourceView* const composite_input = MotionBlurredOutput(cmd_list, constants, history_valid);
         // The engine's state is saved and put back. Binding the scene as a render target unbinds it wherever it is bound as
         // an input, so the render targets are put back before the shader inputs.
         std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> saved_render_targets = {};
@@ -510,7 +501,7 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
         context->PSSetShader(resolve_state.composite_pixel_shader, nullptr, 0u);
         const bool snapshot_takes_group_one_alpha = (writes_particle_snapshot && resolve_state.group_one_copy_render == resolve_state.player_render);
         const std::array<ID3D11ShaderResourceView*, 3> composite_resources = {
-            host_link.output_srv, reinterpret_cast<ID3D11ShaderResourceView*>(depth_history_output.srv.handle),
+            composite_input, reinterpret_cast<ID3D11ShaderResourceView*>(depth_history_output.srv.handle),
             (snapshot_takes_group_one_alpha ? resolve_state.group_one_scene_srv : nullptr)};
         context->PSSetShaderResources(0u, static_cast<UINT>(composite_resources.size()), composite_resources.data());
         context->PSSetConstantBuffers(0u, 1u, &resolve_state.composite_snapshot_alpha[snapshot_takes_group_one_alpha ? 1u : 0u]);

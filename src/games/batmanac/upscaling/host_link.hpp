@@ -68,6 +68,9 @@ struct HostLink {
   ID3D11ShaderResourceView* output_srv = nullptr;
   ID3D11UnorderedAccessView* transparency_composition_uav = nullptr;
   ID3D11UnorderedAccessView* color_uav = nullptr;
+  // The motion vectors and depth as the input pass wrote them, for the motion blur after the composite's wait.
+  ID3D11ShaderResourceView* motion_vector_srv = nullptr;
+  ID3D11ShaderResourceView* depth_srv = nullptr;
   std::uint32_t width = 0u;
   std::uint32_t height = 0u;
   // The upscaler the textures were made for.
@@ -115,7 +118,7 @@ static void RunAtBoundary(const char* operation, Work&& work) noexcept {
 
 static void ReleaseSharedTextures() {
   for (IUnknown* view : std::initializer_list<IUnknown*>{host_link.color_uav, host_link.depth_uav, host_link.motion_vector_uav, host_link.bias_mask_uav, host_link.output_srv,
-                                                          host_link.transparency_composition_uav}) {
+                                                          host_link.transparency_composition_uav, host_link.motion_vector_srv, host_link.depth_srv}) {
     if (view != nullptr) {
       view->Release();
     }
@@ -126,6 +129,8 @@ static void ReleaseSharedTextures() {
   host_link.bias_mask_uav = nullptr;
   host_link.output_srv = nullptr;
   host_link.transparency_composition_uav = nullptr;
+  host_link.motion_vector_srv = nullptr;
+  host_link.depth_srv = nullptr;
   for (std::uint32_t i = 0u; i < SHARED_TEXTURE_COUNT; ++i) {
     if (host_link.textures[i] != nullptr) {
       host_link.textures[i]->Release();
@@ -327,7 +332,9 @@ static std::string HostFailure(std::string_view otherwise) {
             && SUCCEEDED(device->CreateUnorderedAccessView(host_link.textures[static_cast<std::uint32_t>(SharedTexture::BIAS_CURRENT_COLOR_MASK)], nullptr, &host_link.bias_mask_uav))
             && SUCCEEDED(device->CreateShaderResourceView(host_link.textures[static_cast<std::uint32_t>(SharedTexture::OUTPUT)], nullptr, &host_link.output_srv))
             && SUCCEEDED(device->CreateUnorderedAccessView(host_link.textures[static_cast<std::uint32_t>(SharedTexture::TRANSPARENCY_AND_COMPOSITION)], nullptr,
-                                                           &host_link.transparency_composition_uav));
+                                                           &host_link.transparency_composition_uav))
+            && SUCCEEDED(device->CreateShaderResourceView(host_link.textures[static_cast<std::uint32_t>(SharedTexture::MOTION_VECTORS)], nullptr, &host_link.motion_vector_srv))
+            && SUCCEEDED(device->CreateShaderResourceView(host_link.textures[static_cast<std::uint32_t>(SharedTexture::DEPTH)], nullptr, &host_link.depth_srv));
   // The fence, shared by name (the host's FSR device opens it so) and duplicated into the host.
   ID3D11Device5* device5 = nullptr;
   HANDLE host_fence_handle = nullptr;
