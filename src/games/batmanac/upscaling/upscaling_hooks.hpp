@@ -232,6 +232,17 @@ static void UninstallEngineHooks() {
       LogUnhookFailure("upscaling: shared vertex declarations and held bound shader states", error);
     }
   }
+  if (hbao_compute_trampoline != nullptr) {
+    try {
+      renodx::utils::detour::Uninstall(std::array{renodx::utils::detour::Function(reinterpret_cast<void**>(&hbao_compute_trampoline), &OnHbaoCompute),
+                                                  renodx::utils::detour::Function(reinterpret_cast<void**>(&hbao_apply_trampoline), &OnHbaoApply)});
+      hbao_compute_trampoline = nullptr;
+      hbao_apply_trampoline = nullptr;
+      ambient_occlusion_veto = nullptr;
+    } catch (const std::exception& error) {
+      LogUnhookFailure("CORTAO: HBAO compute and apply", error);
+    }
+  }
   if (set_instanced_mesh_parameters_trampoline != nullptr) {
     try {
       renodx::utils::detour::Uninstall(std::array{renodx::utils::detour::Function(reinterpret_cast<void**>(&set_instanced_mesh_parameters_trampoline), &OnSetInstancedMeshParameters)});
@@ -1653,6 +1664,32 @@ static void UninstallEngineHooks() {
     } catch (const std::exception& error) {
       set_instanced_mesh_parameters_trampoline = nullptr;
       std::snprintf(warning.data(), warning.size(), "batmanac: cannot hook the particle instanced mesh Set (%s); pooled mesh particles take the mask", error.what());
+      reshade::log::message(reshade::log::level::warning, warning.data());
+    }
+  }
+  // CORTAO replaces the HBAO calls inside the base pass hook: without these it stays unavailable.
+  const auto [hbao_compute, hbao_compute_count] = FindCode(HBAO_COMPUTE_PATTERN);
+  const auto [hbao_apply, hbao_apply_count] = FindCode(HBAO_APPLY_PATTERN);
+  const auto [veto, veto_count] = FindCode(AMBIENT_OCCLUSION_VETO_PATTERN);
+  if (hbao_compute_count != 1u || hbao_apply_count != 1u || veto_count != 1u) {
+    std::snprintf(warning.data(), warning.size(), "batmanac: HBAO compute, apply and ambient occlusion veto patterns found %u, %u and %u times; CORTAO unavailable",
+                  static_cast<unsigned int>(hbao_compute_count), static_cast<unsigned int>(hbao_apply_count), static_cast<unsigned int>(veto_count));
+    reshade::log::message(reshade::log::level::warning, warning.data());
+  } else {
+    hbao_compute_trampoline = reinterpret_cast<HbaoComputeFunction>(hbao_compute);
+    hbao_apply_trampoline = reinterpret_cast<HbaoApplyFunction>(hbao_apply);
+    try {
+      renodx::utils::detour::Install(std::array{renodx::utils::detour::Function(reinterpret_cast<void**>(&hbao_compute_trampoline), &OnHbaoCompute),
+                                                renodx::utils::detour::Function(reinterpret_cast<void**>(&hbao_apply_trampoline), &OnHbaoApply)});
+      ambient_occlusion_veto = reinterpret_cast<AmbientOcclusionVetoFunction>(veto);
+      std::snprintf(warning.data(), warning.size(), "batmanac: HBAO compute and apply hooked at 0x%08X and 0x%08X, ambient occlusion veto at 0x%08X",
+                    static_cast<unsigned int>(reinterpret_cast<std::uintptr_t>(hbao_compute)), static_cast<unsigned int>(reinterpret_cast<std::uintptr_t>(hbao_apply)),
+                    static_cast<unsigned int>(reinterpret_cast<std::uintptr_t>(veto)));
+      reshade::log::message(reshade::log::level::info, warning.data());
+    } catch (const std::exception& error) {
+      hbao_compute_trampoline = nullptr;
+      hbao_apply_trampoline = nullptr;
+      std::snprintf(warning.data(), warning.size(), "batmanac: cannot hook the HBAO compute and apply (%s); CORTAO unavailable", error.what());
       reshade::log::message(reshade::log::level::warning, warning.data());
     }
   }

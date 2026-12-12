@@ -26,6 +26,9 @@ struct ShaderInjectData {
   float custom_motion_blur;
   float custom_motion_blur_strength;
   float custom_motion_blur_taps;
+  float custom_ambient_occlusion;
+  float custom_ambient_occlusion_quality;
+  float custom_ambient_occlusion_strength;
 };
 
 #define CUSTOM_TONE_MAP_TYPE_PRISM 4.f
@@ -67,6 +70,9 @@ cbuffer shader_injection : register(b13) {
 #define CUSTOM_MOTION_BLUR          shader_injection.custom_motion_blur
 #define CUSTOM_MOTION_BLUR_STRENGTH shader_injection.custom_motion_blur_strength
 #define CUSTOM_MOTION_BLUR_TAPS     shader_injection.custom_motion_blur_taps
+#define CUSTOM_AMBIENT_OCCLUSION          shader_injection.custom_ambient_occlusion
+#define CUSTOM_AMBIENT_OCCLUSION_QUALITY  shader_injection.custom_ambient_occlusion_quality
+#define CUSTOM_AMBIENT_OCCLUSION_STRENGTH shader_injection.custom_ambient_occlusion_strength
 
 // No peak clamp in the tone map pass (the swap chain proxy scales down colors whose largest channel exceeds Peak
 // Brightness); the rest are draw.hlsl's defaults.

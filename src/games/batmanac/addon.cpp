@@ -356,6 +356,11 @@ renodx::utils::settings::Settings settings = {
     },
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
+        .label = "- CORTAO ambient occlusion by Daniel Isheden (Fenris Creations)",
+        .section = "About",
+    },
+    new renodx::utils::settings::Setting{
+        .value_type = renodx::utils::settings::SettingValueType::TEXT,
         .label = "Version: 1.8 (" + std::string(renodx::utils::date::ISO_DATE) + ")",
         .section = "About",
     },
@@ -634,6 +639,44 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             // Menu index -> taps: 9, 15, 21.
             .parse = [](float value) { return 9.f + value * 6.f; },
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f && shader_injection.custom_motion_blur != 0.f; },
+        });
+        settings.push_back(new renodx::utils::settings::Setting{
+            .key = "AmbientOcclusion",
+            .binding = &shader_injection.custom_ambient_occlusion,
+            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+            .default_value = 0.f,
+            .label = "Mode",
+            .section = "Ambient Occlusion",
+            .tooltip =
+                "Game Default: the game's HBAO, as set in its launcher.\n"
+                "CORTAO: Circular Occluder Ray-Traced AO in place of HBAO.\n"
+                "Needs MSAA off in the game's launcher.",
+            .labels = {"Game Default", "CORTAO"},
+            // Greyed out without the engine hooks, or after a failure to create its passes or textures until the game
+            // restarts its renderer.
+            .is_enabled = []() { return batmanac::upscaling::hbao_compute_trampoline != nullptr && !batmanac::upscaling::ambient_occlusion.failed; },
+        });
+        settings.push_back(new renodx::utils::settings::Setting{
+            .key = "AmbientOcclusionQuality",
+            .binding = &shader_injection.custom_ambient_occlusion_quality,
+            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+            .default_value = 1.f,
+            .label = "Quality",
+            .section = "Ambient Occlusion",
+            .tooltip = "Depth samples per pixel.",
+            .labels = {"Low (4)", "Medium (8)", "High (16)"},
+            .is_visible = []() { return shader_injection.custom_ambient_occlusion != 0.f; },
+        });
+        settings.push_back(new renodx::utils::settings::Setting{
+            .key = "AmbientOcclusionStrength",
+            .binding = &shader_injection.custom_ambient_occlusion_strength,
+            .default_value = 100.f,
+            .label = "Strength",
+            .section = "Ambient Occlusion",
+            .tooltip = "100 is CORTAO's own occlusion, 0 none, 200 its square.",
+            .max = 200.f,
+            .parse = [](float value) { return value * 0.01f; },
+            .is_visible = []() { return shader_injection.custom_ambient_occlusion != 0.f; },
         });
 #ifndef NDEBUG
         settings.push_back(new renodx::utils::settings::Setting{
