@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2024 Carlos Lopez
+ * Copyright (C) 2026 boostedwarr
  * SPDX-License-Identifier: MIT
  */
 
