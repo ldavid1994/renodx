@@ -731,6 +731,7 @@ struct UpscalingConstants {
   float fsr_masks = 0.f;
   float glass_depth_valid = 0.f;
   float motion_blur_tile_size = 0.f;
+  float motion_blur_fps_scale = 0.f;
 };
 
 // The scene color surface the scene passes draw into: its render target view (+0x00), shader resource view (+0x0C) and

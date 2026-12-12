@@ -7,10 +7,10 @@ Texture2D<float2> motion_vector_texture : register(t1);
 // The depth handed to the upscaler: device depth / P[2][2], 1 at infinity; the depth each pixel's motion was computed at.
 Texture2D<float> upscaler_depth_texture : register(t2);
 
-// The blur half-vector in pixels: the motion over half the shutter, at most the tile size long. Object Only keeps the
-// on-screen motion's direction and shortens it to the motion without the camera's at the same depth (the camera term
-// rounded to half as the motion texture stores it): a static surface and a character the camera follows both stay
-// sharp. A remainder under a quarter pixel is that rounding.
+// The blur half-vector in pixels: the motion over half the shutter of a 30 fps frame, at most the tile size long. Object
+// Only keeps the on-screen motion's direction and shortens it to the motion without the camera's at the same depth (the
+// camera term rounded to half as the motion texture stores it): a static surface and a character the camera follows
+// both stay sharp. A remainder under a quarter pixel is that rounding.
 float2 BlurHalfVector(int2 pixel, float2 screen_size) {
   float2 motion = motion_vector_texture.Load(int3(pixel, 0));
   if (CUSTOM_MOTION_BLUR == CUSTOM_MOTION_BLUR_OBJECT_ONLY) {
@@ -30,7 +30,7 @@ float2 BlurHalfVector(int2 pixel, float2 screen_size) {
       motion *= sqrt(object_squared / screen_squared);
     }
   }
-  const float2 half_vector = motion * (CUSTOM_MOTION_BLUR_STRENGTH * 0.5f);
+  const float2 half_vector = motion * (CUSTOM_MOTION_BLUR_STRENGTH * 0.5f * motion_blur_fps_scale);
   const float half_length = length(half_vector);
   if (!(half_length <= motion_blur_tile_size)) {
     return (isfinite(half_length) ? half_vector * (motion_blur_tile_size / half_length) : 0.f);

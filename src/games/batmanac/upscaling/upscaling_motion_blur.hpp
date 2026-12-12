@@ -9,9 +9,11 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -37,6 +39,8 @@ struct MotionBlurState {
   // The scene size the targets were made for; 0 without targets.
   std::uint32_t width = 0u;
   std::uint32_t height = 0u;
+  // When the previous resolve reached the composite, by the wall clock; empty before the device's first.
+  std::optional<std::chrono::steady_clock::time_point> previous_resolve_time;
   // Set when creating its passes or targets failed: motion blur stays off until the device's end.
   bool failed = false;
 };
@@ -57,6 +61,10 @@ static void DestroyMotionBlurTargets(reshade::api::device* device) {
 // Switched Off, the targets are released.
 [[nodiscard]] static ID3D11ShaderResourceView* MotionBlurredOutput(reshade::api::command_list* cmd_list, const UpscalingConstants& constants, bool history_valid) {
   auto* device = cmd_list->get_device();
+  // The wall clock, not the game's time: slow motion keeps its short streaks, and a hitch's long frame is scaled down.
+  const auto resolve_time = std::chrono::steady_clock::now();
+  const double frame_seconds = (motion_blur.previous_resolve_time.has_value() ? std::chrono::duration<double>(resolve_time - *motion_blur.previous_resolve_time).count() : 0.0);
+  motion_blur.previous_resolve_time = resolve_time;
   if (shader_injection->custom_motion_blur == 0.f) {
     if (motion_blur.blurred.resource.handle != 0u) {
       DestroyMotionBlurTargets(device);
@@ -113,6 +121,7 @@ static void DestroyMotionBlurTargets(reshade::api::device* device) {
 
   UpscalingConstants blur_constants = constants;
   blur_constants.motion_blur_tile_size = static_cast<float>(tile_size);
+  blur_constants.motion_blur_fps_scale = static_cast<float>(frame_seconds > 0.0 ? std::clamp((1.0 / 30.0) / frame_seconds, 0.5, 5.0) : 1.0);
   cmd_list->push_constants(reshade::api::shader_stage::compute, resolve_state.layout, 2u, 0u, sizeof(UpscalingConstants) / sizeof(std::uint32_t), &blur_constants);
   cmd_list->push_constants(reshade::api::shader_stage::compute, resolve_state.layout, 3u, 0u, sizeof(ShaderInjectData) / sizeof(std::uint32_t), shader_injection);
   // Output before inputs: D3D11 binds no input view of a texture still bound as an output.

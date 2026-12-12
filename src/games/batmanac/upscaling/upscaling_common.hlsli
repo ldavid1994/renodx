@@ -25,6 +25,8 @@ cbuffer upscaling_constants : register(b0) {
   float glass_depth_valid;
   // The motion blur's tile size in pixels, its longest blur half-vector.
   float motion_blur_tile_size;
+  // A 30 fps frame's duration over this frame's: scales one frame's motion to a 30 fps frame's.
+  float motion_blur_fps_scale;
 };
 
 // The camera's motion in pixels of a still point on the unjittered ray of uv at the given device depth. The view point is
