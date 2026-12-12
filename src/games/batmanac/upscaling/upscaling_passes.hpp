@@ -22,6 +22,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <ranges>
 #include <shared_mutex>
@@ -268,12 +269,18 @@ static std::atomic<std::uint32_t> jitter_index = 0u;
 // The jitter of each player FSceneView, from its constructor until the renderer's constructor builds its FViewInfo.
 static renodx::utils::data::ParallelFlatHashMap<std::uintptr_t, WrittenJitter, std::shared_mutex> scene_view_jitters;
 
-// size_x and size_y: CalcSceneView's view size in pixels.
-static void __cdecl OnCalcSceneView(std::uintptr_t return_address, Matrix4* projection_matrix, const std::uint32_t* size_x, const std::uint32_t* size_y) {
+// size_x and size_y: CalcSceneView's view size in pixels; local_player: its LocalPlayer.
+static void __cdecl OnCalcSceneView(std::uintptr_t return_address, Matrix4* projection_matrix, const std::uint32_t* size_x, const std::uint32_t* size_y, const void* local_player) {
   pending_jitter = {};
   if (return_address != game_image + PLAYER_VIEW_RETURN_OFFSET) return;
   pending_jitter.projection = projection_matrix;
   if (!aa_resolving.load() || *size_x == 0u || *size_y == 0u) return;
+  std::uintptr_t view_target = 0u;
+  if (const auto* controller = EngineField<const void*>(local_player, LOCAL_PLAYER_CONTROLLER_FIELD); controller != nullptr) {
+    if (const auto* camera = EngineField<const void*>(controller, CONTROLLER_CAMERA_FIELD); camera != nullptr) {
+      view_target = EngineField<std::uintptr_t>(camera, CAMERA_VIEW_TARGET_FIELD);
+    }
+  }
 
   auto halton = [](std::uint32_t index, std::uint32_t base) {
     float fraction = 1.f;
@@ -294,6 +301,7 @@ static void __cdecl OnCalcSceneView(std::uintptr_t return_address, Matrix4* proj
   const WrittenJitter jitter = {
       .pixels = {jitter_x_pixels, jitter_y_pixels},
       .ndc = {2.f * jitter_x_pixels / static_cast<float>(*size_x), -2.f * jitter_y_pixels / static_cast<float>(*size_y)},
+      .view_target = view_target,
   };
   projection_matrix->m[8] += jitter.ndc[0];
   projection_matrix->m[9] += jitter.ndc[1];
@@ -301,20 +309,22 @@ static void __cdecl OnCalcSceneView(std::uintptr_t return_address, Matrix4* proj
 }
 
 // Patched over CalcSceneView's `push 8; push 0x710` before `appMalloc(sizeof(FSceneView))`. There, esp points
-// at the function's locals: SizeY at +0x28, SizeX at +0x2C, ProjectionMatrix at +0x194. pushad and pushfd add 36 bytes.
+// at the function's locals: SizeY at +0x28, SizeX at +0x2C, ProjectionMatrix at +0x194; ebx holds the LocalPlayer.
+// pushad and pushfd add 36 bytes, the saved ebx at +20.
 __declspec(naked) static void SceneViewAllocationStub() {
   __asm {
     pushad
     pushfd
-    lea eax, [esp + 36 + 0x28]
+    push dword ptr [esp + 20]
+    lea eax, [esp + 40 + 0x28]
     push eax
-    lea eax, [esp + 40 + 0x2C]
+    lea eax, [esp + 44 + 0x2C]
     push eax
-    lea eax, [esp + 44 + 0x194]
+    lea eax, [esp + 48 + 0x194]
     push eax
     push dword ptr [ebp + 4]
     call OnCalcSceneView
-    add esp, 16
+    add esp, 20
     popfd
     popad
     jmp scene_view_trampoline
@@ -377,15 +387,32 @@ static void* __fastcall OnConstructViewInfo(void* view_info, void*, void* scene_
 
 // BatmanAC.exe's InitViews, __thiscall on the renderer without stack arguments. At its exit in a player render, the
 // player's view is recorded per view state: its matrices with the jitter taken out, its PreViewTranslation, and the
-// engine's history reset bit.
+// engine's history reset, without its instant-switch term when the camera's ViewTarget is the view state's previous one.
 static void __fastcall OnInitViews(void* renderer, void*) {
   const std::uintptr_t return_offset = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - game_image;
+  // One view per player render: OnRenderScene turns anti-aliasing off otherwise.
+  const bool player_init_views = return_offset == RENDER_INIT_VIEWS_RETURN_OFFSET && render_bracket.render == SceneRender::PLAYER && EngineField<std::int32_t>(renderer, RENDERER_VIEW_COUNT_FIELD) == 1;
+  const auto view_address = EngineField<std::uintptr_t>(renderer, RENDERER_VIEWS_FIELD);
+  const auto* view = reinterpret_cast<const void*>(view_address);
+  // The view state's copies from its previous InitViews, which this one tests and overwrites.
+  struct PreviousInitViews {
+    float time = 0.f;
+    Matrix4 view_matrix = {};
+    std::array<float, 3> origin = {};
+  };
+  std::optional<PreviousInitViews> previous_init_views;
+  if (player_init_views) {
+    if (const auto* state = reinterpret_cast<const void*>(EngineField<std::uintptr_t>(view, VIEW_STATE_FIELD)); state != nullptr) {
+      previous_init_views = PreviousInitViews{
+          .time = EngineField<float>(state, VIEW_STATE_INIT_VIEWS_TIME_FIELD),
+          .view_matrix = EngineField<Matrix4>(state, VIEW_STATE_INIT_VIEWS_VIEW_MATRIX_FIELD),
+          .origin = EngineField<std::array<float, 3>>(state, VIEW_STATE_INIT_VIEWS_ORIGIN_FIELD),
+      };
+    }
+  }
   init_views_trampoline(renderer);
   RunAtBoundary("out of memory in the InitViews hook", [&]() {
-    // One view per player render: OnRenderScene turns anti-aliasing off otherwise.
-    if (return_offset != RENDER_INIT_VIEWS_RETURN_OFFSET || render_bracket.render != SceneRender::PLAYER || EngineField<std::int32_t>(renderer, RENDERER_VIEW_COUNT_FIELD) != 1) return;
-    const auto view_address = EngineField<std::uintptr_t>(renderer, RENDERER_VIEWS_FIELD);
-    const auto* view = reinterpret_cast<const void*>(view_address);
+    if (!player_init_views) return;
     std::optional<WrittenJitter> recorded_jitter;
     view_info_jitters.if_contains(view_address, [&](const auto& entry) {
       const auto& [view_info, written] = entry;
@@ -397,13 +424,61 @@ static void __fastcall OnInitViews(void* renderer, void*) {
     if (latest.render != resolve_state.player_render) {
       earlier = latest;
     }
+    const auto view_flags = EngineField<std::uint32_t>(view, VIEW_FLAGS_FIELD);
+    bool engine_history_reset = (view_flags & VIEW_FLAGS_HISTORY_RESET) != 0u;
+    if (previous_init_views.has_value()) {
+      // InitViews' terms besides the instant-switch bit, computed as it does (it skips the gap and the turn and move tests
+      // while that bit is set). The state's matrix and origin copies now hold the view's values it tested.
+      const auto* image = reinterpret_cast<const void*>(game_image);
+      const auto* engine = EngineField<const void*>(image, ENGINE_OFFSET);
+      const auto* state_object = reinterpret_cast<const void*>(state);
+      const auto& previous = *previous_init_views;
+      const float family_time = EngineField<float>(EngineField<const void*>(view, VIEW_FAMILY_FIELD), FAMILY_INIT_VIEWS_TIME_FIELD);
+      const bool time_reset = EngineField<float>(image, INIT_VIEWS_TIME_BEHIND_LIMIT_OFFSET) > family_time - previous.time
+                              || EngineField<float>(image, INIT_VIEWS_TIME_MIN_OFFSET) > previous.time
+                              || family_time > EngineField<float>(engine, ENGINE_PRIMITIVE_PROBABLY_VISIBLE_TIME_FIELD) + previous.time;
+      const Matrix4 view_matrix = EngineField<Matrix4>(state_object, VIEW_STATE_INIT_VIEWS_VIEW_MATRIX_FIELD);
+      // The cosine is taken in double precision and stored as a float; each axis's dot product is summed z, y, x.
+      const auto min_axis_cosine = static_cast<float>(std::cos(static_cast<double>(EngineField<float>(engine, ENGINE_CAMERA_ROTATION_THRESHOLD_FIELD)) * (std::numbers::pi / 180.0)));
+      std::array<float, 3> axis_dots = {};
+      for (std::size_t axis = 0u; axis < axis_dots.size(); ++axis) {
+        axis_dots[axis] = (view_matrix.m[8u + axis] * previous.view_matrix.m[8u + axis] + view_matrix.m[4u + axis] * previous.view_matrix.m[4u + axis]) + view_matrix.m[axis] * previous.view_matrix.m[axis];
+      }
+      const bool turned = std::ranges::any_of(axis_dots, [&](float axis_dot) { return min_axis_cosine > axis_dot; });
+      const auto origin = EngineField<std::array<float, 3>>(state_object, VIEW_STATE_INIT_VIEWS_ORIGIN_FIELD);
+      const float moved_x = origin[0] - previous.origin[0];
+      const float moved_y = origin[1] - previous.origin[1];
+      const float moved_z = origin[2] - previous.origin[2];
+      const float moved_squared = (moved_z * moved_z + moved_y * moved_y) + moved_x * moved_x;
+      const float translation_threshold = EngineField<float>(engine, ENGINE_CAMERA_TRANSLATION_THRESHOLD_FIELD);
+      const bool reset_without_instant_switch = (view_flags & VIEW_FLAGS_RESET_BY_GLOBALS) != 0u || time_reset || turned || moved_squared > translation_threshold * translation_threshold;
+      const bool instant_switch = (EngineField<std::uint32_t>(view, VIEW_SCENE_FLAGS_FIELD) & VIEW_INSTANT_SWITCH_FLAG) != 0u;
+#ifndef NDEBUG
+      // Without the instant-switch bit InitViews ran every term itself. Render thread.
+      static bool parity_warned = false;
+      if (!instant_switch && reset_without_instant_switch != engine_history_reset && !parity_warned) {
+        parity_warned = true;
+        reshade::log::message(
+            reshade::log::level::warning,
+            std::format("batmanac upscaling: InitViews' history reset {} differs from the add-on's {} at player render {}: +0x1608 0x{:08X}, family time {}, "
+                        "view state time {}, time terms {}, axis dot products {} {} {} against {}, moved squared {} against {} squared",
+                        engine_history_reset, reset_without_instant_switch, resolve_state.player_render, view_flags, family_time, previous.time, time_reset,
+                        axis_dots[0], axis_dots[1], axis_dots[2], min_axis_cosine, moved_squared, translation_threshold)
+                .c_str());
+      }
+#endif
+      if (instant_switch && jitter.view_target != 0u && jitter.view_target == earlier.view_target) {
+        engine_history_reset = reset_without_instant_switch;
+      }
+    }
     latest = {
         .render = resolve_state.player_render,
         .view = {.view_matrix = EngineField<Matrix4>(view, VIEW_MATRIX_FIELD), .projection_matrix = UnjitteredProjection(view, jitter), .jitter_pixels = jitter.pixels},
         .jitter_ndc = jitter.ndc,
         .jittered = recorded_jitter.has_value(),
         .pre_view_translation = EngineField<std::array<float, 3>>(view, VIEW_PRE_VIEW_TRANSLATION_FIELD),
-        .engine_history_reset = (EngineField<std::uint32_t>(view, VIEW_FLAGS_FIELD) & 0x10u) != 0u,
+        .view_target = jitter.view_target,
+        .engine_history_reset = engine_history_reset,
     };
     resolve_state.player_view_state = state;
     resolve_state.player_view = view_address;

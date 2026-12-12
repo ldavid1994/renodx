@@ -1413,10 +1413,34 @@ constexpr std::size_t RHI_D3D11_DEVICE_FIELD = 0x44u;
 constexpr std::size_t SCENE_COLOR_SURFACE_RTV_FIELD = 0x0u;
 constexpr std::size_t SCENE_COLOR_SURFACE_SRV_FIELD = 0xCu;
 constexpr std::size_t SCENE_COLOR_SURFACE_TEXTURE_FIELD = 0x18u;
+// A view's family (+0x0).
+constexpr std::size_t VIEW_FAMILY_FIELD = 0x0u;
+// InitViews sets bits 0x30 of the view's +0x1608 on three globals, a renderer flag bit or a family show flag bit, and,
+// with a view state, bits 0x90 when: the family's time is behind the state's copy from the previous InitViews by more
+// than one limit, or that copy is below the other; the view's +0x6A0 bit 0x80 is set; the family's time is past the copy
+// by GEngine's PrimitiveProbablyVisibleTime; or the camera turned or moved past GEngine's thresholds since the state's
+// copies of the view matrix and origin. Only the last two tests are skipped when bit 0x80 is set. InitViews then
+// overwrites the matrix and origin copies with the view's +0x60 and +0x3E0.
+constexpr std::uint32_t VIEW_FLAGS_HISTORY_RESET = 0x10u;
+constexpr std::uint32_t VIEW_FLAGS_RESET_BY_GLOBALS = 0x20u;
+constexpr std::size_t FAMILY_INIT_VIEWS_TIME_FIELD = 0x24u;
+constexpr std::size_t VIEW_STATE_INIT_VIEWS_TIME_FIELD = 0x270u;
+constexpr std::size_t VIEW_STATE_INIT_VIEWS_VIEW_MATRIX_FIELD = 0x280u;
+constexpr std::size_t VIEW_STATE_INIT_VIEWS_ORIGIN_FIELD = 0x2C0u;
+constexpr std::uintptr_t INIT_VIEWS_TIME_BEHIND_LIMIT_OFFSET = 0xF1B128u;
+constexpr std::uintptr_t INIT_VIEWS_TIME_MIN_OFFSET = 0xE264A0u;
+constexpr std::size_t VIEW_SCENE_FLAGS_FIELD = 0x6A0u;
+constexpr std::uint32_t VIEW_INSTANT_SWITCH_FLAG = 0x80u;
+constexpr std::size_t ENGINE_CAMERA_ROTATION_THRESHOLD_FIELD = 0x538u;
+constexpr std::size_t ENGINE_CAMERA_TRANSLATION_THRESHOLD_FIELD = 0x53Cu;
+constexpr std::size_t ENGINE_PRIMITIVE_PROBABLY_VISIBLE_TIME_FIELD = 0x540u;
+// A LocalPlayer's controller, the controller's camera, and the camera's ViewTarget.Target.
+constexpr std::size_t LOCAL_PLAYER_CONTROLLER_FIELD = 0x30u;
+constexpr std::size_t CONTROLLER_CAMERA_FIELD = 0x358u;
+constexpr std::size_t CAMERA_VIEW_TARGET_FIELD = 0x3E8u;
 
 #ifndef NDEBUG
-// A view's family (+0x0) and the family's show flags; with this bit the base pass binds a depth state without writes.
-constexpr std::size_t VIEW_FAMILY_FIELD = 0x0u;
+// The family's show flags; with this bit the base pass binds a depth state without writes.
 constexpr std::size_t FAMILY_SHOW_FLAGS_FIELD = 0x14u;
 constexpr std::uint32_t SHOW_FLAG_BASE_PASS_WITHOUT_DEPTH = 0x800000u;
 // A view's translucency state per depth priority group: the counts of its translucency prepass list and its

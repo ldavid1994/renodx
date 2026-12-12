@@ -56,10 +56,11 @@ struct ViewMatrices {
 };
 
 // The jitter the add-on wrote into a view's projection: in pixels of CalcSceneView's size, and the NDC offsets it added to
-// the projection's [2][0] and [2][1].
+// the projection's [2][0] and [2][1]. It travels with the camera's ViewTarget.Target at that CalcSceneView (0 for none).
 struct WrittenJitter {
   std::array<float, 2> pixels = {};
   std::array<float, 2> ndc = {};
+  std::uintptr_t view_target = 0u;
 };
 
 // The player's view as InitViews left it in a player render.
@@ -71,7 +72,10 @@ struct PlayerView {
   bool jittered = false;
   // FViewInfo +0x240: minus the view origin.
   std::array<float, 3> pre_view_translation = {};
-  // FViewInfo +0x1608 bit 0x10 after InitViews: the engine does not use last frame's results for this view.
+  // The camera's ViewTarget.Target at the view's CalcSceneView; 0 for none or without a jitter record.
+  std::uintptr_t view_target = 0u;
+  // FViewInfo +0x1608 bit 0x10 after InitViews: the engine does not use last frame's results for this view. With the
+  // ViewTarget of the view state's previous record, InitViews' instant-switch term is left out.
   bool engine_history_reset = false;
 };
 
