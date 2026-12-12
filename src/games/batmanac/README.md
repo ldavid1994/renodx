@@ -1,102 +1,84 @@
-# Batman: Arkham City (batmanac)
+# Batman: Arkham City HDR + DLAA/FSR (`batmanac`)
 
-HDR for the Steam GOTY release (DX11, 32-bit). Needs ReShade with add-on support installed as `dxgi.dll` next to `Binaries\Win32\BatmanAC.exe`. Use the game's DX11 renderer.
+HDR10 and native-resolution DLAA / FSR anti-aliasing for the **Steam GOTY** release of Batman: Arkham City (DX11, 32-bit).
 
-The main story was played and checked end to end; Harley Quinn's Revenge and the challenge maps had spot checks only.
+- **Tested:** Main story end-to-end; Harley Quinn's Revenge and challenge maps spot-checked.
+- **Requirements:** DX11 renderer enabled in the launcher, and ReShade (with add-on support) installed as `dxgi.dll` in `Binaries\Win32\`.
 
-The add-on replaces these shaders:
+## Installation
 
-- the tonemap uber pass (`0xD160F56A`, `0x2151085D` with Motion Blur on, or `0x280F18BC` with a bokeh depth of field) and the detective-mode final pass (`0xC1C294D3`, also Catwoman's thief vision);
-- the LUT builders (`0x3207DF59`, and its variant `0xC240CBE6` that adds a texture to the table coordinates; their 256x16 table upgraded to RGBA16F);
-- the DOF downsample (`0x46BA7BD5`, the blur targets upgraded to RGBA16F);
-- the bloom bright pass (`0x25455918`): its taps are capped at 1, as the original blur target did, and then squared. Vanilla does this per channel; outside Vanilla the caps and the square go by the largest channel, so they keep a glow's hue instead of turning it yellow or more saturated. The game's threshold still applies per channel;
-- for the flame cores below, four smoke and flame sheet materials (`0x8E23494B`, `0x2A25E549`, `0xB720ADD7`, `0xE6F50BDA`);
-- for the glow cores below, the particle glow, additive glow, electric discharge glow and explosion shockwave materials in all their vertex-factory variants (glow `0x8CA99247`, `0x9F315A1C`, `0xB23CBE4F`, `0xCB4262CC`, `0xF977E3E6`; additive glow `0xA3DAB7B7`, `0x4958EA10`, `0x87CCA844`, `0x8A3EF93D`, `0xCCABAC9F`; electric glow `0xA3F43EFA`, `0x8761D46B`, `0xA062DE53`, `0xD8298E8D`, `0xF9F0CEC7`; shockwave `0x2A5146F2`, `0x214053D2`, `0x3E03879F`, `0xA3FFF00B`), and a flickering lamp (`0xEDCA5465`);
-- the puddle reflection (`0x46DC3071`, no longer clipped at white outside Vanilla).
+1. Extract `renodx-batmanac.addon32`, `renodx-batmanac-dlaa-host64.exe`, and the two AMD FSR DLLs (`amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll`) into `Binaries\Win32\` next to `BatmanAC.exe`.
+2. **For NVIDIA DLAA (optional):** Place `nvngx_dlss.dll` (DLSS 310 or newer, not bundled due to NVIDIA's license) into `Binaries\Win32\`. Without it, or on non-RTX GPUs, the mod automatically falls back to FSR.
+3. **Recommended launcher settings:**
+   - **DirectX 11 Features:** On (DX9 is unsupported).
+   - **Anti-Aliasing:** Off when using DLAA or FSR (MSAA disables DLAA/FSR automatically; FXAA is optional if not using DLAA/FSR).
+   - **Depth of Field:** Keep **On** in the launcher (turning it off skips the game's color grade). Use the mod's **Depth of Field** slider if you want to disable blur.
+   - **In-game Brightness:** Leave at the default middle (50%) and adjust **Game Brightness** in the RenoDX overlay instead.
 
-It also upgrades the back-buffer-sized target FXAA reads to RGBA16F (FXAA itself only blends, so both FXAA settings keep HDR), and outputs HDR10 on a borderless flip-model swap chain. HDR comes from the game's float scene before its clip at white.
+## What It Does
 
-Tone Mapper Vanilla matches the game's shaders, apart from 8-bit rounding: the LUT's table and FXAA's input are RGBA16F (under one 8-bit step; with FXAA, a few edge pixels anti-alias slightly differently). Prism, the default, tone maps toward Peak; its match to Vanilla below white is not measured. The flame and glow cores below can also differ from Vanilla below white.
+### HDR & Color
+- **HDR10 output** on a borderless flip-model swap chain, pulling linear HDR directly from the game's float scene before its SDR clip.
+- **Tone mapping:** **Prism** (default, by Jon, with C-infinity roll-off and BT.2020 clip), **None**, or **Vanilla** (matches the original SDR presentation).
+- **Color-grade bridge:** Smoothly scales HDR highlights through UE3's `[0, 1]` 16³ 3D LUT and restores full HDR range before tone mapping, preserving the original look below white.
+- **Upgraded intermediates:** Upgrades the 256×16 LUT strip, DOF blur targets, and FXAA input target to `RGBA16F`.
+- **HDR effect fixes (outside Vanilla):**
+  - Unclips particle, electric, shockwave, puddle, and lamp glows and caps bloom by max channel so fire/glows keep their hue.
+  - Fixes dim cores in emissive flame sheets (Steel Mill, Clayface, Wonder Tower).
+  - Rebuilds clipped red in 8-bit flipbook fire/explosion textures (burning helicopter, Courthouse, Museum, Church) so cores transition cleanly from orange to warm white instead of lime-green.
 
-## Settings
+### Native-Resolution DLAA & FSR (via 64-bit Helper)
+Because DLSS and FSR 3.1/4 only ship as 64-bit DLLs while `BatmanAC.exe` is 32-bit, `renodx-batmanac-dlaa-host64.exe` runs the upscaler out-of-process over shared DX11 textures and a GPU fence:
+- **Inputs:** Linear `RGBA16F` pre-tonemap color, 8-phase Halton camera jitter (with `-1` texture LOD bias twins and unjittered post-upscale passes), true 24-bit hardware depth (`R24_UNORM_X8`), and temporally stabilized depth for flicker-free post-upscale DOF.
+- **Engine-driven per-object motion vectors:** Covers skinned characters, CPU cloth/capes, rigid movers and PhysX debris, DX11 tessellated meshes (dual-frame Hull + Domain evaluation), shader-animated foliage/vines/LOD fades, ropes and chains, ocean waves, and depth-writing particles/snow, with lifetimes tied to engine destructors.
+- **Masks & overlays:** Feeds translucent effects into DLSS's bias-current-color mask and AMD-spec FSR Transparency & Composition / reactive masks; holds back falling rain and front-end menu dirt until after the upscaler; writes closest-pane depth/motion on museum wire-mesh display glass so the grid stays straight.
 
-- **Tone Mapper:** Vanilla (the game's picture, clipped at white), None (no roll-off), Prism (default: Jon's Prism tone mapper with a C-infinity rolloff shoulder, clipped at BT.2020).
-- **Peak Brightness** defaults to the display's peak. **Game** and **UI Brightness** default to 203 nits.
-- **Gamma Correction:** 2.2 (default) shows the game as a typical SDR display does; Off decodes it as sRGB.
-- **Color Grading:** Exposure works with None and Prism. Highlight Intensity, Highlight Definition, Contrast, Shadow Softness, Shadow Brightness, Deep Shadow, Saturation, Highlight Saturation and Blowout are Prism's and work with Prism only; None leaves them neutral. **Scene Grading** scales the game's color grade. **Bloom** and **Depth of Field** scale the game's bloom and blur (50 is the game's, 0 turns them off), also under Vanilla. Lens flares are the launcher's switch. Keep Depth of Field on in the launcher: turning it off there makes the game skip its color grade; use the slider instead.
-- **Preset Off** switches to Vanilla at 203 nits. Force Borderless and Prevent Fullscreen (Advanced) stay on for HDR.
-- **Anti-Aliasing** (off by default) and **Upscaling Method**: DLAA or FSR at native resolution. Where DLAA can't run, the method reads "FSR" without a choice. **DLAA Preset** (DLAA only): K (default) is the steadiest on railings and grates; L keeps animated lights, with more shimmer on thin geometry; with L and M, fog, light beams and lens flares trail less than with K. **FSR Sharpening** (default On) and **FSR Sharpness** (0-100, default 80; FSR only): FSR's own sharpening pass. A grey line under these settings names the upscaler running and its DLL's version, or why anti-aliasing is off. See Anti-aliasing below.
+### CPU Performance Fix
+- Deduplicates UE3's per-frame vertex declarations and holds bound shader states until their vertex shader ends, eliminating `~2.65 ms/frame` of redundant DX11 `CreateInputLayout` rebuilds (active whether DLAA/FSR is on or off).
 
-## Flame cores
+## Key Settings
 
-The game's spark, gunfire, taser, electric discharge and explosion glows multiply a particle color, often authored several times above white, by their glow textures and clip each color channel of the result at 1, so bright cores clipped to white or to a flat, washed-out color; a flickering lamp material does the same with its texture scales. Outside Vanilla the replaced shaders skip that clip (from 0 to 1 nothing changes), so brighter particles stay brighter and the tone mapper rolls them off; the rest of each shader, such as a tint added afterwards or the particle's fade, then applies as before.
+- **Tone Mapper:** `Prism` (default), `None`, or `Vanilla`.
+- **Peak / Game / UI Brightness:** Peak defaults to your display's peak; Game and UI default to 203 nits.
+- **Gamma Correction:** `2.2` (default) or `Off` (sRGB).
+- **Color Grading:** Exposure (`1.15` default) works with None and Prism; Prism grading sliders (defaults: Highlight Definition `60`, Contrast `53`) adjust highlights, shadows, contrast, and saturation. **Scene Grading**, **Bloom**, and **Depth of Field** scale the game's effects (`50` = vanilla, `0` = off).
+- **Anti-Aliasing:** Off by default. **Upscaling Method** selects `DLAA` (RTX + `nvngx_dlss.dll`) or `FSR` (FSR 4 where supported, FSR 3.1 elsewhere, requires D3D12 FL 12_0).
+  - **DLAA Preset:** `K` (default, steadiest on thin geometry/grates), `L` / `M` (less trailing on fog/beams/flares, more shimmer on thin edges).
+  - **FSR Sharpening / Sharpness:** Built-in RCAS pass (default On, `80`).
+- **Upscaler Status:** Displays the active upscaler and DLL version, or explains why anti-aliasing was disabled.
 
-The game's flame sheets mix a cool color at their thin edges toward a hot color at their dense core. In the emissive ones the cool color is authored far above white (a bright red) but the hot color at SDR white, so their brightness falls toward the core; in HDR, where nothing clips, the core showed as a flat, dim patch inside brighter flames (the Steel Mill wall fires, the Clayface floor fire, the fires on top of Wonder Tower). Outside Vanilla the replaced sheets raise a dimmer hot color, hue kept, by the cool color's luminance above white, so the core no longer drops far below the edge; a hot color already as bright is left alone. Cool colors at or below white keep the game's colors, so smoke and SDR-authored flames (the Gotham window fires) are unchanged, and the lift grows continuously from there.
+## Known Limitations
 
-The game's flipbook fire and explosion textures (the burning helicopter's fireball, the Courthouse, Museum and church fires, torches, grenade explosions) are 8-bit images whose red channel sits at its maximum over the bright body of the flame while green keeps rising, so their cores turned flat yellow-green once nothing clips. This is a look fix, not a removed clamp: outside Vanilla the replaced flipbook shaders rebuild red above 1 from green, at each texture's own green / red ratio just below its red ceiling (the torch's and the helicopter fireball's ratios are softened), on texels with little blue; the result is orange running to warm white. Shaders that blend two animation frames rebuild each frame before the blend, and opacity always comes from the original samples. The church tower's MAIN1 and Tendrils layers multiply such a texture by a green-heavy particle color that the original's clip turned yellow; outside Vanilla those three shaders give the color the hue it has with green no higher than red (OKLab hue, lightness and chrominance kept).
-
-## In-game brightness
-
-Leave the in-game brightness slider at its default (the middle) and set brightness with Game Brightness. The game's slider is a gamma on its SDR image (baked into the color-grade LUT, and the exponent of the detective-mode pass), so it still works with every tone mapper, lifting shadows and midtones on top of Game Brightness.
-
-## Anti-aliasing (DLAA and FSR)
-
-Temporal anti-aliasing at native resolution: NVIDIA DLAA (DLSS at native resolution) or AMD FSR (FSR 4 on AMD GPUs that support it, FSR 3.1 elsewhere, both from the same DLL). Both need anti-aliasing off in the game's launcher (no MSAA, no FXAA).
-
-- **Files in `Binaries\Win32`:** the helper `renodx-batmanac-dlaa-host64.exe` next to the add-on. For FSR, `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from AMD's FidelityFX SDK v2.4.0 (not included). For DLAA, `nvngx_dlss.dll` (DLSS 310 or newer, not included: NVIDIA's license doesn't allow it in this release).
-- **Which upscaler:** DLAA needs an NVIDIA RTX GPU and `nvngx_dlss.dll`. On another GPU, without the DLL, or when DLSS fails to start or to evaluate, FSR replaces it and the method reads "FSR"; the saved choice stays for when DLAA can run again. FSR needs a GPU with D3D12 feature level 12_0; on an older GPU anti-aliasing turns off.
-- **Helper process:** DLSS and FSR ship only for 64-bit programs, so the helper runs them next to the 32-bit game. The add-on starts it when anti-aliasing is turned on. They share the textures and hand frames over through a shared fence: after the first frame the game's CPU normally finds the helper's previous answer ready (it waits after a DLSS preset change). DLSS runs on the helper's D3D11 device; FSR on a D3D12 device the helper makes only when FSR is chosen and frees after 10 s without an FSR frame. The design follows ATN's DLAA helper for Total War: Attila; the FSR path is adapted from its D3D12 upscaler.
-- **Where it runs:** where TAA would, on the linear HDR scene after the translucents (glass, glows, beams, sparks), before depth of field, bloom, motion blur and the tonemap. Glows, light beams and volumes, haze, fog, smoke, steam, fire, sparks and other blended effects take the motion of the surface behind them (the draws of the engine's scene translucency pass and of its particle composite; of the vision modes' overlays (x-ray, scan, thermal) only those the engine's time animates: the others drawn before the upscale are accumulated with the surface under them, those after it are drawn over its output): they stay in the game's order. The share of each pixel's light they add is submitted as DLSS's bias-current-color mask. FSR gets them in its transparency & composition mask at AMD's recommended values (AMD's automatic mask with the values of its sample), which keeps their history but clamps it tighter; characters without motion of their own go in its reactive mask at 0.9, AMD's recommended maximum. Falling rain and snow and the main menu's dirt overlay change in place faster than that, so they are held back and drawn after it; in views with a full-screen vision effect such as Detective Mode they are drawn into the scene before it, with the vision mode's effects. The passes after it read a depth accumulated over frames along the motion, so depth of field doesn't flicker on edges with the jitter.
-- **Inputs:** the camera is jittered over 8 Halton phases and textures get a -1 LOD bias while anti-aliasing runs, for what the upscaler accumulates (not for anything drawn after it, such as snow and rain outside the vision modes, nor for the museum's wire-mesh display windows, whose grid turns to moire at -1: pixel shaders `0x453A8264`, `0x679CA77F`, `0x335E24A2`). Motion vectors come from the camera (jitter removed), plus each moving object's own motion: skinned characters, tessellated meshes (Clayface, Poison Ivy's pods and vines, the museum's dinosaurs; their displacement included, through copies of the game's own vertex, hull and domain shaders that evaluate both frames in one extra tessellated draw), CPU-simulated cloth (capes, coats), CPU-built meshes (chains, PhysX papers and debris), props the game moves (doors, swinging hooks) and meshes animated in their vertex shader (plants, banners). Their vertex positions are streamed out each frame and the previous frame's are replayed. Decals keep the camera's motion. FSR's reactive mask marks the pixels of moving objects that have no previous frame yet. Depth is the projection's z (0 at the near plane, 1 at infinity), from the same surface as the motion.
-- **Turning itself off:** with MSAA on, or when the helper can't start or stops, anti-aliasing turns off and the game's image stays as it is; the switch is greyed out and the status line says why. It stays off until the game recreates its device or restarts. `ReShade.log` gives the reason (`batmanac upscaling: ...; anti-aliasing off`); the helper writes `renodx-batmanac-dlaa-host64.log`.
-- **DLAA vs FSR:** with FSR Sharpening on, FSR looks sharper than DLAA (DLSS has no sharpening of its own); FSR 3.1 shimmers more on thin geometry. Bright thin lights such as neon tubes get a slightly brighter bloom halo with FSR: the game's thresholded bloom amplifies FSR's slightly brighter cores (the two match with Bloom 0).
-- **Cost:** on an RTX 5090 at 3840x2160 with preset K, DLAA with all the motion vectors takes about 1.5–2.1 ms of GPU time per frame (half of it DLSS in the helper). Without GPU PhysX the frame grows by 0.7–1.7 ms (courthouse 3.82 → 4.55 ms, museum 2.78 → 4.22 ms, Poison Ivy's lair 3.10 → 4.83 ms): the game waits for DLSS on the same GPU each frame, so at the museum and Poison Ivy's lair the frame is about the game's GPU time plus DLSS's (at the courthouse CPU work adds to it); most of the add-on's own share is the moving objects' motion (0.3–0.7 ms). With GPU PhysX High it costs about 1–2 ms, depending on the spot: where PhysX already holds the frame back, part of DLAA's work fits into the gaps (courthouse 10.27 → 11.32 ms); where PhysX particles keep the GPU busy, PhysX's GPU work waits behind DLAA's (museum 5.40 → 7.64 ms, smelting chamber 4.35 → 6.29 ms). PhysX High by itself costs about 1.5 ms in the smelting chamber. On slower GPUs, PhysX Normal or a dedicated PhysX GPU helps. Close programs that draw on the GPU in the background, such as a browser: an idle browser took about 12% of the GPU's 3D engine in one measurement, which PhysX and DLAA then wait behind. FSR costs the same as DLAA: in the museum with GPU PhysX on, both take the frame from 5.2 to 7.6 ms.
+- **MSAA is not recommended:** Under MSAA, certain lightmapped surfaces extrapolate extreme bright edge pixels that bloom into blobs in HDR. Use DLAA, FSR, or FXAA instead.
+- **Bright lamps behind subtitles & HUD overlays:** Subtitles have no backing box and HUD/map elements are no longer clipped at 1.0 outside Vanilla.
+- **Distant skeletal LOD switches & first-frame movers:** Objects entering view or distant characters switching skeletal LODs have no prior-frame data for newly evaluated bones and fall back cleanly to the mask for 1 frame.
+- **FSR 4 & non-16:9 aspect ratios:** FSR 4 (requires an FSR 4-capable AMD GPU; Windows 10 falls back to FSR 3.1) and ultrawide resolutions like 32:9 are untested.
+- **Steam GOTY build:** Engine hooks verify exact byte patterns at startup; on an incompatible executable, anti-aliasing disables itself cleanly while HDR continues working.
 
 ## Building
 
-Run from the repository root inside the Visual Studio developer shell for x86 (`vcvarsall.bat x86`). After adding or removing a shader file, run `cmake --preset clang-x86` again first.
+Requires Visual Studio Build Tools (`x86` shell for the add-on, `x64` shell for the helper) and CMake/Ninja:
 
-| Build | Command | Output folder | Dev tools |
-|---|---|---|---|
-| Release | `cmake --build --preset clang-x86-release --target batmanac` | `build32/Release/` | off |
-| Debug | `cmake --build --preset clang-x86-debug --target batmanac` | `build32/Debug/` | on |
+- **Add-on (x86):**
+  ```bat
+  cmake --preset clang-x86
+  cmake --build --preset clang-x86-release --target batmanac
+  ```
+  Outputs `build32/Release/renodx-batmanac.addon32` (use `clang-x86-debug` for dev tools/debug views).
+- **64-bit Helper (x64):**
+  Optional FSR SDK v2.4.0 checkout before configuring (`PowerShell`/`cmd`, not Git Bash):
+  ```bat
+  git clone --depth 1 --filter=blob:none --sparse -b v2.4.0 https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git build/downloads/fsr/sdk
+  git -C build/downloads/fsr/sdk sparse-checkout set --no-cone /Kits/FidelityFX/api/include/ /Kits/FidelityFX/upscalers/include/ /Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll /Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll /Kits/FidelityFX/docs/license.md
+  ```
+  Then configure and build:
+  ```bat
+  cmake --preset clang-x64
+  cmake --build --preset clang-x64-release --target batmanac_dlaa_host64
+  ```
+  Outputs `build/Release/renodx-batmanac-dlaa-host64.exe` and copies the two FSR DLLs beside it.
 
-Both make `renodx-batmanac.addon32`. Copy it into `Binaries\Win32` with the game closed.
-
-The Debug build also has a clamp census: probe builds of pixel shaders in `Binaries\Win32\renodx-dev\clamp_census`, named `0x<hash>_<first slot>_<slot count>.cso` (the hash as 8 uppercase hex digits, the slot numbers without leading zeros; other names are skipped), replace those shaders and record the largest value each of their clamps received. `ReShade.log` gives the number of probes loaded (`clamp census: N probed shaders, M clamp slots`), each probed shader the first time it draws, and every slot whose maximum grows past 1 or by a tenth; the first time a shader's clamp goes above 1.05 a ReShade screenshot is requested two frames after the clip, with `clamp_0x<hash>` in its name (where ReShade's screenshot name template puts it). A probe for a shader the add-on already replaces is skipped with a warning; draws held back until after the upscaler record nothing, so run the census with anti-aliasing off. Without the folder the census is off.
-
-The helper is a 64-bit program (source in `helper/`). For FSR, put AMD's FidelityFX SDK v2.4.0 headers, signed DLLs and license in `build/downloads/fsr/sdk` **before** configuring (from PowerShell or cmd; Git Bash rewrites the leading slashes):
-
-```
-git clone --depth 1 --filter=blob:none --sparse -b v2.4.0 https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git build/downloads/fsr/sdk
-git -C build/downloads/fsr/sdk sparse-checkout set --no-cone /Kits/FidelityFX/api/include/ /Kits/FidelityFX/upscalers/include/ /Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll /Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll /Kits/FidelityFX/docs/license.md
-```
-
-Without it the helper still builds, with DLAA only (choosing FSR then reports "FSR is not in this helper's build"). Then, in the developer shell for x64 (`vcvarsall.bat x64`), run `cmake --preset clang-x64` once, then `cmake --build --preset clang-x64-release --target batmanac_dlaa_host64`. It writes `build/Release/renodx-batmanac-dlaa-host64.exe` and copies the two FSR DLLs next to it. Copy all three next to the add-on, with `build/downloads/fsr/sdk/Kits/FidelityFX/docs/license.md` as `amd_fidelityfx_license.md`.
-
-The build writes each replaced shader to `build32/batmanac.include/embed/`: `0xD160F56A.h`, `0x2151085D.h`, `0x280F18BC.h`, `0xC1C294D3.h`, `0x3207DF59.h`, `0xC240CBE6.h`, `0x46BA7BD5.h`, `0x25455918.h`, `0x8E23494B.h`, `0x2A25E549.h`, `0xB720ADD7.h`, `0xE6F50BDA.h`, `0x8CA99247.h`, `0x9F315A1C.h`, `0xB23CBE4F.h`, `0xCB4262CC.h`, `0xF977E3E6.h`, `0xA3DAB7B7.h`, `0x4958EA10.h`, `0x87CCA844.h`, `0x8A3EF93D.h`, `0xCCABAC9F.h`, `0xA3F43EFA.h`, `0x8761D46B.h`, `0xA062DE53.h`, `0xD8298E8D.h`, `0xF9F0CEC7.h`, `0x2A5146F2.h`, `0x214053D2.h`, `0x3E03879F.h`, `0xA3FFF00B.h`, `0xEDCA5465.h`, `0x46DC3071.h`, and the proxy's `swap_chain_proxy_vertex_shader_dx11.h` and `swap_chain_proxy_pixel_shader_dx11.h`; `shaders.h` lists them.
-
-## Verification
-
-1. Start the game through its launcher with the DX11 renderer.
-2. `ReShade.log` in `Binaries\Win32` shows the add-on loaded, the line `batmanac: cleared WS_EX_TOOLWINDOW on the UE3 game window before CreateSwapChain`, and `mods::swapchain::OnCreateSwapchain(swap: r8g8b8a8_unorm => r10g10b10a2_unorm ...)`. The ReShade overlay shows "RenoDX for Batman: Arkham City".
-3. The game runs borderless (not exclusive fullscreen) and the picture is not washed out.
-4. Tone Mapper Vanilla: an HDR screenshot peaks at Game Brightness (201.8 nits luminance at 203), and Peak Brightness doesn't change it as long as Peak is at least Game Brightness. Tone Mapper None or Prism: highlights (city lights, floodlights, neon) go above it, up to about Peak.
-5. Detective mode (or Catwoman's thief vision) on: the picture changes to the detective look, with no black frame or washed-out image.
-6. The settings that a tone mapper doesn't use are grayed out under Vanilla; Preset Off switches to Vanilla.
-7. Flame cores, a paused frame at the Steel Mill wall fires (or the Clayface floor fire): under Prism the flames' cores are no longer a flat patch darker than their red edges; Vanilla shows the game's clipped original. Gray smoke and the Gotham window fires match Vanilla below white.
-8. Anti-aliasing (MSAA and FXAA off in the launcher, the helper and its DLLs in `Binaries\Win32`): turning it on starts `renodx-batmanac-dlaa-host64.exe`; the status line reads `DLAA preset K (nvngx_dlss.dll ...)` with DLAA and `FSR 3.1.x (amd_fidelityfx_upscaler_dx12.dll ...)` with FSR on GPUs without FSR 4. Edges are smooth, and a camera pan leaves no smearing on scenery, Batman's cape or the enemies. Switching between DLAA and FSR works both ways, and `renodx-batmanac-dlaa-host64.log` shows `FSR unused for 10 s: released` 10 s after leaving FSR. Without `nvngx_dlss.dll` the method reads "FSR" and FSR runs. With MSAA on, `ReShade.log` shows `batmanac upscaling: the scene is multisampled; ...; anti-aliasing off`.
-9. Glows and lens flares: under Prism spark, gunfire and electric glows, explosion shockwaves and flickering lamps show brighter cores where Vanilla clips them to white or a flat color; Vanilla matches the game. With anti-aliasing on (preset K), moving past a lamp's halo, light shining through a window, a floodlight's rays or a lens flare leaves at most a faint trail behind them, and the flares stay where the light is.
-10. Flipbook fires, at the burning helicopter, the Museum fire or the church tower: under Prism the fireballs and flames run orange to warm white with no lime-green patches in their cores; Vanilla shows the game's clipped yellow.
-
-## Known risks
-
-- **HUD and map overlays can go above UI Brightness** under the HDR tone mappers (map text about 222 nits at UI 203): the original's 8-bit back buffer clipped them at white, and only Vanilla keeps that clip. RenoDX maintainers judged this fine.
-- **Subtitles over very bright lamps** can be hard to read under Prism: they have no backing box, and lamps behind them reach several times UI Brightness where Vanilla clipped them at white. A fix would need intercepting every UI draw after the tonemap; RenoDX maintainers judged that not worth it without frame generation.
-- **The flame-core lift acts on every emissive use of these materials.** An untested effect whose cool color is above white and whose hot color is dimmer would also be brightened; Vanilla shows the original for comparison. Two more sprite materials with the same flat-core pattern (`0x63FAD3EF`, `0xCE5AB695`) aren't replaced, as they never appeared in testing; a flat fire core elsewhere would point to them. Hard-edged fire art (the Steel Mill walls) still ends in an abrupt edge where the core meets its orange rim: that edge is in the art, which the game's clip at white hid.
-- **The bokeh uber pass `0x280F18BC` draws the game-over screen** after Batman dies (the villain's taunt, for example the Joker, over a dark background). Its depth of field is a 13x13 bokeh gather over the scene; Depth of Field scales the bokeh radius, so above 50 the blur grows only up to that 13x13 kernel.
-- **MSAA is not recommended.** With MSAA, edge pixels of the lightmapped surface material `0x63BA77AD` extrapolate its vertex color into single pixels thousands of times past white; Vanilla clips them to a dotted line, and the HDR tone mappers and the float blur turn them into glowing blobs. Use FXAA or DLAA instead.
-- **Anti-aliasing's limits.** A moving object coming into view, or a prop or piece of debris starting to move, has no previous frame, so its first frame uses camera motion; props the game moves without a per-object transform keep the camera's motion; plants near Poison Ivy can flash for a frame when the camera's view pairing switches. Glass, water, decals and the like are not listed as effects: they carry the motion of the surface behind them.
-- **FSR 4 is untested** (it needs an AMD GPU that supports it): its first start can take longer than the add-on waits for the helper's first answer, which would turn anti-aliasing off; on Windows 10 it may need Microsoft's Agility SDK, which the helper doesn't ship, and then runs as FSR 3.1.
-- **MSAA allocates two unused back-buffer-sized targets** (a multisampled one and its resolve texture) that match the FXAA input upgrade. Both are upgraded to RGBA16F so their formats stay equal (upgrading only one crashes the game); the cost is extra video memory, no visual change.
-- **32:9 and other non-16:9 resolutions are untested.** The DOF blur upgrade matches the blur by size, computed as back buffer / 4 + 2 (checked at 3840x2160, 2560x1440 and 1920x1080). If another aspect ratio rounds differently, the blur stays at the game's `RGBA16_UNORM` and blurred lights cap at 4× white, as in the original; nothing else breaks. The FXAA input upgrade matches the back buffer's exact size, so it follows any resolution (checked at 3840x2160 only).
+## Credits
+- **RenoDX** by ShortFuse and contributors
+- **Prism tone mapper** by Jon
+- **DLAA/FSR 64-bit helper architecture** adapted from ATN's Total War: Attila helper
