@@ -1,0 +1,4 @@
+# Intel XeGTAO files keep upstream's trailing whitespace.
+XeGTAO.h -whitespace
+XeGTAO.hlsli -whitespace
+LICENSE -whitespace

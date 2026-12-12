@@ -46,7 +46,7 @@ Because DLSS and FSR 3.1/4 only ship as 64-bit DLLs while `BatmanAC.exe` is 32-b
   - **DLAA Preset:** `K` (default, steadiest on thin geometry/grates), `L` / `M` (less trailing on fog/beams/flares, more shimmer on thin edges).
   - **FSR Sharpening / Sharpness:** Built-in RCAS pass (default On, `80`).
 - **Motion Blur** (with Anti-Aliasing on): `Off` (default), `Object Only` (characters and other draws with motion of their own, not the camera), or `Camera + Object`. McGuire/Guertin reconstruction filter on the anti-aliased HDR image, from the same motion vectors and depth the upscaler gets. **Strength** is the shutter angle (`50` = 180°), **Quality** the taps per pixel (`Low (9)`, `Medium (15)` default, `High (21)`). Turn the game's own Motion Blur off in the launcher.
-- **Ambient Occlusion:** `Game Default` (the game's HBAO) or `CORTAO` (Circular Occluder Ray-Traced AO, in place of HBAO; needs MSAA off). **Quality** picks the depth samples per pixel (`Low (4)`, `Medium (8)` default, `High (16)`), **Strength** scales its darkening (`100` = CORTAO's own, `0` = none). Filtered over time by DLAA/FSR when they are on, by its own 13-tap filter otherwise.
+- **Ambient Occlusion:** `Game Default` (the game's HBAO), `CORTAO` (Circular Occluder Ray-Traced AO) or `GT-VBAO` (ground-truth AO with a visibility bitmask), each in place of HBAO and needing MSAA off. **Quality** picks the depth samples per pixel (`Low`, `Medium` default, `High`: CORTAO 4 / 8 / 16, GT-VBAO 12 / 24 / 48), **Strength** is the power its occlusion is raised to, times 50 (`50` = the technique's own, `100` default = its square, `200` = its fourth power, `0` = none). Filtered over time by DLAA/FSR when they are on; without them CORTAO uses its 13-tap filter and GT-VBAO three denoise passes.
 - **Upscaler Status:** Displays the active upscaler and DLL version, or explains why anti-aliasing was disabled.
 
 ## Known Limitations
@@ -84,4 +84,5 @@ Requires Visual Studio Build Tools (`x86` shell for the add-on, `x64` shell for 
 - **RenoDX** by ShortFuse and contributors
 - **Prism tone mapper** by Jon
 - **CORTAO** ambient occlusion by Daniel Isheden (Fenris Creations), MIT, https://github.com/theagentd/CORTAO
+- **GT-VBAO**: Intel XeGTAO, MIT, https://github.com/GameTechDev/XeGTAO, with the visibility bitmask of Therrien, Levesque and Gilet, "Screen Space Indirect Lighting with Visibility Bitmask" (2023), https://arxiv.org/abs/2301.11376
 - **DLAA/FSR 64-bit helper architecture** adapted from ATN's Total War: Attila helper

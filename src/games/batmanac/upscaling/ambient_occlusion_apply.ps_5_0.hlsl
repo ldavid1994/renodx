@@ -1,7 +1,7 @@
-// Multiplies the filtered CORTAO occlusion into the scene color (blend: color by source color, alpha kept), raised to
-// the Strength setting.
+// Multiplies the filtered occlusion of the chosen ambient occlusion technique into the scene color (blend: color by
+// source color, alpha kept), raised to the Strength setting.
 
-#include "../../shared.h"
+#include "../shared.h"
 
 Texture2D<float> filtered_occlusion : register(t0);
 

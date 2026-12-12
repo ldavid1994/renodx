@@ -1074,7 +1074,7 @@ static void OnDestroyDevice(reshade::api::device* device) {
   }
   // Also ends a creation failure's hold: the next device tries again.
   motion_blur = {};
-  DestroyCortao();
+  DestroyAmbientOcclusion();
   ambient_occlusion = {};
   auto release = [](auto** object) {
     if (*object != nullptr) {

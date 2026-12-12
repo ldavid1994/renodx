@@ -688,12 +688,12 @@ static std::uint32_t __fastcall OnRenderBasePassGroup(void* renderer, void*, std
   if (fills) {
     last_group_fill = {.group = group, .player = player, .frame = resolve_state.player_render};
   }
-  const bool replaces_hbao = PrepareCortao(renderer, group, player);
+  const bool replaces_hbao = PrepareAmbientOcclusion(renderer, group, player);
   ambient_occlusion.replacing_hbao = replaces_hbao;
   const std::uint32_t result = render_base_pass_group_trampoline(renderer, group, view, flag);
   ambient_occlusion.replacing_hbao = false;
   if (replaces_hbao) {
-    RunCortao(renderer);
+    RunAmbientOcclusion(renderer);
   }
   if (aa_resolving.load() && player && fills) {
     RunAtBoundary("out of memory in the base pass group hook", [&]() {
