@@ -1,7 +1,5 @@
 /*
  * Copyright (C) 2026 ArshiaTN
- * Copyright (C) 2026 RenoDX contributors
- * Copyright (C) 2026 boostedwarr
  * SPDX-License-Identifier: MIT
  */
 
