@@ -379,6 +379,15 @@ static void* __fastcall OnConstructViewInfo(void* view_info, void*, void* scene_
       return true;
     });
     if (jitter.has_value()) {
+      // The renderer draws from its own copy; the FSceneView stays with the HUD's Canvas, whose Project places
+      // world-anchored HUD markers. Its view-projection drops the jitter's term: ViewMatrix column 2 times the offset.
+      const Matrix4 view_matrix = EngineField<Matrix4>(scene_view, VIEW_MATRIX_FIELD);
+      Matrix4 view_projection = EngineField<Matrix4>(scene_view, VIEW_VIEW_PROJECTION_MATRIX_FIELD);
+      for (int row = 0; row < 4; ++row) {
+        view_projection.m[row * 4 + 0] -= view_matrix.m[row * 4 + 2] * jitter->ndc[0];
+        view_projection.m[row * 4 + 1] -= view_matrix.m[row * 4 + 2] * jitter->ndc[1];
+      }
+      std::memcpy(static_cast<std::byte*>(scene_view) + VIEW_VIEW_PROJECTION_MATRIX_FIELD, view_projection.m.data(), sizeof(Matrix4::m));
       view_info_jitters.insert_or_assign(reinterpret_cast<std::uintptr_t>(view_info), *jitter);
     }
   });

@@ -1383,6 +1383,8 @@ constexpr std::size_t TRANSFORM_COMMAND_SCENE_INFO_FIELD = 0x0u;
 constexpr std::size_t VIEW_MATRIX_FIELD = 0x60u;
 constexpr std::size_t VIEW_PROJECTION_MATRIX_FIELD = 0xA0u;
 constexpr std::size_t VIEW_TRANSLATED_VIEW_MATRIX_FIELD = 0x180u;
+// ViewMatrix x ProjectionMatrix, the matrix FSceneView::Project and so Canvas.Project multiply by.
+constexpr std::size_t VIEW_VIEW_PROJECTION_MATRIX_FIELD = 0x250u;
 // View (FViewInfo).
 constexpr std::size_t VIEW_FLAGS_FIELD = 0x1608u;
 constexpr std::size_t VIEW_POST_PROCESS_PROXIES_FIELD = 0x16C0u;
