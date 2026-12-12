@@ -398,8 +398,10 @@ static void DestroyAmbientOcclusion() {
   D3D11_TEXTURE2D_DESC depth_desc = {};
   scene_depth.texture->GetDesc(&depth_desc);
   // With MSAA the scene color is multisampled, and the depth the base pass draws is not this texture.
+  const SceneColorSurface scene_color = ReadSceneColorSurface();
+  if (scene_color.texture == nullptr || scene_color.rtv == nullptr) return turn_off("the engine's scene color has no texture or render target view", S_OK);
   D3D11_TEXTURE2D_DESC scene_desc = {};
-  ReadSceneColorSurface().texture->GetDesc(&scene_desc);
+  scene_color.texture->GetDesc(&scene_desc);
   if (depth_desc.SampleDesc.Count != 1u || scene_desc.SampleDesc.Count != 1u) {
     return turn_off("the scene is multisampled; turn MSAA off in the game's launcher to use it", S_OK);
   }

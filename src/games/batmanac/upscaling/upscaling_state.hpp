@@ -742,8 +742,10 @@ struct SceneColorSurface {
   ID3D11Texture2D* texture = nullptr;
 };
 
+// Empty before the engine made the scene color surface.
 [[nodiscard]] static SceneColorSurface ReadSceneColorSurface() {
   const auto* surface = reinterpret_cast<const void*>(EngineField<std::uintptr_t>(reinterpret_cast<const void*>(game_image + SCENE_COLOR_SURFACE_OFFSET), 0u));
+  if (surface == nullptr) return {};
   return {.rtv = EngineField<ID3D11RenderTargetView*>(surface, SCENE_COLOR_SURFACE_RTV_FIELD),
           .srv = EngineField<ID3D11ShaderResourceView*>(surface, SCENE_COLOR_SURFACE_SRV_FIELD),
           .texture = EngineField<ID3D11Texture2D*>(surface, SCENE_COLOR_SURFACE_TEXTURE_FIELD)};

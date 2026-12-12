@@ -59,7 +59,8 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const float3 view_vector = normalize(-center_position);
   const float effect_radius = consts.EffectRadius * XE_GTAO_DEFAULT_RADIUS_MULTIPLIER;
   const float2 noise = SpatioTemporalNoise(pixel, uint(consts.NoiseIndex));
-  const float screen_radius = effect_radius / (view_z * consts.NDCToViewMul_x_PixelSize.x);
+  // At most a quarter of the viewport's height: close up, the radius would reach far past the screen.
+  const float screen_radius = min(effect_radius / (view_z * consts.NDCToViewMul_x_PixelSize.x), float(consts.ViewportSize.y) * 0.25f);
   // XeGTAO's first step past the center pixel.
   float visibility = 0.f;
   const float min_step = 1.3f / screen_radius;
@@ -84,7 +85,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
       const float step_noise = frac(noise.y + float(slice + step_index * GTVBAO_STEPS_PER_SIDE) * 0.6180339887498948482f);
       const float step_distance = pow((float(step_index) + step_noise) / float(GTVBAO_STEPS_PER_SIDE), XE_GTAO_DEFAULT_SAMPLE_DISTRIBUTION_POWER) + min_step;
       const float2 pixel_offset = step_distance * screen_direction;
-      const float mip = clamp(log2(length(pixel_offset)) - consts.DepthMIPSamplingOffset, 0.f, float(XE_GTAO_DEPTH_MIP_LEVELS));
+      const float mip = clamp(log2(length(pixel_offset)) - consts.DepthMIPSamplingOffset, 0.f, float(XE_GTAO_DEPTH_MIP_LEVELS - 1u));
       // XeGTAO's snap to the texel center, whose depth the sample takes.
       const float2 sample_offset = round(pixel_offset) * consts.ViewportPixelSize;
       // Side 0 steps along the slice direction, at positive angles from the view vector; side 1 against it.

@@ -8,7 +8,9 @@ float3 CortaoDepthViewPosition(Texture2D<float> depth_buffer, int2 pixel, float2
   const float device_depth = depth_buffer.Load(int3(pixel, 0));
   // The depth of a cleared far-plane pixel, as the prepass tests it.
   const float far_plane_depth = float(depth_scale < 0.f);
-  const float linear_depth = (device_depth == far_plane_depth ? CORTAO_NORMAL_FAR_DEPTH : 1.f / (device_depth * depth_scale + depth_offset));
+  const float inverse_depth = device_depth * depth_scale + depth_offset;
+  // A nonpositive inverse depth, or a depth past the far stand-in, counts as far.
+  const float linear_depth = (device_depth == far_plane_depth || inverse_depth <= 1.f / CORTAO_NORMAL_FAR_DEPTH ? CORTAO_NORMAL_FAR_DEPTH : 1.f / inverse_depth);
   const float2 direction = ((float2(pixel) + 0.5f) * inverse_resolution) * unproject_params.xy + unproject_params.zw;
   return float3(direction * linear_depth, -linear_depth);
 }
