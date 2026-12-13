@@ -39,7 +39,7 @@
 #include "./upscaling_samplers.hpp"
 #include "./upscaling_particles.hpp"
 #include "./upscaling_motion.hpp"
-#include "./upscaling_motion_blur.hpp"
+#include "./motion_blur/upscaling_motion_blur.hpp"
 
 namespace batmanac::upscaling {
 

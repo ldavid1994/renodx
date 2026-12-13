@@ -54,7 +54,7 @@
 #include "./upscaling_particles.hpp"
 #include "./upscaling_ocean.hpp"
 #include "./upscaling_motion.hpp"
-#include "./upscaling_motion_blur.hpp"
+#include "./motion_blur/upscaling_motion_blur.hpp"
 #include "./upscaling_resolve.hpp"
 #include "./upscaling_passes.hpp"
 #include "./upscaling_hooks.hpp"

@@ -36,7 +36,7 @@
 #include "./upscaling_state.hpp"
 #include "./host_link.hpp"
 #include "./upscaling_lifetimes.hpp"
-#include "./upscaling_ambient_occlusion.hpp"
+#include "../ambient_occlusion/ambient_occlusion.hpp"
 
 namespace batmanac::upscaling {
 
