@@ -7,23 +7,41 @@
 
 #include <Windows.h>
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <exception>
 #include <format>
+#include <new>
+#include <vector>
 
 #include <include/reshade.hpp>
 
+#include "../../../utils/detour.hpp"
 #include "../../../utils/platform.hpp"
+#include "./particle_sort.hpp"
 
-// Faster paths for engine CPU work whose results stay bit-identical.
+// Faster paths for engine CPU work: the fmod import, bit-identical, and the sprite particle sort.
 namespace batmanac::engine_cpu {
 
 // The exe's import slot for msvcr90's _CIfmod (4-byte aligned), checked against the export before it is swapped.
 constexpr std::uintptr_t FMOD_IMPORT_SLOT_OFFSET = 0xE054DCu;
 
+// The exe's Sort<FParticleOrder>, called by the sprite particle sort, and its first bytes, checked before it is hooked.
+constexpr std::uintptr_t PARTICLE_SORT_OFFSET = 0x65B310u;
+constexpr std::array<std::uint8_t, 16> PARTICLE_SORT_BYTES = {
+    0x8B, 0x4C, 0x24, 0x08, 0x81, 0xEC, 0x04, 0x01, 0x00, 0x00, 0x83, 0xF9, 0x02, 0x0F, 0x8C, 0x82};
+// Counts up to this stay on the engine's sort, where the radix passes' setup outweighs them.
+constexpr std::int32_t ENGINE_SORT_MAX_COUNT = 64;
+
 static void* crt_fmod = nullptr;
 static void** fmod_import_slot = nullptr;
+
+// Sort(entries, count), __cdecl.
+using ParticleSortFunction = void(__cdecl*)(ParticleOrder*, std::int32_t);
+static ParticleSortFunction particle_sort_trampoline = nullptr;
 
 // Entered through the exe's _CIfmod import: y in st0, x in st1; both are popped and fmod(x, y) is left in st0.
 // msvcr90 classifies both with fxam: for a positive normal y, a normal x reaches fprem, which returns x when |x| < y,
@@ -78,6 +96,24 @@ __declspec(naked) static void FmodFastPath() {
   }
 }
 
+static void __cdecl OnParticleSort(ParticleOrder* entries, std::int32_t count) {
+  if (count <= ENGINE_SORT_MAX_COUNT) {
+    particle_sort_trampoline(entries, count);
+    return;
+  }
+  // Each sorting thread keeps its own buffer, grown to the largest count it has sorted.
+  thread_local std::vector<ParticleOrder> scratch;
+  bool sorted = false;
+  try {
+    sorted = SortByKeyDescending({entries, static_cast<std::size_t>(count)}, &scratch);
+  } catch (const std::bad_alloc&) {
+    reshade::log::message(reshade::log::level::error, "batmanac engine cpu: out of memory for the particle sort's buffer; this sort runs in the engine");
+  }
+  if (!sorted) {
+    particle_sort_trampoline(entries, count);
+  }
+}
+
 // Swaps the import slot's pointer from one function to the other; false when the slot held something else or its
 // protection could not be changed.
 [[nodiscard]] static bool SwapFmodImport(void** slot, void* from, void* to) {
@@ -117,6 +153,25 @@ static void OnInitDevice(reshade::api::device* device) {
       reshade::log::message(reshade::log::level::warning, "batmanac engine cpu: fmod import slot not swapped; fmod keeps its own path");
     }
   }
+
+  std::byte* particle_sort = image + PARTICLE_SORT_OFFSET;
+  if (std::memcmp(particle_sort, PARTICLE_SORT_BYTES.data(), PARTICLE_SORT_BYTES.size()) != 0) {
+    reshade::log::message(reshade::log::level::warning, "batmanac engine cpu: the particle sort differs from the expected bytes; particles keep the engine's sort");
+  } else {
+    particle_sort_trampoline = reinterpret_cast<ParticleSortFunction>(particle_sort);
+    bool installed = false;
+    try {
+      renodx::utils::detour::Install(std::array{renodx::utils::detour::Function(reinterpret_cast<void**>(&particle_sort_trampoline), &OnParticleSort)});
+      installed = true;
+    } catch (const std::exception& error) {
+      particle_sort_trampoline = nullptr;
+      reshade::log::message(reshade::log::level::warning, std::format("batmanac engine cpu: cannot hook the particle sort ({}); particles keep the engine's sort", error.what()).c_str());
+    }
+    if (installed) {
+      reshade::log::message(reshade::log::level::info,
+                            std::format("batmanac engine cpu: particle radix sort at 0x{:08X}", reinterpret_cast<std::uintptr_t>(particle_sort)).c_str());
+    }
+  }
 }
 
 static void OnDestroyDevice(reshade::api::device* device) {
@@ -129,6 +184,17 @@ static void OnDestroyDevice(reshade::api::device* device) {
                                                                  : "batmanac engine cpu: the fmod import slot was not restored and the add-on could not be pinned"));
     }
     fmod_import_slot = nullptr;
+  }
+  if (particle_sort_trampoline != nullptr) {
+    try {
+      renodx::utils::detour::Uninstall(std::array{renodx::utils::detour::Function(reinterpret_cast<void**>(&particle_sort_trampoline), &OnParticleSort)});
+      particle_sort_trampoline = nullptr;
+    } catch (const std::exception& error) {
+      // The exe may still jump to the detour, so the add-on must not be unloaded.
+      const bool pinned = renodx::utils::platform::PinModule(reinterpret_cast<const void*>(&OnParticleSort));
+      reshade::log::message(reshade::log::level::error, std::format("batmanac engine cpu: cannot unhook the particle sort ({}){}", error.what(),
+                                                                    (pinned ? "; the add-on stays loaded" : "; the add-on could not be pinned")).c_str());
+    }
   }
   hooked_device.store(nullptr);
 }
