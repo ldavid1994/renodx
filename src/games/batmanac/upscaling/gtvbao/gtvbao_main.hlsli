@@ -87,16 +87,22 @@ void main(uint2 pixel : SV_DispatchThreadID) {
       const float2 pixel_offset = step_distance * screen_direction;
       const float mip = clamp(log2(length(pixel_offset)) - consts.DepthMIPSamplingOffset, 0.f, float(XE_GTAO_DEPTH_MIP_LEVELS - 1u));
       // XeGTAO's snap to the texel center, whose depth the sample takes.
-      const float2 sample_offset = round(pixel_offset) * consts.ViewportPixelSize;
+      const int2 snapped_offset = int2(round(pixel_offset));
       // Side 0 steps along the slice direction, at positive angles from the view vector; side 1 against it.
       [unroll]
       for (uint side_index = 0u; side_index < 2u; ++side_index) {
+        const int2 sample_pixel = int2(pixel) + (side_index == 0u ? snapped_offset : -snapped_offset);
+        // Off the screen no depth describes the sample: it occludes nothing.
+        if (any(uint2(sample_pixel) >= uint2(consts.ViewportSize))) continue;
         const float side_sign = (side_index == 0u ? 1.f : -1.f);
-        const float2 sample_screen_position = screen_position + side_sign * sample_offset;
-        // Off the screen the sampler's clamp returns the edge's depth, which placed at this position is no surface of
-        // the scene: such a sample occludes nothing.
-        if (any(abs(sample_screen_position - 0.5f) > 0.5f)) continue;
-        const float sample_z = view_depth.SampleLevel(point_clamp_sampler, sample_screen_position, mip);
+        const float2 sample_screen_position = (float2(sample_pixel) + 0.5f) * consts.ViewportPixelSize;
+        // Mip m holds the 2^m-pixel blocks from the top left, floor(size / 2^m) of them: normalized coordinates drift
+        // off those blocks where the size is no multiple of 2^m. The nearest mip as point mip filtering picks it, or a
+        // finer one for a partial block at the right or bottom edge.
+        uint level = uint(mip + 0.5f);
+        [loop]
+        while (level > 0u && any((sample_pixel >> level) >= (int2(consts.ViewportSize) >> level))) --level;
+        const float sample_z = view_depth.Load(int3(sample_pixel >> level, level));
         const float3 front_position = XeGTAO_ComputeViewspacePosition(sample_screen_position, sample_z, consts);
         // A point on or under the tangent plane occludes nothing. Off the slice after the snap, a point of the same flat
         // surface would otherwise measure above the hemisphere's edge and set sectors.
