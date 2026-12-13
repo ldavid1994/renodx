@@ -36,9 +36,54 @@ constexpr std::uint32_t INPUT_CONTROL_POINT_OPERAND = 25u;
 constexpr std::uint32_t OUTPUT_CONTROL_POINT_OPERAND = 26u;
 constexpr std::uint32_t INPUT_PATCH_CONSTANT_OPERAND = 27u;
 
+constexpr std::uint32_t BREAK_OPCODE = 2u;
+constexpr std::uint32_t BREAKC_OPCODE = 3u;
+constexpr std::uint32_t CALL_OPCODE = 4u;
+constexpr std::uint32_t CALLC_OPCODE = 5u;
+constexpr std::uint32_t CASE_OPCODE = 6u;
+constexpr std::uint32_t CONTINUE_OPCODE = 7u;
+constexpr std::uint32_t CONTINUEC_OPCODE = 8u;
+constexpr std::uint32_t DEFAULT_OPCODE = 10u;
+constexpr std::uint32_t ELSE_OPCODE = 18u;
+constexpr std::uint32_t ENDIF_OPCODE = 21u;
+constexpr std::uint32_t ENDLOOP_OPCODE = 22u;
+constexpr std::uint32_t ENDSWITCH_OPCODE = 23u;
+constexpr std::uint32_t IF_OPCODE = 31u;
+constexpr std::uint32_t IMUL_OPCODE = 38u;
+constexpr std::uint32_t LABEL_OPCODE = 44u;
+constexpr std::uint32_t LOOP_OPCODE = 48u;
 constexpr std::uint32_t CUSTOMDATA_OPCODE = 53u;
-// A signature element's system value for SV_Position.
+constexpr std::uint32_t NOP_OPCODE = 58u;
+constexpr std::uint32_t RET_OPCODE = 62u;
+constexpr std::uint32_t RETC_OPCODE = 63u;
+constexpr std::uint32_t SWITCH_OPCODE = 76u;
+constexpr std::uint32_t SINCOS_OPCODE = 77u;
+constexpr std::uint32_t UDIV_OPCODE = 78u;
+constexpr std::uint32_t UMUL_OPCODE = 81u;
+constexpr std::uint32_t DCL_CONSTANT_BUFFER_OPCODE = 89u;
+constexpr std::uint32_t DCL_INDEX_RANGE_OPCODE = 91u;
+constexpr std::uint32_t DCL_INPUT_OPCODE = 95u;
+constexpr std::uint32_t DCL_INPUT_SGV_OPCODE = 96u;
+constexpr std::uint32_t DCL_INPUT_SIV_OPCODE = 97u;
+constexpr std::uint32_t DCL_INPUT_PS_SIV_OPCODE = 100u;
+constexpr std::uint32_t DCL_OUTPUT_OPCODE = 101u;
+constexpr std::uint32_t DCL_OUTPUT_SIV_OPCODE = 103u;
+constexpr std::uint32_t DCL_TEMPS_OPCODE = 104u;
+constexpr std::uint32_t DCL_INDEXABLE_TEMP_OPCODE = 105u;
+constexpr std::uint32_t HS_DECLS_OPCODE = 113u;
+constexpr std::uint32_t HS_CONTROL_POINT_PHASE_OPCODE = 114u;
+constexpr std::uint32_t HS_FORK_PHASE_OPCODE = 115u;
+constexpr std::uint32_t HS_JOIN_PHASE_OPCODE = 116u;
+constexpr std::uint32_t INTERFACE_CALL_OPCODE = 120u;
+constexpr std::uint32_t UADDC_OPCODE = 132u;
+constexpr std::uint32_t USUBB_OPCODE = 133u;
+constexpr std::uint32_t SWAPC_OPCODE = 142u;
+constexpr std::uint32_t FIRST_UAV_DECLARATION_OPCODE = 156u;
+constexpr std::uint32_t LAST_UAV_DECLARATION_OPCODE = 160u;
+// SV_Position's system value, in a signature element or a system-value declaration.
 constexpr std::uint32_t POSITION_VALUE = 1u;
+// The registers of one interface between shader stages.
+constexpr std::uint32_t INTERFACE_REGISTERS = 32u;
 
 // A container's chunk with its header (fourcc, size in bytes); empty when there is none.
 inline std::span<const std::uint32_t> FindChunk(std::span<const std::uint32_t> container, std::uint32_t fourcc) {
@@ -216,7 +261,6 @@ inline std::vector<std::uint8_t> MovePositionInput(std::span<const std::uint8_t>
   const std::span<const std::uint32_t> program = FindProgram(tokens);
   const std::size_t program_start = static_cast<std::size_t>(program.data() - tokens.data());
   ForEachInstruction(program, [&](std::size_t t, std::uint32_t opcode, std::uint32_t length) {
-    constexpr std::uint32_t DCL_INPUT_PS_SIV_OPCODE = 100u;
     const std::size_t end = t + length;
     for (std::size_t operand = SkipExtended(program, t); operand < end;) {
       operand += WalkOperand(program, operand, [&](std::size_t position, std::uint32_t index, std::size_t immediate) {

@@ -31,6 +31,7 @@
 
 #include "../../../utils/detour.hpp"
 #include "./engine_offsets.hpp"
+#include "./engine_signatures.hpp"
 #include "./upscaling_types.hpp"
 #include "./upscaling_state.hpp"
 #include "./host_link.hpp"
@@ -491,6 +492,21 @@ static void UninstallEngineHooks() {
   const auto* dos_header = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
   const auto* nt_headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos_header->e_lfanew);
   const IMAGE_SECTION_HEADER* sections = IMAGE_FIRST_SECTION(nt_headers);
+  // How many rel32 calls of each target the exe's executable sections hold.
+  auto exe_callers_of = [&]<std::size_t TARGET_COUNT>(const std::array<const std::byte*, TARGET_COUNT>& targets) {
+    std::array<std::size_t, TARGET_COUNT> callers = {};
+    for (WORD section_index = 0; section_index < nt_headers->FileHeader.NumberOfSections; ++section_index) {
+      const IMAGE_SECTION_HEADER& section = sections[section_index];
+      if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0u) continue;
+      const std::byte* begin = image + section.VirtualAddress;
+      for (std::size_t offset = 5u; offset <= section.Misc.VirtualSize; ++offset) {
+        for (std::size_t index = 0u; index < TARGET_COUNT; ++index) {
+          callers[index] += (CallsTarget(begin + offset, targets[index]) ? 1u : 0u);
+        }
+      }
+    }
+    return callers;
+  };
 
   if (scene_view_trampoline == nullptr) {
     const auto [match, match_count] = FindCode(CALC_SCENE_VIEW_PATTERN);
@@ -553,23 +569,8 @@ static void UninstallEngineHooks() {
     for (const std::uint32_t return_offset : DESTROY_RENDERER_RETURN_OFFSETS) {
       callers_read = callers_read && return_offset <= image_size && CallsTarget(image + return_offset, destroy_scene_renderer);
     }
-    std::size_t exe_direct_callers = 0u;
-    std::size_t exe_render_state_callers = 0u;
-    std::size_t exe_render_callers = 0u;
-    std::size_t exe_construct_callers = 0u;
-    std::size_t exe_destroy_callers = 0u;
-    for (WORD section_index = 0; section_index < nt_headers->FileHeader.NumberOfSections; ++section_index) {
-      const IMAGE_SECTION_HEADER& section = sections[section_index];
-      if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0u) continue;
-      const std::byte* begin = image + section.VirtualAddress;
-      for (std::size_t offset = 5u; offset <= section.Misc.VirtualSize; ++offset) {
-        exe_direct_callers += (CallsTarget(begin + offset, draw_mesh) ? 1u : 0u);
-        exe_render_state_callers += (CallsTarget(begin + offset, mesh_render_state) ? 1u : 0u);
-        exe_render_callers += (CallsTarget(begin + offset, render_scene) ? 1u : 0u);
-        exe_construct_callers += (CallsTarget(begin + offset, construct_scene_renderer) ? 1u : 0u);
-        exe_destroy_callers += (CallsTarget(begin + offset, destroy_scene_renderer) ? 1u : 0u);
-      }
-    }
+    const auto [exe_direct_callers, exe_render_state_callers, exe_render_callers, exe_construct_callers, exe_destroy_callers] =
+        exe_callers_of(std::array<const std::byte*, 5>{draw_mesh, mesh_render_state, render_scene, construct_scene_renderer, destroy_scene_renderer});
     if (!callers_read || exe_direct_callers != direct_callers || exe_render_state_callers != MESH_RENDER_STATE_CALLERS || exe_render_callers != render_return_offsets.size()
         || exe_construct_callers != construct_return_offsets.size() || exe_destroy_callers != DESTROY_RENDERER_RETURN_OFFSETS.size()) {
       TurnOffAntiAliasing(std::format("the exe's DrawMesh, FMeshDrawingPolicy::SetMeshRenderState, BeginRenderingViewFamily, Render and FSceneRenderer "
@@ -634,19 +635,8 @@ static void UninstallEngineHooks() {
                                       set_count, bind_count, name_init_count));
       return false;
     }
-    std::size_t exe_set_callers = 0u;
-    std::size_t exe_set_shader_callers = 0u;
-    std::size_t exe_name_init_callers = 0u;
-    for (WORD section_index = 0; section_index < nt_headers->FileHeader.NumberOfSections; ++section_index) {
-      const IMAGE_SECTION_HEADER& section = sections[section_index];
-      if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0u) continue;
-      const std::byte* begin = image + section.VirtualAddress;
-      for (std::size_t offset = 5u; offset <= section.Misc.VirtualSize; ++offset) {
-        exe_set_callers += (CallsTarget(begin + offset, material_pixel_set) ? 1u : 0u);
-        exe_set_shader_callers += (CallsTarget(begin + offset, set_shader) ? 1u : 0u);
-        exe_name_init_callers += (CallsTarget(begin + offset, found_name_init) ? 1u : 0u);
-      }
-    }
+    const auto [exe_set_callers, exe_set_shader_callers, exe_name_init_callers] =
+        exe_callers_of(std::array<const std::byte*, 3>{material_pixel_set, set_shader, found_name_init});
     if (exe_set_callers != MATERIAL_PIXEL_SET_CALLERS || exe_set_shader_callers != 1u || exe_name_init_callers != NAME_INIT_CALLERS) {
       TurnOffAntiAliasing(std::format("the material pixel Set, SetShader and FName::Init callers are not the ones read ({} Set callers of {} read, {} SetShader "
                                       "callers of 1 read, {} FName::Init callers of {} read); no texture LOD bias",
@@ -691,17 +681,7 @@ static void UninstallEngineHooks() {
     for (const std::uint32_t return_offset : INIT_VIEWS_RETURN_OFFSETS) {
       callers_read = callers_read && return_offset <= image_size && CallsTarget(image + return_offset, init_views);
     }
-    std::size_t exe_view_info_callers = 0u;
-    std::size_t exe_init_views_callers = 0u;
-    for (WORD section_index = 0; section_index < nt_headers->FileHeader.NumberOfSections; ++section_index) {
-      const IMAGE_SECTION_HEADER& section = sections[section_index];
-      if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0u) continue;
-      const std::byte* begin = image + section.VirtualAddress;
-      for (std::size_t offset = 5u; offset <= section.Misc.VirtualSize; ++offset) {
-        exe_view_info_callers += (CallsTarget(begin + offset, construct_view_info) ? 1u : 0u);
-        exe_init_views_callers += (CallsTarget(begin + offset, init_views) ? 1u : 0u);
-      }
-    }
+    const auto [exe_view_info_callers, exe_init_views_callers] = exe_callers_of(std::array<const std::byte*, 2>{construct_view_info, init_views});
     if (!callers_read || exe_view_info_callers != 1u || exe_init_views_callers != INIT_VIEWS_RETURN_OFFSETS.size()) {
       TurnOffAntiAliasing(std::format("the exe's FSceneView constructor, FViewInfo constructor and InitViews calls are not the ones read ({} FViewInfo constructor "
                                       "calls, 1 read; {} InitViews calls, {} read); no player view from the engine",
@@ -824,17 +804,7 @@ static void UninstallEngineHooks() {
         failure = std::format("the call before return offset 0x{:X} is not the runner's", return_offset);
       }
     }
-    std::array<std::size_t, engine_calls.size()> exe_callers = {};
-    for (WORD section_index = 0; failure.empty() && section_index < nt_headers->FileHeader.NumberOfSections; ++section_index) {
-      const IMAGE_SECTION_HEADER& section = sections[section_index];
-      if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0u) continue;
-      const std::byte* begin = image + section.VirtualAddress;
-      for (std::size_t offset = 5u; offset <= section.Misc.VirtualSize; ++offset) {
-        for (std::size_t index = 0u; index < engine_calls.size(); ++index) {
-          exe_callers[index] += (CallsTarget(begin + offset, functions[index]) ? 1u : 0u);
-        }
-      }
-    }
+    const std::array<std::size_t, engine_calls.size()> exe_callers = (failure.empty() ? exe_callers_of(functions) : std::array<std::size_t, engine_calls.size()>{});
     for (std::size_t index = 0u; index < engine_calls.size() && failure.empty(); ++index) {
       if (exe_callers[index] != engine_calls[index].direct_callers) {
         failure = std::format("{} has {} direct calls in the exe, {} read", engine_calls[index].name, exe_callers[index], engine_calls[index].direct_callers);
