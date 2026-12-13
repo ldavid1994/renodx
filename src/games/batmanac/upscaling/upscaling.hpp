@@ -82,9 +82,8 @@ static void CaptureViewBuffer(ID3D11DeviceContext* context) {
   const std::uintptr_t view_state = engine_view.view_state;
   bool wants_view = false;
   if (has_view && view_state != 0u && view_state == resolve_state.player_view_state) {
-    const std::shared_lock lock(view_state_views.mutex);
-    const auto recorded = view_state_views.views.find(view_state);
-    wants_view = recorded == view_state_views.views.end() || recorded->second[view_slot].frame != frame;
+    const std::array<FamilyView, 2>* const recorded = DrawViewStateViews();
+    wants_view = recorded == nullptr || (*recorded)[view_slot].frame != frame;
   }
   if (aa_enabled == 0.f || resolve_state.last_resolve_frame == frame || !wants_view) return;
   ID3D11DepthStencilView* depth_view = nullptr;
@@ -102,6 +101,7 @@ static void CaptureViewBuffer(ID3D11DeviceContext* context) {
   FamilyView* recording = nullptr;
   {
     const std::unique_lock lock(view_state_views.mutex);
+    ++view_state_views.generation;
     recording = &view_state_views.views[view_state][view_slot];
   }
   if (UploadConstants(context, engine_view.view_rows, &recording->view, "cannot create a view buffer; moving objects keep the camera's motion")) {
@@ -186,28 +186,6 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
       const std::uint64_t frame = resolve_state.player_render;
       const auto view_slot = static_cast<std::uint32_t>(frame & 1u);
       const std::uint32_t hull_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::hull_shader, &state_cache);
-      const std::uint32_t domain_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::domain_shader, &state_cache);
-      // The constant buffer slots each stage's shader declares, and the rows it declares in each.
-      std::array<std::uint16_t, 3> declared_slots = {};
-      std::array<std::array<std::uint16_t, VERTEX_CONSTANT_SLOTS>, 3> declared_rows = {};
-      {
-        const std::shared_lock lock(motion_shaders.mutex);
-        if (const auto shader = motion_shaders.vertex_shaders.find(vertex_shader); shader != motion_shaders.vertex_shaders.end()) {
-          const auto& [hash, motion_shader] = *shader;
-          declared_slots[0] = motion_shader.constant_slots;
-          declared_rows[0] = motion_shader.constant_rows;
-        }
-        if (const auto shader = motion_shaders.hull_shaders.find(hull_shader); shader != motion_shaders.hull_shaders.end()) {
-          const auto& [hash, motion_shader] = *shader;
-          declared_slots[1] = motion_shader.constant_slots;
-          declared_rows[1] = motion_shader.constant_rows;
-        }
-        if (const auto shader = motion_shaders.domain_shaders.find(domain_shader); shader != motion_shaders.domain_shaders.end()) {
-          const auto& [hash, motion_shader] = *shader;
-          declared_slots[2] = motion_shader.constant_slots;
-          declared_rows[2] = motion_shader.constant_rows;
-        }
-      }
       const bool history_draw = hull_shader != 0u
                                 || ShaderAnimatedDraw(mesh_bracket.material, next_scene_info.scene_info, (SetUpForDrawnMesh(next_scene_info.mesh) ? next_scene_info.mesh : 0u),
                                                       mesh_bracket.static_element, mesh_bracket.pass, false);
@@ -259,6 +237,28 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
         }
       }
       if (history_draw && player_view) {
+        const std::uint32_t domain_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::domain_shader, &state_cache);
+        // The constant buffer slots each stage's shader declares, and the rows it declares in each.
+        std::array<std::uint16_t, 3> declared_slots = {};
+        std::array<std::array<std::uint16_t, VERTEX_CONSTANT_SLOTS>, 3> declared_rows = {};
+        {
+          const std::shared_lock lock(motion_shaders.mutex);
+          if (const auto shader = motion_shaders.vertex_shaders.find(vertex_shader); shader != motion_shaders.vertex_shaders.end()) {
+            const auto& [hash, motion_shader] = *shader;
+            declared_slots[0] = motion_shader.constant_slots;
+            declared_rows[0] = motion_shader.constant_rows;
+          }
+          if (const auto shader = motion_shaders.hull_shaders.find(hull_shader); shader != motion_shaders.hull_shaders.end()) {
+            const auto& [hash, motion_shader] = *shader;
+            declared_slots[1] = motion_shader.constant_slots;
+            declared_rows[1] = motion_shader.constant_rows;
+          }
+          if (const auto shader = motion_shaders.domain_shaders.find(domain_shader); shader != motion_shaders.domain_shaders.end()) {
+            const auto& [hash, motion_shader] = *shader;
+            declared_slots[2] = motion_shader.constant_slots;
+            declared_rows[2] = motion_shader.constant_rows;
+          }
+        }
         const std::size_t stages = (hull_shader == 0u ? 1u : 3u);
         // Each stage's buffers from its first to its last declared slot.
         std::array<std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>, 3> constants = {};
@@ -635,7 +635,7 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
     if (aa_enabled == 0.f || after_fog || after_upscale_attempt || !scene_draw || !aa_resolving.load()) {
       CountSkip(Skip::AFTER_UPSCALER, 0u);
     } else {
-      handled = MarkCharacter(cmd_list, draw, vertex_shader, drawn_streams);
+      handled = MarkCharacter(cmd_list, draw, vertex_shader, drawn_streams, &state_cache);
     }
   });
   return handled || game_draw_issued;
@@ -975,6 +975,7 @@ static void OnDestroyDevice(reshade::api::device* device) {
     decltype(view_state_views.views) views;
     {
       const std::unique_lock lock(view_state_views.mutex);
+      ++view_state_views.generation;
       views.swap(view_state_views.views);
     }
     for (auto& [view_state, state_views] : views) {

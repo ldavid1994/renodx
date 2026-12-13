@@ -353,6 +353,7 @@ static void ReleaseCharacterTargets() {
   release(&resolve_state.read_only_depth_view);
   {
     const std::unique_lock lock(view_state_views.mutex);
+    ++view_state_views.generation;
     for (auto& [view_state, views] : view_state_views.views) {
       ReleaseViewStateViews(&views);
     }
@@ -889,7 +890,8 @@ struct RecordedMotion {
   return recorded;
 }
 
-[[nodiscard]] static bool MarkCharacter(reshade::api::command_list* cmd_list, const DrawArguments& draw, std::uint32_t vertex_shader, const DrawnStreams& drawn_streams) {
+[[nodiscard]] static bool MarkCharacter(reshade::api::command_list* cmd_list, const DrawArguments& draw, std::uint32_t vertex_shader, const DrawnStreams& drawn_streams,
+                                        renodx::utils::state::CommandListStateCache* state_cache) {
   MarkedDraw marked = {.vertex_shader = vertex_shader};
   // A mesh element draw whose material setup did not reach its DrawMesh gets no motion.
   // Only the engine's mesh draw names the mesh a draw belongs to; a draw whose material setup did not reach it gets none.
@@ -954,8 +956,8 @@ struct RecordedMotion {
   }
   marked.sprite_quads = marked.sprite_instance != 0u;
   marked.instanced_emitter = rendering_mesh_emitter.path == MeshEmitterPath::INSTANCED || rendering_mesh_emitter.path == MeshEmitterPath::INSTANCED_CPU;
-  marked.hull_shader_hash = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::hull_shader);
-  marked.domain_shader_hash = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::domain_shader);
+  marked.hull_shader_hash = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::hull_shader, state_cache);
+  marked.domain_shader_hash = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::domain_shader, state_cache);
   marked.tessellated = marked.hull_shader_hash != 0u;
   bool stream_out_pending = false;
   {
@@ -1032,18 +1034,14 @@ struct RecordedMotion {
       }
       return depth_state_desc.DepthEnable != FALSE && depth_state_desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO;
     };
-    std::array<ID3D11Buffer*, CAPTURED_VERTEX_BUFFER_SLOTS> vertex_buffers = {};
-    context->IAGetVertexBuffers(0u, CAPTURED_VERTEX_BUFFER_SLOTS, vertex_buffers.data(), nullptr, nullptr);
     // A CPU-built mesh: the engine wrote one of the vertex buffers it reads or its index buffer after the previous player
     // render, or it draws from CPU data (the ring buffers the call fills, a sprite, beam, trail or flare factory's
     // vertices, or an instanced mesh emitter whose instance stream the CPU fills). A buffer not written since then holds
     // the vertices or indices last frame drew.
     marked.cpu_built = marked.particle_sprites || marked.instanced_emitter || cpu_data_draw.indices != nullptr || index_write.written;
+    // The draw's own write states of its bound streams, as DispatchDraw noted them; an empty slot has none.
     for (UINT slot = 0u; slot < CAPTURED_VERTEX_BUFFER_SLOTS; ++slot) {
-      ID3D11Buffer* buffer = vertex_buffers[slot];
-      if (buffer == nullptr) continue;
       marked.cpu_built = marked.cpu_built || (read_streams.test(slot) && stream_writes[slot].written);
-      buffer->Release();
     }
     if (!marked.cpu_built) {
       if (!marked.reads_object_transform && !marked.shader_animated) {

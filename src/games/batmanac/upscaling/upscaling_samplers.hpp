@@ -242,12 +242,14 @@ static void OnPushDescriptors(
   if (reshade::api::command_queue* queue = game_queue.load(); queue != nullptr && cmd_list == queue->get_immediate_command_list()) {
     for (std::uint32_t i = 0u; i < update.count; ++i) {
       TwinBinding& binding = twin_bindings[first_slot + i];
+      auto* game_sampler = reinterpret_cast<ID3D11SamplerState*>(game_samplers[i].handle);
+      // The same twin for the same game sampler keeps the record and the reference it holds.
+      if (referenced_twins[i] != nullptr && binding.twin == referenced_twins[i] && binding.game_sampler == game_sampler) continue;
       if (binding.game_sampler != nullptr) {
         binding.game_sampler->Release();
       }
       binding = {};
       if (referenced_twins[i] != nullptr) {
-        auto* game_sampler = reinterpret_cast<ID3D11SamplerState*>(game_samplers[i].handle);
         game_sampler->AddRef();
         binding = {.twin = referenced_twins[i], .game_sampler = game_sampler};
       }

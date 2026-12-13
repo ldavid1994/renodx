@@ -754,11 +754,22 @@ static void __fastcall OnSetViewParameters(void* rhi, void*, void* view, void* v
 // The view records, by frame parity, of the view state a draw is drawn in: the state of the engine's last view setup this
 // frame, whose view buffers the draw reads. Null without the engine hooks or when that view state has none (only the
 // player's has one). The record outlives the lock: only its view state's end erases it, after the draws that read it.
+// The map's nodes stay put, so this thread's last lookup holds until the generation moves.
 static std::array<FamilyView, 2>* DrawViewStateViews() {
   if (set_view_parameters_trampoline == nullptr || engine_view.frame != resolve_state.player_render) return nullptr;
+  struct LastLookup {
+    std::uintptr_t view_state = 0u;
+    std::uint64_t generation = UINT64_MAX;
+    std::array<FamilyView, 2>* views = nullptr;
+  };
+  thread_local LastLookup last_lookup;
+  // Read before the lock: a change in between leaves an older generation, which the next call refreshes.
+  const std::uint64_t generation = view_state_views.generation.load();
+  if (last_lookup.generation == generation && last_lookup.view_state == engine_view.view_state) return last_lookup.views;
   const std::shared_lock lock(view_state_views.mutex);
   const auto found = view_state_views.views.find(engine_view.view_state);
-  return (found != view_state_views.views.end() ? &found->second : nullptr);
+  last_lookup = {.view_state = engine_view.view_state, .generation = generation, .views = (found != view_state_views.views.end() ? &found->second : nullptr)};
+  return last_lookup.views;
 }
 
 // BatmanAC.exe's FSceneViewState destructor body, __thiscall on the view state: run by its deferred delete on the game
@@ -770,6 +781,7 @@ static void __fastcall OnDestroyViewState(void* view_state, void*) {
   decltype(view_state_views.views)::node_type ended;
   {
     const std::unique_lock lock(view_state_views.mutex);
+    ++view_state_views.generation;
     ended = view_state_views.views.extract(reinterpret_cast<std::uintptr_t>(view_state));
   }
   if (!ended.empty()) {

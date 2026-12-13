@@ -591,6 +591,8 @@ static EndedObjects ended_objects;
 struct ViewStateViews {
   std::shared_mutex mutex;
   std::unordered_map<std::uintptr_t, std::array<FamilyView, 2>> views;
+  // Raised under the lock before every insert or erase: a thread's last lookup stands while it is unchanged.
+  std::atomic<std::uint64_t> generation = 0u;
 };
 static ViewStateViews view_state_views;
 // Rope fills, made on the game thread, by the render data each built until a rebuild of it takes the record on the
