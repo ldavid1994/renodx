@@ -681,7 +681,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .section = "Ambient Occlusion",
             .tooltip = "50 is the technique's own occlusion, 100 its square, 200 its fourth power, 0 none.",
             .max = 200.f,
-            .parse = [](float value) { return value * 0.02f; },
+            // A typed-in value skips the slider's range; a negative exponent would brighten occluded pixels.
+            .parse = [](float value) { return std::max(value, 0.f) * 0.02f; },
             .is_visible = []() { return shader_injection.custom_ambient_occlusion != 0.f; },
         });
 #ifndef NDEBUG

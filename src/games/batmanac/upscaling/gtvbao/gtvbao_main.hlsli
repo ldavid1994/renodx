@@ -93,6 +93,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
       for (uint side_index = 0u; side_index < 2u; ++side_index) {
         const float side_sign = (side_index == 0u ? 1.f : -1.f);
         const float2 sample_screen_position = screen_position + side_sign * sample_offset;
+        // Off the screen the sampler's clamp returns the edge's depth, which placed at this position is no surface of
+        // the scene: such a sample occludes nothing.
+        if (any(abs(sample_screen_position - 0.5f) > 0.5f)) continue;
         const float sample_z = view_depth.SampleLevel(point_clamp_sampler, sample_screen_position, mip);
         const float3 front_position = XeGTAO_ComputeViewspacePosition(sample_screen_position, sample_z, consts);
         // A point on or under the tangent plane occludes nothing. Off the slice after the snap, a point of the same flat

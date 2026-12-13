@@ -28,8 +28,13 @@ void main(uint3 group_id: SV_GroupID, uint3 group_thread_id: SV_GroupThreadID, u
   GroupMemoryBarrierWithGroupSync();
   [unroll]
   for (uint stride = 32u; stride > 0u; stride >>= 1u) {
-    if (group_index < stride && longest_vectors[group_index + stride].z > longest_vectors[group_index].z) {
-      longest_vectors[group_index] = longest_vectors[group_index + stride];
+    // HLSL's && does not short-circuit: the bounds test needs its own branch, or lanes past the stride read past the
+    // array.
+    [branch]
+    if (group_index < stride) {
+      if (longest_vectors[group_index + stride].z > longest_vectors[group_index].z) {
+        longest_vectors[group_index] = longest_vectors[group_index + stride];
+      }
     }
     GroupMemoryBarrierWithGroupSync();
   }
