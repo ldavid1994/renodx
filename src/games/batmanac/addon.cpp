@@ -28,6 +28,7 @@
 #include "../../utils/resource_upgrade.hpp"
 #include "../../utils/settings.hpp"
 #include "../../utils/swapchain.hpp"
+#include "./engine_cpu/engine_cpu.hpp"
 #include "./shared.h"
 #include "./upscaling/upscaling.hpp"
 
@@ -756,6 +757,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   renodx::mods::swapchain::Use(fdw_reason, &shader_injection);
   renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
   batmanac::upscaling::Use(fdw_reason, &shader_injection);
+  batmanac::engine_cpu::Use(fdw_reason);
 
   return TRUE;
 }
