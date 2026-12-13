@@ -21,6 +21,7 @@
 #include <include/reshade.hpp>
 
 #include "../../shared.h"
+#include "../engine_offsets.hpp"
 #include "../upscaling_types.hpp"
 #include "../upscaling_state.hpp"
 #include "../host_link.hpp"
@@ -47,6 +48,12 @@ struct MotionBlurState {
 
 static MotionBlurState motion_blur;
 
+// The game's motion blur (its launcher setting): on top of it, the add-on's would blur the frame twice. Off before the
+// engine hooks.
+[[nodiscard]] static bool GameMotionBlurOn() {
+  return game_image != 0u && EngineField<std::uint32_t>(reinterpret_cast<const void*>(game_image), SYSTEM_SETTINGS_MOTION_BLUR_OFFSET) != 0u;
+}
+
 static void DestroyMotionBlurTargets(reshade::api::device* device) {
   for (ComputeTarget* target : {&motion_blur.tile_max, &motion_blur.neighbor_max, &motion_blur.blurred}) {
     DestroyComputeTarget(device, target);
@@ -58,14 +65,14 @@ static void DestroyMotionBlurTargets(reshade::api::device* device) {
 // The upscaler output the composite draws, between the wait for the host's output and the composite: blurred by the
 // motion handed to the upscaler while Motion Blur is on and the history holds (no blur across a camera cut), else
 // host_link.output_srv. The passes use the input pass's layout and compute slots, which Resolve saves and restores.
-// Switched Off, the targets are released.
+// Switched Off, or with the game's motion blur on, the targets are released.
 [[nodiscard]] static ID3D11ShaderResourceView* MotionBlurredOutput(reshade::api::command_list* cmd_list, const UpscalingConstants& constants, bool history_valid) {
   auto* device = cmd_list->get_device();
   // The wall clock, not the game's time: slow motion keeps its short streaks, and a hitch's long frame is scaled down.
   const auto resolve_time = std::chrono::steady_clock::now();
   const double frame_seconds = (motion_blur.previous_resolve_time.has_value() ? std::chrono::duration<double>(resolve_time - *motion_blur.previous_resolve_time).count() : 0.0);
   motion_blur.previous_resolve_time = resolve_time;
-  if (shader_injection->custom_motion_blur == 0.f) {
+  if (shader_injection->custom_motion_blur == 0.f || GameMotionBlurOn()) {
     if (motion_blur.blurred.resource.handle != 0u) {
       DestroyMotionBlurTargets(device);
     }

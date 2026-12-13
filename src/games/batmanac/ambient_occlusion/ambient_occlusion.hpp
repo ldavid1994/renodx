@@ -333,7 +333,7 @@ static void DestroyAmbientOcclusion() {
   } else if (ambient_occlusion.gtvbao.prefilter_shader != nullptr) {
     DestroyGtvbao();
   }
-  if (ambient_occlusion.failed || hbao_compute_trampoline == nullptr || group != 1u) return false;
+  if (ambient_occlusion.failed || scene_multisampled.load() || hbao_compute_trampoline == nullptr || group != 1u) return false;
   const char* technique_name = (technique == AmbientOcclusionTechnique::GTVBAO ? "GT-VBAO" : "CORTAO");
 
   // In DPG begin's order: its veto function runs only after the other terms hold.
@@ -403,7 +403,8 @@ static void DestroyAmbientOcclusion() {
   D3D11_TEXTURE2D_DESC scene_desc = {};
   scene_color.texture->GetDesc(&scene_desc);
   if (depth_desc.SampleDesc.Count != 1u || scene_desc.SampleDesc.Count != 1u) {
-    return turn_off("the scene is multisampled; turn MSAA off in the game's launcher to use it", S_OK);
+    HoldOffForMultisampledScene();
+    return false;
   }
   const auto width = EngineField<std::uint32_t>(renderer, RENDERER_FAMILY_SIZE_X_FIELD);
   const auto height = EngineField<std::uint32_t>(renderer, RENDERER_FAMILY_SIZE_Y_FIELD);

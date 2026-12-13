@@ -510,6 +510,12 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
         renodx::mods::swapchain::prevent_full_screen = (prevent_full_screen_setting->GetValue() == 1.f);
 
         settings.push_back(new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::TEXT,
+            .label = "Requires MSAA disabled in the game launcher.",
+            .section = "Anti-Aliasing",
+            .is_visible = []() { return batmanac::upscaling::scene_multisampled.load(); },
+        });
+        settings.push_back(new renodx::utils::settings::Setting{
             .key = batmanac::upscaling::AA_SETTING_KEY,
             .binding = &batmanac::upscaling::aa_enabled,
             .value_type = renodx::utils::settings::SettingValueType::INTEGER,
@@ -517,14 +523,14 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .label = "Anti-Aliasing",
             .section = "Anti-Aliasing",
             .tooltip =
-                "Temporal anti-aliasing at native resolution, by the method below. Needs anti-aliasing off in the game's\n"
-                "launcher (no MSAA, no FXAA). With MSAA on, or if it cannot start, it turns itself off and the game's image\n"
-                "stays as it is.",
+                "Native-resolution temporal anti-aliasing using the selected method.\n"
+                "Requires MSAA and FXAA disabled in the game launcher.",
             .labels = {"Off", "On"},
-            // Greyed out after a failure: the choice stays as saved, and the status line below says why it is off.
-            .is_enabled = []() { return !batmanac::upscaling::host_link.failed; },
-            // Every write (overlay, preset, Reset All) keeps anti-aliasing off while a failure stands; the saved choice stays.
-            .parse = [](float value) { return (batmanac::upscaling::host_link.failed ? 0.f : value); },
+            // Greyed out with MSAA or after a failure: the choice stays as saved; the notice above or the status line below
+            // says why it is off.
+            .is_enabled = []() { return !batmanac::upscaling::host_link.failed && !batmanac::upscaling::scene_multisampled.load(); },
+            // Every write (overlay, preset, Reset All) keeps anti-aliasing off while either stands; the saved choice stays.
+            .parse = [](float value) { return ((batmanac::upscaling::host_link.failed || batmanac::upscaling::scene_multisampled.load()) ? 0.f : value); },
         });
         settings.push_back(new renodx::utils::settings::Setting{
             .key = "DLAAMethod",
@@ -556,7 +562,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .default_value = 1.f,
             .label = "FSR Sharpening",
             .section = "Anti-Aliasing",
-            .tooltip = "FSR's own sharpening pass (RCAS).",
+            .tooltip = "Built-in FSR sharpening pass (RCAS).",
             .labels = {"Off", "On"},
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f && (batmanac::upscaling::upscaler == 1.f || !batmanac::upscaling::dlss_available); },
         });
@@ -566,7 +572,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .default_value = 80.f,
             .label = "FSR Sharpness",
             .section = "Anti-Aliasing",
-            .tooltip = "Strength of FSR's sharpening, from its lightest (0) to its strongest (100).",
+            .tooltip = "FSR sharpening intensity (0 = lightest, 100 = strongest).",
             .max = 100.f,
             .parse = [](float value) { return value * 0.01f; },
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f && (batmanac::upscaling::upscaler == 1.f || !batmanac::upscaling::dlss_available) && batmanac::upscaling::fsr_sharpening != 0.f; },
@@ -602,6 +608,21 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             // Also after a failure, which turns anti-aliasing off and names the reason.
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f || batmanac::upscaling::host_link.failed; },
         });
+        // Greyed out with the game's motion blur on, or after a failure to create its passes or textures until the game
+        // restarts its renderer; the saved values stay.
+        const auto motion_blur_editable = []() { return !batmanac::upscaling::motion_blur.failed && !batmanac::upscaling::GameMotionBlurOn(); };
+        settings.push_back(new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::TEXT,
+            .label = "Requires Motion Blur disabled in the game launcher.",
+            .section = "Motion Blur",
+            .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f && batmanac::upscaling::GameMotionBlurOn(); },
+        });
+        settings.push_back(new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::TEXT,
+            .label = "Off: its passes or textures could not be created (see ReShade.log).",
+            .section = "Motion Blur",
+            .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f && batmanac::upscaling::motion_blur.failed; },
+        });
         settings.push_back(new renodx::utils::settings::Setting{
             .key = "MotionBlur",
             .binding = &shader_injection.custom_motion_blur,
@@ -610,12 +631,11 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .label = "Motion Blur",
             .section = "Motion Blur",
             .tooltip =
-                "Object Only: blurs what moves on its own (characters, capes, combat), not the camera's motion.\n"
-                "Camera + Object: also blurs the camera's motion.\n"
-                "Turn Motion Blur off in the game's launcher.",
+                "Object Only: blurs moving objects (characters, capes, combat) without camera blur.\n"
+                "Camera + Object: blurs both camera and object motion.\n"
+                "Requires Motion Blur disabled in the game launcher.",
             .labels = {"Off", "Object Only", "Camera + Object"},
-            // Greyed out after a failure to create its passes or textures, until the game restarts its renderer.
-            .is_enabled = []() { return !batmanac::upscaling::motion_blur.failed; },
+            .is_enabled = motion_blur_editable,
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f; },
         });
         settings.push_back(new renodx::utils::settings::Setting{
@@ -624,8 +644,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .default_value = 50.f,
             .label = "Strength",
             .section = "Motion Blur",
-            .tooltip = "The shutter angle: 50 is a 180-degree shutter, 100 a 360-degree one.",
+            .tooltip = "Shutter angle strength (50 = 180-degree shutter, 100 = 360-degree shutter).",
             .max = 100.f,
+            .is_enabled = motion_blur_editable,
             .parse = [](float value) { return value * 0.01f; },
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f && shader_injection.custom_motion_blur != 0.f; },
         });
@@ -636,11 +657,35 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .default_value = 1.f,
             .label = "Quality",
             .section = "Motion Blur",
-            .tooltip = "Samples per pixel along the motion.",
+            .tooltip = "Blur sample count per pixel along the motion vector.",
             .labels = {"Low (9)", "Medium (15)", "High (21)"},
+            .is_enabled = motion_blur_editable,
             // Menu index -> taps: 9, 15, 21.
             .parse = [](float value) { return 9.f + value * 6.f; },
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f && shader_injection.custom_motion_blur != 0.f; },
+        });
+        // Greyed out without the engine hooks, with MSAA, or after a failure until the game restarts its renderer; the game's
+        // ambient occlusion stays and the saved values are kept.
+        const auto ambient_occlusion_editable = []() {
+          return batmanac::upscaling::hbao_compute_trampoline != nullptr && !batmanac::upscaling::ambient_occlusion.failed && !batmanac::upscaling::scene_multisampled.load();
+        };
+        settings.push_back(new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::TEXT,
+            .label = "Requires MSAA disabled in the game launcher.",
+            .section = "Ambient Occlusion",
+            .is_visible = []() { return batmanac::upscaling::scene_multisampled.load(); },
+        });
+        settings.push_back(new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::TEXT,
+            .label = "Unavailable: the engine's HBAO calls could not be hooked (see ReShade.log).",
+            .section = "Ambient Occlusion",
+            .is_visible = []() { return batmanac::upscaling::hbao_compute_trampoline == nullptr; },
+        });
+        settings.push_back(new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::TEXT,
+            .label = "Off: it could not start (see ReShade.log).",
+            .section = "Ambient Occlusion",
+            .is_visible = []() { return batmanac::upscaling::ambient_occlusion.failed; },
         });
         settings.push_back(new renodx::utils::settings::Setting{
             .key = "AmbientOcclusion",
@@ -650,14 +695,12 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .label = "Mode",
             .section = "Ambient Occlusion",
             .tooltip =
-                "Game Default: the game's HBAO, as set in its launcher.\n"
-                "CORTAO: Circular Occluder Ray-Traced AO in place of HBAO.\n"
-                "GT-VBAO: ground-truth AO with a visibility bitmask in place of HBAO.\n"
-                "CORTAO and GT-VBAO need MSAA off in the game's launcher.",
+                "Game Default: uses the game's HBAO setting from the launcher.\n"
+                "CORTAO: Circular Occluder Ray-Traced AO replacing HBAO.\n"
+                "GT-VBAO: Ground-Truth Visibility Bitmask AO replacing HBAO.\n"
+                "CORTAO and GT-VBAO require MSAA disabled in the game launcher.",
             .labels = {"Game Default", "CORTAO", "GT-VBAO"},
-            // Greyed out without the engine hooks, or after a failure to create its passes or textures until the game
-            // restarts its renderer.
-            .is_enabled = []() { return batmanac::upscaling::hbao_compute_trampoline != nullptr && !batmanac::upscaling::ambient_occlusion.failed; },
+            .is_enabled = ambient_occlusion_editable,
         });
         settings.push_back(new renodx::utils::settings::Setting{
             .key = "AmbientOcclusionQuality",
@@ -668,6 +711,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .section = "Ambient Occlusion",
             .tooltip = "Depth samples per pixel: CORTAO 4, 8 or 16; GT-VBAO 12, 24 or 48.",
             .labels = {"Low", "Medium", "High"},
+            .is_enabled = ambient_occlusion_editable,
             .is_visible = []() { return shader_injection.custom_ambient_occlusion != 0.f; },
         });
         settings.push_back(new renodx::utils::settings::Setting{
@@ -676,8 +720,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .default_value = 100.f,
             .label = "Strength",
             .section = "Ambient Occlusion",
-            .tooltip = "50 is the technique's own occlusion, 100 its square, 200 its fourth power, 0 none.",
+            .tooltip = "AO darkness exponent: 50 = base occlusion, 100 = squared (default), 200 = fourth power, 0 = off.",
             .max = 200.f,
+            .is_enabled = ambient_occlusion_editable,
             // A typed-in value skips the slider's range; a negative exponent would brighten occluded pixels.
             .parse = [](float value) { return std::max(value, 0.f) * 0.02f; },
             .is_visible = []() { return shader_injection.custom_ambient_occlusion != 0.f; },

@@ -11,7 +11,8 @@ HDR10 and native-resolution DLAA / FSR anti-aliasing for the **Steam GOTY** rele
 2. **For NVIDIA DLAA (optional):** Place `nvngx_dlss.dll` (DLSS 310 or newer, not bundled due to NVIDIA's license) into `Binaries\Win32\`. Without it, or on non-RTX GPUs, the mod automatically falls back to FSR.
 3. **Recommended launcher settings:**
    - **DirectX 11 Features:** On (DX9 is unsupported).
-   - **Anti-Aliasing:** Off when using DLAA or FSR (MSAA disables DLAA/FSR automatically; FXAA is optional if not using DLAA/FSR).
+   - **Anti-Aliasing:** Off when using DLAA or FSR (MSAA disables DLAA/FSR and CORTAO/GT-VBAO automatically; FXAA is optional if not using DLAA/FSR).
+   - **Motion Blur:** Off when using the mod's **Motion Blur** (while it is on, the mod's motion blur is skipped and its settings are greyed out).
    - **Depth of Field:** Keep **On** in the launcher (turning it off skips the game's color grade). Use the mod's **Depth of Field** slider if you want to disable blur.
    - **In-game Brightness:** Leave at the default middle (50%) and adjust **Game Brightness** in the RenoDX overlay instead.
 
@@ -45,8 +46,8 @@ Because DLSS and FSR 3.1/4 only ship as 64-bit DLLs while `BatmanAC.exe` is 32-b
 - **Anti-Aliasing:** Off by default. **Upscaling Method** selects `DLAA` (RTX + `nvngx_dlss.dll`) or `FSR` (FSR 4 where supported, FSR 3.1 elsewhere, requires D3D12 FL 12_0).
   - **DLAA Preset:** `K` (default, steadiest on thin geometry/grates), `L` / `M` (less trailing on fog/beams/flares, more shimmer on thin edges).
   - **FSR Sharpening / Sharpness:** Built-in RCAS pass (default On, `80`).
-- **Motion Blur** (with Anti-Aliasing on): `Off` (default), `Object Only` (characters and other draws with motion of their own, not the camera), or `Camera + Object`. McGuire/Guertin reconstruction filter on the anti-aliased HDR image, from the same motion vectors and depth the upscaler gets. **Strength** is the shutter angle (`50` = 180°), **Quality** the taps per pixel (`Low (9)`, `Medium (15)` default, `High (21)`). Turn the game's own Motion Blur off in the launcher.
-- **Ambient Occlusion:** `Game Default` (the game's HBAO), `CORTAO` (Circular Occluder Ray-Traced AO) or `GT-VBAO` (ground-truth AO with a visibility bitmask), each in place of HBAO and needing MSAA off. **Quality** picks the depth samples per pixel (`Low`, `Medium` default, `High`: CORTAO 4 / 8 / 16, GT-VBAO 12 / 24 / 48), **Strength** is the power its occlusion is raised to, times 50 (`50` = the technique's own, `100` default = its square, `200` = its fourth power, `0` = none). Filtered over time by DLAA/FSR when they are on; without them CORTAO uses its 13-tap filter and GT-VBAO three denoise passes.
+- **Motion Blur** (with Anti-Aliasing on): `Off` (default), `Object Only` (moving objects such as characters, capes and combat, without camera blur), or `Camera + Object`. Jimenez 2014 reconstruction (foreground/background split, directional neighbor dilation) on the anti-aliased HDR image, from the same motion vectors and depth the upscaler gets. **Strength** is the shutter angle (`50` = 180°), **Quality** the taps per pixel (`Low (9)`, `Medium (15)` default, `High (21)`). Requires the launcher's Motion Blur off.
+- **Ambient Occlusion:** `Game Default` (the game's HBAO), `CORTAO` (Circular Occluder Ray-Traced AO) or `GT-VBAO` (ground-truth AO with a visibility bitmask), each replacing HBAO and requiring MSAA off (with MSAA on, the game's HBAO is used). **Quality** picks the depth samples per pixel (`Low`, `Medium` default, `High`: CORTAO 4 / 8 / 16, GT-VBAO 12 / 24 / 48), **Strength** is the power its occlusion is raised to, times 50 (`50` = base occlusion, `100` default = squared, `200` = fourth power, `0` = off). Filtered over time by DLAA/FSR when they are on; without them CORTAO uses its 13-tap filter and GT-VBAO three denoise passes.
 - **Upscaler Status:** Displays the active upscaler and DLL version, or explains why anti-aliasing was disabled.
 
 ## Known Limitations

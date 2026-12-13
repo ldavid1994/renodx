@@ -587,15 +587,19 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
     const std::array<std::int32_t, 4> rect = {0, 0, EngineField<std::int32_t>(renderer, RENDERER_FAMILY_SIZE_X_FIELD), EngineField<std::int32_t>(renderer, RENDERER_FAMILY_SIZE_Y_FIELD)};
     resolve_scene_color(reinterpret_cast<void*>(game_image + SCENE_TARGETS_OFFSET), &rect);
   };
+  // With MSAA on, the upscaler would run without the moving objects' motion, on top of MSAA's cost. Read at every player
+  // render, so that the settings show it before anti-aliasing is turned on; this read also gates the upscale, which a
+  // setting write that parsed before the hold could have turned back on.
+  D3D11_TEXTURE2D_DESC scene_desc = {};
+  surface.texture->GetDesc(&scene_desc);
+  const bool multisampled = (scene_desc.SampleDesc.Count != 1u);
+  if (multisampled) {
+    HoldOffForMultisampledScene();
+  }
   bool resolved = false;
-  if (aa_enabled != 0.f) {
+  if (aa_enabled != 0.f && !multisampled) {
     resolve_state.runner_entries += (place == UpscalePlace::GROUP6 ? 1u : 0u);
-    D3D11_TEXTURE2D_DESC scene_desc = {};
-    surface.texture->GetDesc(&scene_desc);
-    // With MSAA on, the upscaler would run without the moving objects' motion, on top of MSAA's cost.
-    if (scene_desc.SampleDesc.Count != 1u) {
-      TurnOffAntiAliasing("the scene is multisampled; turn MSAA off in the game's launcher to use anti-aliasing");
-    } else if (place != UpscalePlace::GROUP_ONE_EFFECTS && resolve_state.last_attempt_frame != resolve_state.player_render) {
+    if (place != UpscalePlace::GROUP_ONE_EFFECTS && resolve_state.last_attempt_frame != resolve_state.player_render) {
       resolved = Resolve(cmd_list, surface);
     }
   }

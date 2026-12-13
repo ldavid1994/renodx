@@ -55,6 +55,8 @@ constexpr std::uint32_t SCENE_TARGETS_OFFSET = 0x1290338u;
 constexpr std::uint32_t SCENE_COLOR_TEXTURE_OFFSET = 0x12903B0u;
 constexpr std::uint32_t SCENE_COLOR_SURFACE_OFFSET = 0x12903B4u;
 constexpr std::uint32_t SCENE_DEPTH_TEXTURE_OFFSET = 0x12903D4u;
+// The system settings' MotionBlur (BmEngine.ini [SystemSettings] MotionBlur, the launcher's Motion Blur), a 4-byte bool.
+constexpr std::uint32_t SYSTEM_SETTINGS_MOTION_BLUR_OFFSET = 0x1257D14u;
 constexpr std::size_t SCENE_DEPTH_TEXTURE_FIELD = 0x0u;
 constexpr std::size_t SCENE_DEPTH_SRV_FIELD = 0x4u;
 // An object's name: its index in the name table and its number (0 for none).

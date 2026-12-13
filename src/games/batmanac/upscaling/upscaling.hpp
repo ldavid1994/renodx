@@ -1076,9 +1076,11 @@ static void OnDestroyDevice(reshade::api::device* device) {
   }
   const bool failed = host_link.failed;
   host_link = {};
-  // A failure only held the binding off: once it is cleared, the setting's current value (a preset or Reset All may have
-  // changed it) applies again on the next device.
-  if (failed && renodx::utils::settings::settings != nullptr) {
+  // Cleared before the setting's write below, which its parse holds off while the scene is multisampled.
+  const bool multisampled = scene_multisampled.exchange(false);
+  // A failure or MSAA only held the binding off: once it is cleared, the setting's current value (a preset or Reset All
+  // may have changed it) applies again on the next device.
+  if ((failed || multisampled) && renodx::utils::settings::settings != nullptr) {
     if (auto* setting = renodx::utils::settings::FindSetting(AA_SETTING_KEY); setting != nullptr) {
       setting->Write();
     }

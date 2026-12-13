@@ -493,6 +493,22 @@ static bool dlss_available = true;
 // texture LOD bias only help then; while it starts, after a failure or with MSAA on, the unresolved jitter would shake
 // the image and the bias would oversharpen it. The camera hook runs on the game thread and reads only this, not the settings.
 static std::atomic<bool> aa_resolving = false;
+// Set once the engine's scene color or depth is multisampled (MSAA in the game's launcher), whatever the settings, until
+// the device's end. Anti-aliasing and the replacement ambient occlusion stay off; the settings read it too.
+static std::atomic<bool> scene_multisampled = false;
+
+// Holds anti-aliasing off without touching its setting, which applies again on the next device. Checked at every
+// detection: a setting write that parsed before the flag was set can store its value after it.
+static void HoldOffForMultisampledScene() {
+  if (aa_enabled != 0.f) {
+    aa_enabled = 0.f;
+    aa_resolving.store(false);
+  }
+  if (scene_multisampled.exchange(true)) return;
+  reshade::log::message(reshade::log::level::info,
+                        "batmanac: the scene is multisampled; anti-aliasing, CORTAO and GT-VBAO stay off until MSAA is off in the game's launcher");
+}
+
 // The thread that starts the engine's ticks, the render thread: the only one that touches resolve_state.
 static std::atomic<DWORD> render_thread_id = 0u;
 // resolve_state.player_render for the threads that cannot read it: the engine locks buffers on the game and loading
