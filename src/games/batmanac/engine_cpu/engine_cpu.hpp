@@ -137,11 +137,18 @@ static void OnInitDevice(reshade::api::device* device) {
   reshade::api::device* unclaimed = nullptr;
   if (!hooked_device.compare_exchange_strong(unclaimed, device)) return;
   auto* image = reinterpret_cast<std::byte*>(GetModuleHandleW(nullptr));
+  const auto* dos_header = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+  const auto* nt_headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos_header->e_lfanew);
+  const DWORD image_size = nt_headers->OptionalHeader.SizeOfImage;
 
   HMODULE crt = GetModuleHandleW(L"msvcr90.dll");
   void* crt_fmod_export = (crt != nullptr ? reinterpret_cast<void*>(GetProcAddress(crt, "_CIfmod")) : nullptr);
   auto** import_slot = reinterpret_cast<void**>(image + FMOD_IMPORT_SLOT_OFFSET);
-  if (crt_fmod_export == nullptr || *import_slot != crt_fmod_export) {
+  if (FMOD_IMPORT_SLOT_OFFSET + sizeof(void*) > image_size) {
+    reshade::log::message(reshade::log::level::warning,
+                          std::format("batmanac engine cpu: the exe image (0x{:X} bytes) ends before the fmod import slot at offset 0x{:X}; fmod keeps its own path", image_size,
+                                      FMOD_IMPORT_SLOT_OFFSET).c_str());
+  } else if (crt_fmod_export == nullptr || *import_slot != crt_fmod_export) {
     reshade::log::message(reshade::log::level::warning, "batmanac engine cpu: the exe's fmod import slot does not hold msvcr90's _CIfmod; fmod keeps its own path");
   } else {
     crt_fmod = crt_fmod_export;
@@ -155,7 +162,11 @@ static void OnInitDevice(reshade::api::device* device) {
   }
 
   std::byte* particle_sort = image + PARTICLE_SORT_OFFSET;
-  if (std::memcmp(particle_sort, PARTICLE_SORT_BYTES.data(), PARTICLE_SORT_BYTES.size()) != 0) {
+  if (PARTICLE_SORT_OFFSET + PARTICLE_SORT_BYTES.size() > image_size) {
+    reshade::log::message(reshade::log::level::warning,
+                          std::format("batmanac engine cpu: the exe image (0x{:X} bytes) ends before the particle sort at offset 0x{:X}; particles keep the engine's sort", image_size,
+                                      PARTICLE_SORT_OFFSET).c_str());
+  } else if (std::memcmp(particle_sort, PARTICLE_SORT_BYTES.data(), PARTICLE_SORT_BYTES.size()) != 0) {
     reshade::log::message(reshade::log::level::warning, "batmanac engine cpu: the particle sort differs from the expected bytes; particles keep the engine's sort");
   } else {
     particle_sort_trampoline = reinterpret_cast<ParticleSortFunction>(particle_sort);
