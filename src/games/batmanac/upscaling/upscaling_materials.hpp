@@ -893,20 +893,4 @@ static bool MaterialHistorySlot(std::size_t stage, UINT slot) {
   return std::ranges::find(PER_VIEW_STAGE_SLOTS, std::pair<std::size_t, UINT>(stage, slot)) == PER_VIEW_STAGE_SLOTS.end();
 }
 
-// A mesh's LocalToWorld last frame, as the engine holds it: without the engine's transform update or re-attach since
-// the last player render, this frame's mesh LocalToWorld; else its proxy's before the update or re-attach, when the
-// proxy (+0x10) is this frame's mesh LocalToWorld. None without one, for a primitive shown nowhere last frame, and for
-// a mesh particle, whose LocalToWorld is its own. A rope draw replaying a build keeps this frame's: the engine draws
-// every rope build with the identity matrix, whatever its proxy's transform.
-[[nodiscard]] static std::optional<std::array<float, 16>> PreviousMeshLocalToWorld(const MarkedDraw& marked) {
-  if (!marked.material_setup || marked.scene_info == 0u || marked.shown_nowhere_last_frame || marked.particle_setup || !marked.mesh_transform_setup) return std::nullopt;
-  std::array<float, 16> local_to_world = next_mesh_transform.local_to_world;
-  if (marked.moved_transform != nullptr && !marked.replays_rope_build) {
-    const auto* proxy = EngineField<const void*>(reinterpret_cast<const void*>(marked.scene_info), SCENE_INFO_PROXY_FIELD);
-    if (local_to_world != EngineField<std::array<float, 16>>(proxy, PROXY_LOCAL_TO_WORLD_FIELD)) return std::nullopt;
-    local_to_world = *marked.moved_transform->before;
-  }
-  return local_to_world;
-}
-
 }  // namespace batmanac::upscaling

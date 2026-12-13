@@ -1534,6 +1534,21 @@ struct RecordedMotion {
     bindings.current_view = (view_state_records != nullptr && (*view_state_records)[1u - previous_parity].frame == frame ? &(*view_state_records)[1u - previous_parity] : nullptr);
     bindings.previous_view = (view_state_records != nullptr && (*view_state_records)[previous_parity].frame + 1u == frame ? &(*view_state_records)[previous_parity] : nullptr);
     const std::array<float, 3>* previous_translation = (bindings.previous_view != nullptr ? &bindings.previous_view->translation : nullptr);
+    // A mesh's LocalToWorld last frame, as the engine holds it: without the engine's transform update or re-attach since
+    // the last player render, this frame's mesh LocalToWorld; else its proxy's before the update or re-attach, when the
+    // proxy (+0x10) is this frame's mesh LocalToWorld. None without one, for a primitive shown nowhere last frame, and for
+    // a mesh particle, whose LocalToWorld is its own. A rope draw replaying a build keeps this frame's: the engine draws
+    // every rope build with the identity matrix, whatever its proxy's transform.
+    auto previous_mesh_local_to_world = [&]() -> std::optional<std::array<float, 16>> {
+      if (!marked.material_setup || marked.scene_info == 0u || marked.shown_nowhere_last_frame || marked.particle_setup || !marked.mesh_transform_setup) return std::nullopt;
+      std::array<float, 16> local_to_world = next_mesh_transform.local_to_world;
+      if (marked.moved_transform != nullptr && !marked.replays_rope_build) {
+        const auto* proxy = EngineField<const void*>(reinterpret_cast<const void*>(marked.scene_info), SCENE_INFO_PROXY_FIELD);
+        if (local_to_world != EngineField<std::array<float, 16>>(proxy, PROXY_LOCAL_TO_WORLD_FIELD)) return std::nullopt;
+        local_to_world = *marked.moved_transform->before;
+      }
+      return local_to_world;
+    };
     // The draw's LocalToWorld as uploaded last frame (translated by that frame's PreViewTranslation): a mesh particle's as
     // drawn last frame, else the mesh's.
     auto previous_uploaded_local_to_world = [&]() -> std::optional<std::array<float, 16>> {
@@ -1542,7 +1557,7 @@ struct RecordedMotion {
         return particle_last_local_to_world;
       }
       if (previous_translation == nullptr) return std::nullopt;
-      std::optional<std::array<float, 16>> local_to_world = PreviousMeshLocalToWorld(marked);
+      std::optional<std::array<float, 16>> local_to_world = previous_mesh_local_to_world();
       if (!local_to_world.has_value()) return std::nullopt;
       for (std::size_t axis = 0u; axis < 3u; ++axis) {
         (*local_to_world)[12u + axis] += (*previous_translation)[axis];
@@ -1579,7 +1594,7 @@ struct RecordedMotion {
       // The local vertex factory's determinant sign and WorldToLocal, from last frame's LocalToWorld as the engine computes
       // them; the other factories' draws keep this frame's rows.
       if (!marked.particle_setup && marked.mesh_transform_setup && next_mesh_transform.local_parameters != nullptr) {
-        const std::optional<std::array<float, 16>> previous_mesh = PreviousMeshLocalToWorld(marked);
+        const std::optional<std::array<float, 16>> previous_mesh = previous_mesh_local_to_world();
         if (!previous_mesh.has_value()) return PreviousMiss::NO_LAST_TRANSFORM;
         const auto* local_parameters = static_cast<const std::byte*>(next_mesh_transform.local_parameters);
         // A bound parameter's first float and float count in the object constants, at most max_bytes; none when unbound.
@@ -1946,7 +1961,7 @@ struct RecordedMotion {
             if (stage == 2u) {
               const std::byte* const record = static_cast<const std::byte*>(mesh_call.shader) + DOMAIN_LOCAL_TO_WORLD_PARAMETER_FIELD;
               if (EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_COUNT_FIELD) != 0u && EngineField<std::uint16_t>(record, SHADER_PARAMETER_BUFFER_INDEX_FIELD) == slot) {
-                const std::optional<std::array<float, 16>> previous_mesh = PreviousMeshLocalToWorld(marked);
+                const std::optional<std::array<float, 16>> previous_mesh = previous_mesh_local_to_world();
                 if (!previous_mesh.has_value() || *previous_mesh != next_mesh_transform.local_to_world) return std::nullopt;
               }
             }
@@ -1956,7 +1971,7 @@ struct RecordedMotion {
               const std::byte* const record = static_cast<const std::byte*>(mesh_call.parameters) + VERTEX_NORMALIZED_LOCAL_TO_WORLD_PARAMETER_FIELD;
               if (const std::uint16_t bytes = std::min<std::uint16_t>(EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_COUNT_FIELD), sizeof(float) * 16u);
                   bytes != 0u && EngineField<std::uint16_t>(record, SHADER_PARAMETER_BUFFER_INDEX_FIELD) == slot) {
-                std::optional<std::array<float, 16>> previous_mesh = PreviousMeshLocalToWorld(marked);
+                std::optional<std::array<float, 16>> previous_mesh = previous_mesh_local_to_world();
                 if (!previous_mesh.has_value()) return std::nullopt;
                 normalize_matrix_rows(previous_mesh->data(), *reinterpret_cast<const float*>(game_image + NORMALIZED_LOCAL_TO_WORLD_TOLERANCE_OFFSET));
                 const std::size_t first_float = EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_OFFSET_FIELD) / sizeof(float);
