@@ -68,7 +68,6 @@ static void EraseListedRecords(KeyedObject kind, std::uint64_t object, std::uint
   auto ended_with = [&](std::initializer_list<std::uint64_t> frames) {
     return std::ranges::all_of(frames, [&](std::uint64_t frame) { return frame == UINT64_MAX || frame <= ended_render; });
   };
-  [[maybe_unused]] std::uint32_t erased = 0u;
   std::erase_if(keys_by_record[static_cast<std::size_t>(HashedRecord::CAPTURED_CONSTANTS)], [&](std::uint64_t key) {
     const auto found = resolve_state.captured_constants.find(key);
     if (found == resolve_state.captured_constants.end()) return true;
@@ -77,7 +76,6 @@ static void EraseListedRecords(KeyedObject kind, std::uint64_t object, std::uint
     UnlistRecordKey(HashedRecord::CAPTURED_CONSTANTS, key, captured.listed_under);
     ReleaseCapturedConstants(&captured);
     resolve_state.captured_constants.erase(found);
-    ++erased;
     return true;
   });
   std::erase_if(keys_by_record[static_cast<std::size_t>(HashedRecord::PRIMITIVE_CONSTANTS)], [&](std::uint64_t key) {
@@ -87,7 +85,6 @@ static void EraseListedRecords(KeyedObject kind, std::uint64_t object, std::uint
     if (!ended_with({primitive.frames[0], primitive.frames[1]})) return false;
     UnlistRecordKey(HashedRecord::PRIMITIVE_CONSTANTS, key, primitive.listed_under);
     resolve_state.primitive_constants.erase(found);
-    ++erased;
     return true;
   });
   // Listed under their scene info only.
@@ -97,12 +94,8 @@ static void EraseListedRecords(KeyedObject kind, std::uint64_t object, std::uint
     const auto& [element, drawn] = *found;
     if (!ended_with({drawn[0].frame, drawn[1].frame})) return false;
     resolve_state.particle_transforms.erase(found);
-    ++erased;
     return true;
   });
-#ifndef NDEBUG
-  resolve_state.ended_records.keyed[static_cast<std::size_t>(kind)] += erased;
-#endif
   if (!std::ranges::all_of(keys_by_record, [](const std::vector<std::uint64_t>& record_keys) { return record_keys.empty(); })) {
     lists.insert(std::move(listed));
   }
@@ -179,9 +172,6 @@ static void __fastcall OnRemovePrimitiveBody(void* scene, void*, void* scene_inf
     resolve_state.added_scene_infos.erase(reinterpret_cast<std::uintptr_t>(scene_info));
     resolve_state.foliage_before_updates.erase(reinterpret_cast<std::uintptr_t>(proxy));
     resolve_state.rope_builds.erase(reinterpret_cast<std::uintptr_t>(proxy));
-#ifndef NDEBUG
-    resolve_state.scene_info_draws.erase(reinterpret_cast<std::uintptr_t>(scene_info));
-#endif
     for (std::size_t parameter = 0u; parameter < MESH_PARAMETER_BYTES.size(); ++parameter) {
       resolve_state.mesh_parameter_values.erase((static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(scene_info)) * 8u) + parameter);
     }
@@ -195,9 +185,6 @@ static void __fastcall OnRemovePrimitiveBody(void* scene, void*, void* scene_inf
       moved_transform = transform;
       resolve_state.proxy_transforms.erase(moved);
     }
-#ifndef NDEBUG
-    resolve_state.rigid_routing.proxy_transforms_seen.erase(reinterpret_cast<std::uintptr_t>(scene_info));
-#endif
     if (aa_resolving.load() && proxy != nullptr) {
       const auto component = EngineField<std::uintptr_t>(scene_info, SCENE_INFO_COMPONENT_FIELD);
       ProxyTransform shown = {.before = EngineField<std::array<float, 16>>(proxy, PROXY_LOCAL_TO_WORLD_FIELD), .frame = resolve_state.player_render};
@@ -254,10 +241,7 @@ static DeletingDestructorFunction delete_scene_trampoline = nullptr;
 static DeletingDestructorFunction delete_mesh_object_trampoline = nullptr;
 
 static void* __fastcall OnDeleteScene(void* scene, void*, std::uint32_t flags) {
-  [[maybe_unused]] const std::size_t erased = resolve_state.wind_source_lists.erase(reinterpret_cast<std::uintptr_t>(scene));
-#ifndef NDEBUG
-  resolve_state.ended_records.wind_source_lists += static_cast<std::uint32_t>(erased);
-#endif
+  resolve_state.wind_source_lists.erase(reinterpret_cast<std::uintptr_t>(scene));
   return delete_scene_trampoline(scene, flags);
 }
 

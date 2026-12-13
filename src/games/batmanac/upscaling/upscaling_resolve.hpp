@@ -155,14 +155,6 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
   const ViewMatrices current_view = latest_view.view;
   const bool has_previous_view = earlier_view.render + 1u == resolve_state.player_render;
   const ViewMatrices previous_view = (has_previous_view ? earlier_view.view : current_view);
-#ifndef NDEBUG
-  resolve_state.draw_bracket.group_three_depth_upscales += (reads_group_three_depth ? 1u : 0u);
-  {
-    const auto family = EngineField<std::uintptr_t>(reinterpret_cast<const void*>(resolve_state.player_view), VIEW_FAMILY_FIELD);
-    const auto show_flags = EngineField<std::uint32_t>(reinterpret_cast<const void*>(family), FAMILY_SHOW_FLAGS_FIELD);
-    resolve_state.draw_bracket.upscales_without_base_pass_depth += ((show_flags & SHOW_FLAG_BASE_PASS_WITHOUT_DEPTH) != 0u ? 1u : 0u);
-  }
-#endif
 
   if (resolve_state.layout.handle == 0u) {
     const std::array<reshade::api::pipeline_layout_param, 4> params = {
@@ -422,16 +414,6 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
                                  sizeof(UpscalingConstants) / sizeof(std::uint32_t), &constants);
         cmd_list->push_constants(reshade::api::shader_stage::compute, resolve_state.layout, 3u, 0u,
                                  sizeof(ShaderInjectData) / sizeof(std::uint32_t), shader_injection);
-#ifndef NDEBUG
-        {
-          ID3D11ShaderResourceView* bound_scene = nullptr;
-          context->CSGetShaderResources(0u, 1u, &bound_scene);
-          ++resolve_state.draw_bracket.prepare_scene_slot[bound_scene == surface.srv ? 0u : (bound_scene == nullptr ? 1u : 2u)];
-          if (bound_scene != nullptr) {
-            bound_scene->Release();
-          }
-        }
-#endif
         cmd_list->dispatch((resolve_state.width + 7u) / 8u, (resolve_state.height + 7u) / 8u, 1u);
         // The host reads and writes the shared textures: they must not stay bound here.
         const std::array<ID3D11ShaderResourceView*, UPSCALING_SHADER_RESOURCES> no_shader_resources = {};
@@ -606,19 +588,6 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
     resolve_scene_color(reinterpret_cast<void*>(game_image + SCENE_TARGETS_OFFSET), &rect);
   };
   bool resolved = false;
-#ifndef NDEBUG
-  {
-    auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
-    std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> bound_targets = {};
-    context->OMGetRenderTargets(static_cast<UINT>(bound_targets.size()), bound_targets.data(), nullptr);
-    ++resolve_state.draw_bracket.entries_by_surface_bound[std::ranges::find(bound_targets, surface.rtv) != bound_targets.end() ? 0u : 1u];
-    for (ID3D11RenderTargetView* target : bound_targets) {
-      if (target != nullptr) {
-        target->Release();
-      }
-    }
-  }
-#endif
   if (aa_enabled != 0.f) {
     resolve_state.runner_entries += (place == UpscalePlace::GROUP6 ? 1u : 0u);
     D3D11_TEXTURE2D_DESC scene_desc = {};
@@ -634,12 +603,6 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
   if (!BindsBiasedSamplers()) {
     RestoreGameSamplers(reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()));
   }
-#ifndef NDEBUG
-  resolve_state.draw_bracket.upscales_by_place[static_cast<std::size_t>(place)] += (resolved ? 1u : 0u);
-  const bool group6_upscale_after_effect_entry =
-      resolved && place == UpscalePlace::GROUP6 && resolve_state.group_three_upscale_render == resolve_state.player_render;
-  resolve_state.draw_bracket.group6_upscales_after_effect_entry += (group6_upscale_after_effect_entry ? 1u : 0u);
-#endif
   if (particle_recorder.count == 0u) {
     if (resolved) {
       copy_to_resolved_texture();
@@ -784,11 +747,6 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
         }
       }
     }
-#ifndef NDEBUG
-    if (group_one_copied) {
-      ++resolve_state.draw_bracket.replayed_depth_views[(draw.depth_view == nullptr ? 2u : (depth_view != draw.depth_view ? 0u : 1u))];
-    }
-#endif
     std::array<ID3D11ShaderResourceView*, RECORDED_RESOURCE_SLOTS> pixel_resources = draw.pixel_resources;
     for (ID3D11ShaderResourceView*& view : pixel_resources) {
       if (view == nullptr) continue;
@@ -849,9 +807,6 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
     context->RSSetViewports(1u, &viewport);
     context->RSSetScissorRects(1u, &draw.scissor);
     IssueDraw(context, arguments);
-#ifndef NDEBUG
-    ++resolve_state.draw_bracket.replayed_draws_by_place[static_cast<std::size_t>(place)];
-#endif
   }
   ClearRecordedDraws(false);
 

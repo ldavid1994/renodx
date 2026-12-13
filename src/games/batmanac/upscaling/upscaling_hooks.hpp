@@ -47,43 +47,6 @@
 
 namespace batmanac::upscaling {
 
-#ifndef NDEBUG
-// Debug only: engine ticks for the logs. The add-on's frame is the player render.
-static void __cdecl OnTickRenderingTickables() {
-  const std::uintptr_t return_offset = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - game_image;
-  RunAtBoundary("out of memory in the engine tick hook", [&]() {
-    if (std::ranges::find(RENDER_THREAD_TICK_RETURN_OFFSETS, return_offset) != RENDER_THREAD_TICK_RETURN_OFFSETS.end()) {
-      ++resolve_state.draw_bracket.render_thread_ticks;
-      return;
-    }
-    if (std::ranges::find(TICK_START_RETURN_OFFSETS, return_offset) == TICK_START_RETURN_OFFSETS.end()) {
-      if (!other_tick_call_logged.exchange(true)) {
-        reshade::log::message(reshade::log::level::warning,
-                              std::format("batmanac upscaling: TickRenderingTickables called from 0x{:08X}, a call site not read; not counted as an engine tick",
-                                          game_image + return_offset)
-                                  .c_str());
-      }
-      return;
-    }
-
-    // An engine tick starts.
-    ++resolve_state.draw_bracket.ticks_by_start[(return_offset == TICK_START_RETURN_OFFSETS[0] ? 0u : 1u)];
-    ++resolve_state.draw_bracket.ticks_by_player_renders[std::min(resolve_state.player_renders_in_tick, 2u)];
-    if (resolve_state.player_renders_in_tick > 1u) {
-      std::string callers;
-      for (const std::uint8_t caller : resolve_state.tick_player_render_callers) {
-        callers += std::format("{}{}", (callers.empty() ? "" : ", "), ViewportDrawCallerName(caller));
-      }
-      reshade::log::message(reshade::log::level::info,
-                            std::format("batmanac upscaling: engine tick with {} player renders, their FViewport::Draw callers in order: {}", resolve_state.player_renders_in_tick, callers).c_str());
-    }
-    resolve_state.tick_player_render_callers.clear();
-    resolve_state.player_renders_in_tick = 0u;
-  });
-  tick_rendering_tickables_trampoline();
-}
-
-#endif
 
 using CreateVertexDeclarationFunction = std::uintptr_t*(__thiscall*)(void*, std::uintptr_t*, const void*);
 static CreateVertexDeclarationFunction create_vertex_declaration_trampoline = nullptr;
@@ -94,19 +57,6 @@ static FindShaderStateFunction find_shader_state_trampoline = nullptr;
 using DestroyVertexShaderFunction = void(__thiscall*)(void*);
 static DestroyVertexShaderFunction destroy_vertex_shader_trampoline = nullptr;
 
-#ifndef NDEBUG
-// The declaration's D3D11 input elements, to tell a kept declaration changed after its creation.
-[[nodiscard]] static std::uint64_t DeclarationContentsHash(std::uintptr_t declaration) {
-  const auto* object = reinterpret_cast<const std::byte*>(declaration - RHI_RESOURCE_HANDLE_OFFSET);
-  const auto element_count = EngineField<std::uint32_t>(object, VERTEX_DECLARATION_ELEMENT_COUNT_FIELD);
-  assert(element_count <= MAX_VERTEX_ELEMENTS);
-  std::uint64_t contents_hash = Fnv1a(FNV1A_OFFSET_BASIS, element_count);
-  for (std::size_t offset = 0u; offset < element_count * sizeof(D3D11_INPUT_ELEMENT_DESC); offset += sizeof(std::uint32_t)) {
-    contents_hash = Fnv1a(contents_hash, EngineField<std::uint32_t>(object, VERTEX_DECLARATION_ELEMENTS_FIELD + offset));
-  }
-  return contents_hash;
-}
-#endif
 
 static std::uintptr_t* __fastcall OnCreateVertexDeclaration(void* rhi, void*, std::uintptr_t* declaration, const void* elements) {
   if (GetCurrentThreadId() != render_thread_id.load(std::memory_order_relaxed)) {
@@ -128,12 +78,6 @@ static std::uintptr_t* __fastcall OnCreateVertexDeclaration(void* rhi, void*, st
     if (found == shared_shader_states.declarations.end()) return;
     kept = found->second;
     shared_shader_states.add_declaration_reference(shared_shader_states.rhi, kept);
-#ifndef NDEBUG
-    ++shared_shader_states.window.declarations_shared;
-    if (const auto contents = shared_shader_states.kept_contents.find(kept); contents != shared_shader_states.kept_contents.end()) {
-      shared_shader_states.window.declarations_changed += (DeclarationContentsHash(kept) != contents->second ? 1u : 0u);
-    }
-#endif
   });
   if (kept != 0u) {
     *declaration = kept;
@@ -155,10 +99,6 @@ static std::uintptr_t* __fastcall OnCreateVertexDeclaration(void* rhi, void*, st
     shared_shader_states.add_declaration_reference(rhi, *created);
     shared_shader_states.kept_declarations.insert(*created);
     shared_shader_states.declarations.emplace(layout, *created);
-#ifndef NDEBUG
-    ++shared_shader_states.window.declarations_kept;
-    shared_shader_states.kept_contents[*created] = DeclarationContentsHash(*created);
-#endif
   });
   return created;
 }
@@ -173,9 +113,6 @@ static void* __fastcall OnConstructShaderState(void* state, void*, std::uintptr_
     const std::uintptr_t handle = reinterpret_cast<std::uintptr_t>(state) + RHI_RESOURCE_HANDLE_OFFSET;
     shared_shader_states.held_states_by_vertex_shader[vertex_shader].push_back(handle);
     shared_shader_states.add_state_reference(shared_shader_states.rhi, handle);
-#ifndef NDEBUG
-    ++shared_shader_states.window.states_held;
-#endif
   });
   return constructed;
 }
@@ -188,9 +125,6 @@ static void __fastcall OnDestroyVertexShader(void* shader, void*) {
     const auto held = shared_shader_states.held_states_by_vertex_shader.find(reinterpret_cast<std::uintptr_t>(shader) + RHI_RESOURCE_HANDLE_OFFSET);
     if (held == shared_shader_states.held_states_by_vertex_shader.end()) return;
     shared_shader_states.ended_states.insert(shared_shader_states.ended_states.end(), held->second.begin(), held->second.end());
-#ifndef NDEBUG
-    shared_shader_states.window.states_ended += static_cast<std::uint32_t>(held->second.size());
-#endif
     shared_shader_states.held_states_by_vertex_shader.erase(held);
   });
   destroy_vertex_shader_trampoline(shader);
@@ -493,24 +427,6 @@ static void UninstallEngineHooks() {
       LogUnhookFailure("upscaling: post-process runner and after-fog", error);
     }
   }
-#ifndef NDEBUG
-  if (tick_rendering_tickables_trampoline != nullptr) {
-    try {
-      renodx::utils::detour::Uninstall(std::array{renodx::utils::detour::Function(reinterpret_cast<void**>(&tick_rendering_tickables_trampoline), &OnTickRenderingTickables)});
-      tick_rendering_tickables_trampoline = nullptr;
-    } catch (const std::exception& error) {
-      LogUnhookFailure("upscaling: TickRenderingTickables", error);
-    }
-  }
-  if (viewport_draw_trampoline != nullptr) {
-    try {
-      renodx::utils::detour::Uninstall(std::array{renodx::utils::detour::Function(reinterpret_cast<void**>(&viewport_draw_trampoline), &OnViewportDraw)});
-      viewport_draw_trampoline = nullptr;
-    } catch (const std::exception& error) {
-      LogUnhookFailure("upscaling: FViewport::Draw", error);
-    }
-  }
-#endif
   if (material_pixel_set_trampoline != nullptr) {
     try {
       renodx::utils::detour::Uninstall(std::array{
@@ -813,82 +729,6 @@ static void UninstallEngineHooks() {
                                       reinterpret_cast<std::uintptr_t>(construct_scene_view), reinterpret_cast<std::uintptr_t>(construct_view_info),
                                       reinterpret_cast<std::uintptr_t>(init_views))
                               .c_str());
-#ifndef NDEBUG
-    const auto [viewport_draw, viewport_draw_count] = FindCode(VIEWPORT_DRAW_PATTERN);
-    std::string viewport_draw_failure;
-    if (viewport_draw_count != 1u) {
-      viewport_draw_failure = std::format("FViewport::Draw pattern found {} times", viewport_draw_count);
-    } else {
-      bool viewport_draw_callers_read = true;
-      for (const std::uint32_t return_offset : VIEWPORT_DRAW_RETURN_OFFSETS) {
-        viewport_draw_callers_read = viewport_draw_callers_read && return_offset <= image_size && CallsTarget(image + return_offset, viewport_draw);
-      }
-      std::size_t exe_viewport_draw_callers = 0u;
-      for (WORD section_index = 0; section_index < nt_headers->FileHeader.NumberOfSections; ++section_index) {
-        const IMAGE_SECTION_HEADER& section = sections[section_index];
-        if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0u) continue;
-        const std::byte* begin = image + section.VirtualAddress;
-        for (std::size_t offset = 5u; offset <= section.Misc.VirtualSize; ++offset) {
-          exe_viewport_draw_callers += (CallsTarget(begin + offset, viewport_draw) ? 1u : 0u);
-        }
-      }
-      if (!viewport_draw_callers_read || exe_viewport_draw_callers != VIEWPORT_DRAW_RETURN_OFFSETS.size()) {
-        viewport_draw_failure = std::format("the exe's FViewport::Draw calls are not the ones read ({} calls, {} read)", exe_viewport_draw_callers, VIEWPORT_DRAW_RETURN_OFFSETS.size());
-      }
-    }
-    if (viewport_draw_failure.empty()) {
-      viewport_draw_trampoline = reinterpret_cast<ViewportDrawFunction>(viewport_draw);
-      try {
-        renodx::utils::detour::Install(std::array{renodx::utils::detour::Function(reinterpret_cast<void**>(&viewport_draw_trampoline), &OnViewportDraw)});
-      } catch (const std::exception& error) {
-        viewport_draw_trampoline = nullptr;
-        viewport_draw_failure = std::format("cannot hook FViewport::Draw ({})", error.what());
-      }
-    }
-    if (viewport_draw_failure.empty()) {
-      reshade::log::message(reshade::log::level::info,
-                            std::format("batmanac upscaling: FViewport::Draw hooked at 0x{:08X}; {} callers checked against the exe",
-                                        reinterpret_cast<std::uintptr_t>(viewport_draw), VIEWPORT_DRAW_RETURN_OFFSETS.size())
-                                .c_str());
-    } else {
-      reshade::log::message(reshade::log::level::warning,
-                            std::format("batmanac upscaling: {}; no count of player renders by FViewport::Draw caller", viewport_draw_failure).c_str());
-    }
-    const auto [tick_rendering_tickables, tick_count] = FindCode(TICK_RENDERING_TICKABLES_PATTERN);
-    std::array<std::uint32_t, 4> tick_return_offsets = {};
-    std::ranges::copy(RENDER_THREAD_TICK_RETURN_OFFSETS, std::ranges::copy(TICK_START_RETURN_OFFSETS, tick_return_offsets.begin()).out);
-    bool tick_callers_read = tick_count == 1u;
-    for (const std::uint32_t return_offset : tick_return_offsets) {
-      tick_callers_read = tick_callers_read && return_offset <= image_size && CallsTarget(image + return_offset, tick_rendering_tickables);
-    }
-    std::size_t exe_tick_callers = 0u;
-    for (WORD section_index = 0; tick_callers_read && section_index < nt_headers->FileHeader.NumberOfSections; ++section_index) {
-      const IMAGE_SECTION_HEADER& section = sections[section_index];
-      if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0u) continue;
-      const std::byte* begin = image + section.VirtualAddress;
-      for (std::size_t offset = 5u; offset <= section.Misc.VirtualSize; ++offset) {
-        exe_tick_callers += (CallsTarget(begin + offset, tick_rendering_tickables) ? 1u : 0u);
-      }
-    }
-    if (!tick_callers_read || exe_tick_callers != tick_return_offsets.size()) {
-      reshade::log::message(reshade::log::level::warning,
-                            std::format("batmanac upscaling: TickRenderingTickables pattern found {} times, {} calls in the exe, {} read; no engine tick counts in the logs",
-                                        tick_count, exe_tick_callers, tick_return_offsets.size())
-                                .c_str());
-    } else {
-      tick_rendering_tickables_trampoline = reinterpret_cast<TickRenderingTickablesFunction>(tick_rendering_tickables);
-      try {
-        renodx::utils::detour::Install(std::array{renodx::utils::detour::Function(reinterpret_cast<void**>(&tick_rendering_tickables_trampoline), &OnTickRenderingTickables)});
-        reshade::log::message(reshade::log::level::info,
-                              std::format("batmanac upscaling: TickRenderingTickables hooked at 0x{:08X}; {} callers checked against the exe",
-                                          reinterpret_cast<std::uintptr_t>(tick_rendering_tickables), tick_return_offsets.size())
-                                  .c_str());
-      } catch (const std::exception& error) {
-        tick_rendering_tickables_trampoline = nullptr;
-        reshade::log::message(reshade::log::level::warning, std::format("batmanac upscaling: cannot hook TickRenderingTickables ({}); no engine tick counts in the logs", error.what()).c_str());
-      }
-    }
-#endif
   }
   if (create_vertex_declaration_trampoline == nullptr) {
     const auto [declaration_destructor, declaration_destructor_count] = FindCode(VERTEX_DECLARATION_DESTRUCTOR_PATTERN);

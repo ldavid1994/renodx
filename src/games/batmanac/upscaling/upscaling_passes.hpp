@@ -82,10 +82,6 @@ static std::uint32_t __cdecl OnTranslucencyDraw(void* view, TranslucencyContext 
       const auto& [moved_scene_info, transform] = *moved;
       bracket.museum_glass = transform.frame != resolve_state.player_render;
     }
-#ifndef NDEBUG
-    ++resolve_state.draw_bracket.museum_glass[0];
-    resolve_state.draw_bracket.museum_glass[1] += (bracket.museum_glass ? 0u : 1u);
-#endif
   }
   translucency_bracket = bracket;
   const std::uint32_t result = translucency_draw_trampoline(view, context, mesh, back_face, pre_fog, scene_info, hit_proxy);
@@ -93,35 +89,6 @@ static std::uint32_t __cdecl OnTranslucencyDraw(void* view, TranslucencyContext 
   return result;
 }
 
-#ifndef NDEBUG
-// BatmanAC.exe's FViewport::Draw(should present), __thiscall, ret 4, on the game thread: it calls the viewport client's
-// Draw, whose players' BeginRenderingViewFamily builds the player renderer inside this call.
-using ViewportDrawFunction = void(__thiscall*)(void*, std::uint32_t);
-static ViewportDrawFunction viewport_draw_trampoline = nullptr;
-// The FViewport::Draw call in progress on this thread (VIEWPORT_DRAW_RETURN_OFFSETS index, or VIEWPORT_DRAW_CALLER_NOT_READ);
-// empty outside any.
-static thread_local std::optional<std::uint8_t> viewport_draw_call;
-static std::atomic<bool> other_viewport_draw_call_logged = false;
-static std::atomic<bool> player_renderer_outside_viewport_draw_logged = false;
-
-static void __fastcall OnViewportDraw(void* viewport, void*, std::uint32_t should_present) {
-  const std::uintptr_t return_offset = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - game_image;
-  const auto caller = std::ranges::find(VIEWPORT_DRAW_RETURN_OFFSETS, return_offset);
-  if (caller == VIEWPORT_DRAW_RETURN_OFFSETS.end() && !other_viewport_draw_call_logged.exchange(true)) {
-    RunAtBoundary("out of memory in the viewport draw hook", [&]() {
-      reshade::log::message(reshade::log::level::warning,
-                            std::format("batmanac upscaling: FViewport::Draw called from 0x{:08X}, a call site not read; its player renders count under a caller not read",
-                                        game_image + return_offset)
-                                .c_str());
-    });
-  }
-  const std::optional<std::uint8_t> outer_call = viewport_draw_call;
-  // A caller not found gives the end's index, VIEWPORT_DRAW_CALLER_NOT_READ.
-  viewport_draw_call = static_cast<std::uint8_t>(caller - VIEWPORT_DRAW_RETURN_OFFSETS.begin());
-  viewport_draw_trampoline(viewport, should_present);
-  viewport_draw_call = outer_call;
-}
-#endif
 
 // BatmanAC.exe's BeginRenderingViewFamily(canvas, view family), cdecl, on the game thread: it raises the engine frame,
 // builds the family's FSceneRenderer and queues its Render; without a rendering thread it runs that Render before it
@@ -175,10 +142,6 @@ static void* __cdecl OnBeginRenderingViewFamily(void* canvas, void* family) {
 // The viewport families' renderers by kind, from their construction until their destruction.
 struct ViewportRenderer {
   SceneRender kind = SceneRender::NONE;
-#ifndef NDEBUG
-  // The FViewport::Draw call it was built in, OUTSIDE_VIEWPORT_DRAW or VIEWPORT_DRAW_NOT_HOOKED.
-  std::uint8_t viewport_draw_caller = OUTSIDE_VIEWPORT_DRAW;
-#endif
 };
 struct ViewportRenderers {
   std::shared_mutex mutex;
@@ -201,12 +164,6 @@ static void* __fastcall OnConstructSceneRenderer(void* renderer, void*, void* fa
       assert(view_family_call.has_value());
       if (const SceneRender render = view_family_call.value_or(SceneRender::NONE); render != SceneRender::NONE) {
         ViewportRenderer record = {.kind = render};
-#ifndef NDEBUG
-        record.viewport_draw_caller = (viewport_draw_trampoline == nullptr ? VIEWPORT_DRAW_NOT_HOOKED : viewport_draw_call.value_or(OUTSIDE_VIEWPORT_DRAW));
-        if (render == SceneRender::PLAYER && record.viewport_draw_caller == OUTSIDE_VIEWPORT_DRAW && !player_renderer_outside_viewport_draw_logged.exchange(true)) {
-          reshade::log::message(reshade::log::level::warning, "batmanac upscaling: a player renderer built outside any FViewport::Draw call; its renders count under outside FViewport::Draw");
-        }
-#endif
         const std::unique_lock lock(viewport_renderers.mutex);
         viewport_renderers.renders.insert_or_assign(reinterpret_cast<std::uintptr_t>(renderer), record);
       }
@@ -515,38 +472,17 @@ static void __fastcall OnInitViews(void* renderer, void*) {
 static void __fastcall OnRenderScene(void* renderer, void*) {
   const std::uintptr_t return_offset = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - game_image;
   render_thread_id.store(GetCurrentThreadId(), std::memory_order_relaxed);
-#ifndef NDEBUG
-  resolve_state.draw_bracket.renders_inside_view_family_call += (view_family_call.has_value() ? 1u : 0u);
-#endif
   SceneRender render = SceneRender::NONE;
-#ifndef NDEBUG
-  std::optional<std::uint8_t> viewport_draw_caller;
-#endif
   if (return_offset == VIEW_FAMILY_RENDER_RETURN_OFFSET) {
     const std::shared_lock lock(viewport_renderers.mutex);
     if (const auto viewport_renderer = viewport_renderers.renders.find(reinterpret_cast<std::uintptr_t>(renderer)); viewport_renderer != viewport_renderers.renders.end()) {
       const auto& [recorded_renderer, record] = *viewport_renderer;
       render = record.kind;
-#ifndef NDEBUG
-      viewport_draw_caller = record.viewport_draw_caller;
-#endif
     }
   } else if (std::ranges::find(CAPTURE_RENDER_RETURN_OFFSETS, return_offset) != CAPTURE_RENDER_RETURN_OFFSETS.end()) {
     render = SceneRender::CAPTURE;
   }
   RunAtBoundary("out of memory at a scene render", [&]() {
-#ifndef NDEBUG
-    if (render == SceneRender::PLAYER) {
-      // A player render's kind comes only from its record, which holds the caller too.
-      assert(viewport_draw_caller.has_value());
-      ++resolve_state.draw_bracket.player_renders_by_viewport_draw[*viewport_draw_caller];
-      // Kept per engine tick, which only its hook ends.
-      if (tick_rendering_tickables_trampoline != nullptr) {
-        resolve_state.tick_player_render_callers.push_back(*viewport_draw_caller);
-        ++resolve_state.player_renders_in_tick;
-      }
-    }
-#endif
     // A render not placed by the engine's call sites gets no motion, mask or replay: its draws count as outside the scene
     // render. Each case is logged once.
     if (render == SceneRender::NONE) {
@@ -585,20 +521,6 @@ static void __fastcall OnRenderScene(void* renderer, void*) {
       if (resolve_state.character_motion_rtv != nullptr) {
         immediate_context->ClearRenderTargetView(resolve_state.character_motion_rtv, MOTION_CLEAR_COLOR.data());
       }
-    #ifndef NDEBUG
-      resolve_state.previous_draw_occurrences = std::move(resolve_state.draw_occurrences);
-      resolve_state.draw_occurrences.clear();
-      resolve_state.previous_factory_free_keys = std::move(resolve_state.factory_free_keys);
-      resolve_state.factory_free_keys.clear();
-      resolve_state.previous_pool_key_parts = std::move(resolve_state.pool_key_parts);
-      resolve_state.pool_key_parts.clear();
-    #endif
-    #ifndef NDEBUG
-      std::erase_if(resolve_state.rigid_routing.proxy_transforms_seen, [](const auto& entry) {
-        const auto& [scene_info, seen] = entry;
-        return std::ranges::all_of(seen, [](const auto& frame_seen) { return frame_seen.frame == UINT64_MAX || frame_seen.frame + 1u < resolve_state.player_render; });
-      });
-    #endif
       // Draws held back in a frame without an upscaler entry are dropped.
       ClearRecordedDraws(false);
       // Engine objects whose end ran on another thread take their records made at or before that end's render once this
@@ -635,24 +557,17 @@ static void __fastcall OnRenderScene(void* renderer, void*) {
       // A pool or CPU-instanced emitter's record: its newest render first.
       auto erase_drawn = [](auto* drawn_records, const EndedObject& ended) {
         const auto drawn = drawn_records->find(ended.address);
-        if (drawn == drawn_records->end()) return 0u;
+        if (drawn == drawn_records->end()) return;
         const auto& [address, renders] = *drawn;
-        if (renders[0].frame != UINT64_MAX && renders[0].frame > ended.render) return 0u;
+        if (renders[0].frame != UINT64_MAX && renders[0].frame > ended.render) return;
         drawn_records->erase(drawn);
-        return 1u;
       };
       for (const EndedObject& ended : ended_pools) {
-        [[maybe_unused]] const std::uint32_t erased = erase_drawn(&resolve_state.drawn_pools, ended);
-    #ifndef NDEBUG
-        resolve_state.ended_records.pools += erased;
-    #endif
+        erase_drawn(&resolve_state.drawn_pools, ended);
         EraseListedRecords(KeyedObject::POOL, ended.address, ended.render);
       }
       for (const EndedObject& ended : ended_instances) {
-        [[maybe_unused]] const std::uint32_t erased = erase_drawn(&resolve_state.drawn_instanced_emitters, ended);
-    #ifndef NDEBUG
-        resolve_state.ended_records.instanced_emitters += erased;
-    #endif
+        erase_drawn(&resolve_state.drawn_instanced_emitters, ended);
         EraseListedRecords(KeyedObject::EMITTER_INSTANCE, ended.address, ended.render);
       }
       for (const EndedObject& ended : ended_materials) {
@@ -661,9 +576,6 @@ static void __fastcall OnRenderScene(void* renderer, void*) {
         const auto& [material, reads] = *time_reads;
         if (reads.frame != UINT64_MAX && reads.frame > ended.render) continue;
         resolve_state.material_time_reads.erase(time_reads);
-    #ifndef NDEBUG
-        ++resolve_state.ended_records.time_reads;
-    #endif
       }
       for (const EndedObject& ended : ended_mesh_objects) {
         EraseListedRecords(KeyedObject::MESH_OBJECT, ended.address, ended.render);
@@ -674,12 +586,6 @@ static void __fastcall OnRenderScene(void* renderer, void*) {
       }
       // Ended material proxies by address, the latest end of an address last, for the drawn material entries below.
       std::ranges::sort(ended_proxies, {}, [](const EndedObject& ended) { return std::pair(ended.address, ended.render); });
-    #ifndef NDEBUG
-      std::erase_if(resolve_state.draw_constants, [](const auto& entry) {
-        const auto& [draw_key, frames] = entry;
-        return std::ranges::all_of(frames, [](const DrawConstants& values) { return values.frame == UINT64_MAX || values.frame + 2u < resolve_state.player_render; });
-      });
-    #endif
       resolve_state.rendering_thread_starts[resolve_state.player_render & 1u] = {.frame = resolve_state.player_render, .count = rendering_thread_starts.load()};
       resolve_state.render_times[resolve_state.player_render & 1u] = {
           .frame = resolve_state.player_render,
@@ -739,12 +645,6 @@ static void __fastcall OnRenderScene(void* renderer, void*) {
           return !component_kept;
         });
       }
-#ifndef NDEBUG
-      std::erase_if(resolve_state.scene_info_draws, [](const auto& entry) {
-        const auto& [scene_info, draws] = entry;
-        return std::ranges::none_of(draws.frames, [](std::uint64_t drawn) { return drawn != UINT64_MAX && drawn + 2u >= resolve_state.player_render; });
-      });
-#endif
       // An entry ends at its proxy's release when drawn at or before it; a long-lived proxy's entry only then. Others (stack
       // and temporary proxies, without a hooked end) go two renders after their last draw.
       auto proxy_ended = [&](const DrawnMaterialValues& drawn) {
@@ -755,9 +655,6 @@ static void __fastcall OnRenderScene(void* renderer, void*) {
         auto& [scene_info, entries] = entry;
         std::erase_if(entries, [&](const DrawnMaterialValues& drawn) {
           if (proxy_ended(drawn)) {
-    #ifndef NDEBUG
-            ++resolve_state.ended_records.material_entries;
-    #endif
             return true;
           }
           return !drawn.kept_proxy && std::ranges::none_of(drawn.frames, [](std::uint64_t read) { return read != UINT64_MAX && read + 2u >= resolve_state.player_render; });
@@ -789,80 +686,9 @@ static void __fastcall OnRenderScene(void* renderer, void*) {
         }
       }
     #ifndef NDEBUG
-      // Shadow replay: the samples of three frames ago are done. Each vertex's distance between the draw's own last frame and
-      // the replay's, in pixels at the render size; vertices behind the camera in either are skipped.
-      for (std::size_t source = 0u; source < SHADOW_SOURCE_NAMES.size(); ++source) {
-        ShadowSample& sample = resolve_state.shadow_samples[resolve_state.player_render % 3u][source];
-        if (sample.frame == UINT64_MAX) continue;
-        sample.frame = UINT64_MAX;
-        D3D11_MAPPED_SUBRESOURCE mapped = {};
-        if (const HRESULT result = immediate_context->Map(sample.staging, 0u, D3D11_MAP_READ, 0u, &mapped); FAILED(result)) {
-          WarnOnce("cannot read a shadow replay's positions; its draws are not compared", result);
-          continue;
-        }
-        const auto* own_positions = static_cast<const std::array<float, 4>*>(mapped.pData);
-        const std::size_t vertices = sample.bytes / sizeof(std::array<float, 4>);
-        const std::span<const std::array<float, 4>> own(own_positions, vertices);
-        const std::span<const std::array<float, 4>> shadow(own_positions + vertices, vertices);
-        float draw_largest = 0.f;
-        std::uint32_t draw_largest_vertex = 0u;
-        for (std::size_t vertex = 0u; vertex < vertices; ++vertex) {
-          const std::array<float, 4>& own_position = own[vertex];
-          const std::array<float, 4>& shadow_position = shadow[vertex];
-          if (own_position[3] <= 0.f || shadow_position[3] <= 0.f) continue;
-          const float distance = std::hypot((own_position[0] / own_position[3] - shadow_position[0] / shadow_position[3]) * 0.5f * resolve_state.render_width,
-                                            (own_position[1] / own_position[3] - shadow_position[1] / shadow_position[3]) * 0.5f * resolve_state.render_height);
-          // A NaN counts as the largest.
-          if (!(distance <= draw_largest)) {
-            draw_largest = distance;
-            draw_largest_vertex = static_cast<std::uint32_t>(vertex);
-          }
-        }
-        immediate_context->Unmap(sample.staging, 0u);
-        ShadowTally& tally = resolve_state.shadow_tallies[source];
-        ++tally.compared;
-        tally.within += (draw_largest <= 0.05f ? 1u : 0u);
-        if (!(draw_largest <= tally.largest)) {
-          tally.largest = draw_largest;
-          tally.largest_vertex_shader = sample.vertex_shader;
-          tally.largest_scene_info = sample.scene_info;
-          tally.largest_vertex = draw_largest_vertex;
-        }
-      }
-      std::erase_if(resolve_state.transform_traces, [](const auto& entry) {
-        const auto& [scene_info, frames] = entry;
-        return std::ranges::all_of(frames, [](const TransformTrace& trace) { return trace.frame == UINT64_MAX || trace.frame + 2u < resolve_state.player_render; });
-      });
-      resolve_state.previous_shadow_candidates = resolve_state.shadow_candidates;
-      resolve_state.shadow_candidates = {};
-      ++resolve_state.shadow_cursor;
-      resolve_state.tessellated_frame_captures_max = std::max(resolve_state.tessellated_frame_captures_max, resolve_state.tessellated_frame_captures);
-      resolve_state.tessellated_frame_captures = 0u;
       // The counters cover 120 player renders; with anti-aliasing off they are dropped unlogged.
       if (resolve_state.player_render - resolve_state.last_logged_frame >= 120u) {
         resolve_state.last_logged_frame = resolve_state.player_render;
-        std::uint32_t ids_added_while_live = 0u;
-        std::uint32_t updates_moving_slots = 0u;
-        const std::uint32_t translation_conflicts = instanced_translation_conflicts.exchange(0u);
-        {
-          const std::unique_lock lock(mesh_particles.mutex);
-          ids_added_while_live = std::exchange(mesh_particles.ids_added_while_live, 0u);
-          updates_moving_slots = std::exchange(mesh_particles.updates_moving_slots, 0u);
-        }
-        {
-          const std::unique_lock lock(shared_shader_states.mutex);
-          const SharedShaderStateCounts window = std::exchange(shared_shader_states.window, {});
-          std::size_t held_states = 0u;
-          for (const auto& [vertex_shader, states] : shared_shader_states.held_states_by_vertex_shader) {
-            held_states += states.size();
-          }
-          reshade::log::message(reshade::log::level::info,
-                                std::format("batmanac shared shader states, last 120 frames: vertex declarations shared {}, kept {}, shared after a change {}; bound shader "
-                                            "states held {}, released at their vertex shader's end {}; now {} declarations kept, {} states held, {} waiting for release",
-                                            window.declarations_shared, window.declarations_kept, window.declarations_changed, window.states_held, window.states_ended,
-                                            shared_shader_states.kept_declarations.size(), held_states, shared_shader_states.ended_states.size())
-                                    .c_str());
-        }
         if (aa_enabled != 0.f) {
           reshade::log::message(reshade::log::level::info,
                                 std::format("batmanac upscaling: last 120 frames: {} group-6 runner entries, {} resolves, host wait {:.2f} ms per resolve (max {:.2f}), {} moving draws with motion, {} without, {} captured draws, {} particle draws held back",
@@ -877,494 +703,7 @@ static void __fastcall OnRenderScene(void* renderer, void*) {
             }
           }
           reshade::log::message(reshade::log::level::info, std::format("batmanac skips, last 120 frames: {}", (skips.empty() ? "none" : skips)).c_str());
-          auto by_vtable = [](const std::map<std::uintptr_t, std::pair<std::uint32_t, std::uintptr_t>>& counts) {
-            std::string text;
-            for (const auto& [vtable, count_and_first] : counts) {
-              const auto& [count, first_scene_info] = count_and_first;
-              text += std::format("{}vtable 0x{:08X} {} (first scene info 0x{:08X})", (text.empty() ? "" : ", "), vtable, count, first_scene_info);
-            }
-            return (text.empty() ? std::string("none") : text);
-          };
-          const ResolveState::RigidRouting& routing = resolve_state.rigid_routing;
-          reshade::log::message(reshade::log::level::info,
-                                std::format("batmanac rigid meshes, last 120 frames: non-skinned draws over vertex streams the CPU did not write: {} routed by the engine's transform update or re-attach, "
-                                            "{} as mesh particles, {} as APEX scene proxy draws, {} as shader-animated; {} with b7 rows left on the camera's motion without the engine's transform update or re-attach; "
-                                            "of them, proxy LocalToWorld changed since the previous player render: {}; element LocalToWorld not the proxy's: {}; "
-                                            "{} without a scene info (those routed keep no history); non-tessellated CPU-built draws: {} reaching capture, {} with last frame's positions",
-                                            routing.routed_by_record, routing.routed_particles, routing.routed_apex, routing.routed_animated, routing.not_moving, by_vtable(routing.changed_without_record), by_vtable(routing.element_not_proxy),
-                                            routing.without_scene_info, resolve_state.cpu_built_captures, resolve_state.cpu_built_with_history)
-                                    .c_str());
-          std::vector<const TessellatedDrawLog*> logged_draws;
-          for (const auto& [shaders_key, logged] : resolve_state.tessellated_draws) {
-            logged_draws.push_back(&logged);
-          }
-          std::ranges::sort(logged_draws, std::ranges::greater{}, &TessellatedDrawLog::captures);
-          constexpr std::size_t LOGGED_SHADER_COMBINATIONS = 12u;
-          std::string by_shaders;
-          for (const TessellatedDrawLog* logged : logged_draws | std::views::take(LOGGED_SHADER_COMBINATIONS)) {
-            std::array<std::string, 2> counts;
-            for (std::size_t indexed = 0u; indexed < counts.size(); ++indexed) {
-              for (UINT count : logged->draw_counts[indexed]) {
-                counts[indexed] += std::format("{}{}", (counts[indexed].empty() ? "" : "/"), count);
-              }
-            }
-            by_shaders += std::format("; VS 0x{:08X} HS 0x{:08X} DS 0x{:08X} PS 0x{:08X} ({}): {} captures, {} with motion, up to {} patches, index counts {}, vertex counts {}",
-                                      logged->vertex_shader, logged->hull_shader, logged->domain_shader, logged->pixel_shader, logged->moves, logged->captures,
-                                      logged->with_motion, logged->max_patches, counts[1], counts[0]);
-          }
-          const auto& misses = resolve_state.history_misses;
-          reshade::log::message(reshade::log::level::info,
-                                std::format("batmanac tessellated captures, last 120 frames: {} (at most {} in a frame), without last frame: {} not drawn, {} without copies, "
-                                            "{} with a rewritten stream, {} without view copies, {} without last frame's constants (a slot without the engine's bytes, or a failed upload); {} draws at the draw against another depth; "
-                                            "{} velocity pipelines, {} input layouts, {} shader combinations{}",
-                                            resolve_state.tessellated_captures, resolve_state.tessellated_frame_captures_max, misses[0], misses[1], misses[2], misses[3], misses[4],
-                                            resolve_state.other_depth_draws, resolve_state.velocity_pipelines.size(), resolve_state.velocity_input_layouts.size(),
-                                            logged_draws.size(), by_shaders)
-                                    .c_str());
-          {
-            constexpr std::array<const char*, 3> STAGES = {"VS", "HS", "DS"};
-            std::string without_engine_bytes;
-            for (const auto& [stage_slot_shader, count] : resolve_state.constant_slots_without_engine_bytes) {
-              const auto& [stage, slot, shader] = stage_slot_shader;
-              without_engine_bytes += std::format("{}{} b{} (VS 0x{:08X}) {}", (without_engine_bytes.empty() ? "" : ", "), STAGES[stage], slot, shader, count);
-            }
-            std::string against_upload;
-            for (const auto& [stage_slot, outcomes] : resolve_state.kept_constants_against_upload) {
-              against_upload += std::format("{}{} b{}: {} equal, {} differ, {} without a recorded upload", (against_upload.empty() ? "" : "; "), STAGES[stage_slot / 16u], stage_slot % 16u,
-                                            outcomes[0], outcomes[1], outcomes[2]);
-            }
-            std::string differing;
-            for (const std::string& note : resolve_state.kept_constants_notes) {
-              differing += std::format("{}{}", (differing.empty() ? "" : "; "), note);
-            }
-            std::string other_slot_10;
-            for (const auto& [shader, count] : resolve_state.other_domain_slot_10_buffers) {
-              other_slot_10 += std::format("{}VS 0x{:08X} {}", (other_slot_10.empty() ? "" : ", "), shader, count);
-            }
-            reshade::log::message(reshade::log::level::info,
-                                  std::format("batmanac kept constants, last 120 frames, tessellated captures: slot 10 buffer {} bytes; DS b10 bound with another buffer: {}; "
-                                              "read slots without the engine's bytes: {}; kept bytes against the game's last upload: {}; first differing: {}",
-                                              resolve_state.slot_10_buffer_bytes, (other_slot_10.empty() ? "none" : other_slot_10), (without_engine_bytes.empty() ? "none" : without_engine_bytes),
-                                              (against_upload.empty() ? "none" : against_upload), (differing.empty() ? "none" : differing))
-                                      .c_str());
-          }
-          std::string previous_misses;
-          for (std::size_t reason = 0u; reason < PREVIOUS_MISS_NAMES.size(); ++reason) {
-            previous_misses += std::format("{}{} {}", (reason == 0u ? "" : ", "), resolve_state.previous_misses[reason], PREVIOUS_MISS_NAMES[reason]);
-          }
-          std::string rebuild_checks;
-          for (const auto& [stage_slot, check] : resolve_state.rebuild_checks) {
-            constexpr std::array<const char*, 4> STAGES = {"VS", "HS", "DS", "moved static VS"};
-            std::string rows;
-            for (std::size_t row = 0u; row < check.rows.size(); ++row) {
-              if (check.rows.test(row)) {
-                rows += std::format("{}{}", (rows.empty() ? "" : " "), row);
-              }
-            }
-            rebuild_checks += std::format("; {} b{}: {} of {} differ (rows {}), {} without CPU values", STAGES[stage_slot / 16u], stage_slot % 16u, check.differing, check.compared,
-                                          (rows.empty() ? "none" : rows), check.unshadowed);
-          }
-          reshade::log::message(reshade::log::level::info, std::format("batmanac rebuild check, last 120 frames{}", rebuild_checks).c_str());
-          std::string shadow_replays;
-          for (std::size_t source = 0u; source < SHADOW_SOURCE_NAMES.size(); ++source) {
-            const ShadowTally& tally = resolve_state.shadow_tallies[source];
-            std::string misses;
-            for (std::size_t reason = 0u; reason < PREVIOUS_MISS_NAMES.size(); ++reason) {
-              if (tally.misses[reason] != 0u) {
-                misses += std::format("{}{} {}", (misses.empty() ? "" : ", "), tally.misses[reason], PREVIOUS_MISS_NAMES[reason]);
-              }
-            }
-            shadow_replays += std::format("; {}: {} sampled, missed: {}; {} compared, {} within 0.05 px, largest {:.3f} px (VS 0x{:08X} scene info 0x{:08X} vertex {})",
-                                          SHADOW_SOURCE_NAMES[source], tally.sampled, (misses.empty() ? "none" : misses), tally.compared, tally.within, tally.largest,
-                                          tally.largest_vertex_shader, tally.largest_scene_info, tally.largest_vertex);
-          }
-          reshade::log::message(reshade::log::level::info, std::format("batmanac shadow replay, last 120 frames{}", shadow_replays).c_str());
-          std::string transform_note;
-          for (std::size_t count = 0u; count < TRANSFORM_NOTE_NAMES.size(); ++count) {
-            transform_note += std::format("{}{} {}", (count == 0u ? "" : ", "), resolve_state.transform_note[count], TRANSFORM_NOTE_NAMES[count]);
-          }
-          for (const std::string& sample : resolve_state.transform_samples) {
-            transform_note += std::format("; {}", sample);
-          }
-          std::vector<std::pair<std::uintptr_t, std::uint32_t>> proxy_vtables(resolve_state.transform_proxy_vtables.begin(), resolve_state.transform_proxy_vtables.end());
-          std::ranges::sort(proxy_vtables, std::ranges::greater{}, [](const auto& entry) {
-            const auto& [vtable, draws] = entry;
-            return draws;
-          });
-          transform_note += "; proxy vtables of the differing:";
-          for (const auto& [vtable, draws] : std::span(proxy_vtables).first(std::min<std::size_t>(proxy_vtables.size(), 4u))) {
-            transform_note += std::format(" 0x{:08X} {}", vtable, draws);
-          }
-          reshade::log::message(reshade::log::level::info, std::format("batmanac transform note, last 120 frames, moved static draws' LocalToWorld: {}", transform_note).c_str());
-          reshade::log::message(reshade::log::level::info,
-                                std::format("batmanac draw key repeats, last 120 frames: {} captured draws whose draw key came before in the frame ({} with their own last frame, {} without, "
-                                            "the rest without a history decision)",
-                                            resolve_state.repeated_key_draws.all, resolve_state.repeated_key_draws.with_own, resolve_state.repeated_key_draws.without_own)
-                                    .c_str());
-          {
-            constexpr std::array<const char*, 3> PATH_NAMES = {"instanced pool", "per-particle", "other"};
-            std::string continuity;
-            for (std::size_t path = 0u; path < PATH_NAMES.size(); ++path) {
-              for (std::size_t pass = 0u; pass < MESH_PASS_NAMES.size(); ++pass) {
-                if (resolve_state.key_continuity.new_keys[path][pass] == 0u) continue;
-                continuity += std::format("{}{} {}: {} / {}", (continuity.empty() ? "" : "; "), PATH_NAMES[path], MESH_PASS_NAMES[pass],
-                                          resolve_state.key_continuity.new_keys[path][pass], resolve_state.key_continuity.factory_only[path][pass]);
-              }
-            }
-            reshade::log::message(reshade::log::level::info,
-                                  std::format("batmanac draw key continuity, last 120 frames, captured draws whose draw key was not drawn last frame / of those, whose key "
-                                              "without the element's vertex factory was: {}",
-                                              (continuity.empty() ? "none" : continuity))
-                                      .c_str());
-          }
-          {
-            std::string writers;
-            for (const auto& [writer, count] : resolve_state.unreplayed_stream_writers) {
-              if (writer == 0u) {
-                writers += std::format("{}DYNAMIC without a lock record {}", (writers.empty() ? "" : ", "), count);
-              } else {
-                writers += std::format("{}0x{:08X} {}", (writers.empty() ? "" : ", "), writer, count);
-              }
-            }
-            reshade::log::message(reshade::log::level::info,
-                                  std::format("batmanac engine-written streams, last 120 frames, written this frame whose bytes the replay without a draw's own last frame could not take "
-                                              "(none kept, drawn at another binding, or no copy), by lock return address: {}",
-                                              (writers.empty() ? "none" : writers))
-                                      .c_str());
-            std::string shaders;
-            for (const auto& [shader, count] : resolve_state.dynamic_streams_without_writes) {
-              shaders += std::format("{}VS 0x{:08X} {}", (shaders.empty() ? "" : ", "), shader, count);
-            }
-            reshade::log::message(reshade::log::level::info,
-                                  std::format("batmanac engine-written streams, last 120 frames, draws binding a DYNAMIC buffer no engine lock wrote, outside the RHI's "
-                                              "draws from CPU data and the particle sprite factories: {}",
-                                              (shaders.empty() ? "none" : shaders))
-                                      .c_str());
-            reshade::log::message(reshade::log::level::info,
-                                  std::format("batmanac skinned mesh updates, last 120 frames, inside a player render: {}", resolve_state.skinned_mesh_updates_in_player_render).c_str());
-          }
-          {
-            const ResolveState::PoolKeyChanges& changes = resolve_state.pool_key_changes;
-            std::string parts;
-            for (std::size_t part = 0u; part < DRAW_KEY_PART_NAMES.size(); ++part) {
-              if (changes.parts[part] == 0u) continue;
-              parts += std::format("{}{} {}", (parts.empty() ? "" : ", "), DRAW_KEY_PART_NAMES[part], changes.parts[part]);
-            }
-            reshade::log::message(reshade::log::level::info,
-                                  std::format("batmanac pool key changes, last 120 frames, pool draws whose draw key was not drawn last frame: {} whose pool was not drawn "
-                                              "last frame, {} compared with the closest of last frame's draws of their pool; parts that differ: {}",
-                                              changes.pool_not_drawn, changes.compared, (parts.empty() ? "none" : parts))
-                                      .c_str());
-          }
-          {
-            const ResolveState::ParticleDraws& draws = resolve_state.particle_draws;
-            std::string parameters;
-            for (const auto& [shader, parameter] : draws.translation_parameters) {
-              const auto& [slot, offset, size, conflicting] = parameter;
-              parameters += std::format("{}0x{:08X}: {}, {}, {}{}", (parameters.empty() ? "" : "; "), shader, slot, offset, size, (conflicting != 0u ? ", conflicting" : ""));
-            }
-            reshade::log::message(reshade::log::level::info,
-                                  std::format("batmanac mesh particles, last 120 frames: {} per-particle draws ({} whose draw key came before in the frame), {} instanced draws ({} without the pool's record, "
-                                              "{} without last frame's records paired; of those captured, {} without a bound stream of the engine's instance buffer or with another draw count, {} whose vertex "
-                                              "shader has no instanced translation parameter, {} with one ({} conflicting, {} with size 0, {} with an RHI copy too short for it, {} with the translation not "
-                                              "the view's PreViewTranslation plus ZOffset); {} entries marked conflicting; {} instances, {} replayed from last frame's records, {} excluded), "
-                                              "{} CPU-instanced depth draws ({} without last frame's records paired, {} without stream/count, {} without parameter, {} with other translation; "
-                                              "{} instances, {} replayed, {} excluded, {} repeated key), {} by other renderers; "
-                                              "{} emitter renders without the add-on's Init record; {} depth-writing sprite draws ({} with their particles named, {} replayed "
-                                              "from last render's quads; {} quads replayed, {} excluded)",
-                                              draws.per_particle, draws.repeated_key, draws.instanced, draws.instanced_without_pool, draws.instanced_without_last_frame,
-                                              draws.instanced_without_stream, draws.instanced_without_parameter, draws.instanced_with_parameter,
-                                              draws.instanced_conflicting_parameter, draws.instanced_unwritten_parameter, draws.instanced_unreadable_translation,
-                                              draws.instanced_other_translation, translation_conflicts, draws.instances, draws.instances_replayed, draws.instances_excluded,
-                                              draws.cpu_instanced, draws.cpu_instanced_without_last_frame, draws.cpu_instanced_without_stream,
-                                              draws.cpu_instanced_without_parameter, draws.cpu_instanced_other_translation, draws.cpu_instances,
-                                              draws.cpu_instances_replayed, draws.cpu_instances_excluded, draws.cpu_instances_repeated_key, draws.other_path,
-                                              draws.renders_without_init_record, draws.sprite_depth_draws, draws.sprite_depth_draws_named, draws.sprite_draws_replayed,
-                                              draws.sprite_quads_replayed, draws.sprite_quads_excluded)
-                                      .c_str());
-            reshade::log::message(reshade::log::level::info,
-                                  std::format("batmanac pools, last 120 frames: {} instanced captures whose draw key came before in the frame; at pairing, {} instances whose id "
-                                              "was added after last frame's update, {} whose id is held twice; {} slot adds of an id a live slot held, {} updates that moved "
-                                              "the slots or their count; instanced translation parameters (VS: slot, byte offset, size): {}; translation sample: {}",
-                                              draws.instanced_repeated_key, draws.instances_added_since, draws.instances_repeated_id, ids_added_while_live,
-                                              updates_moving_slots, (parameters.empty() ? "none" : parameters), (draws.translation_sample.empty() ? "none" : draws.translation_sample))
-                                      .c_str());
-          }
-          {
-            const std::unique_lock lock(apex_off_thread_writes.mutex);
-            const ResolveState::ApexOffThreadDraws& draws = resolve_state.apex_off_thread_draws;
-            reshade::log::message(reshade::log::level::info,
-                                  std::format("batmanac APEX bones off the render thread, last 120 frames: {} pose writes to {} bone buffers (last: bones {}..{}); "
-                                              "{} APEX draws over them, {} written since their last draw ({} with their own last frame, {} without)",
-                                              apex_off_thread_writes.window_writes, apex_off_thread_writes.writes.size(), apex_off_thread_writes.last_first,
-                                              apex_off_thread_writes.last_first + apex_off_thread_writes.last_count, draws.over, draws.written, draws.with_own, draws.without_own)
-                                      .c_str());
-            apex_off_thread_writes.writes.clear();
-            apex_off_thread_writes.window_writes = 0u;
-          }
-          std::string last_drawn_split;
-          for (std::size_t miss = 0u; miss < resolve_state.last_drawn_misses.size(); ++miss) {
-            if (resolve_state.last_drawn_misses[miss] != 0u) {
-              last_drawn_split += std::format("{}{} {}", (last_drawn_split.empty() ? "" : ", "), resolve_state.last_drawn_misses[miss], LAST_DRAWN_MISS_NAMES[miss]);
-            }
-          }
-          if (last_drawn_split.empty()) {
-            last_drawn_split = "none";
-          }
-          std::string proxy_fallback_split;
-          for (std::size_t miss = 0u; miss < resolve_state.proxy_fallbacks.size(); ++miss) {
-            if (resolve_state.proxy_fallbacks[miss] != 0u) {
-              proxy_fallback_split += std::format("{}{} {}", (proxy_fallback_split.empty() ? "" : ", "), resolve_state.proxy_fallbacks[miss], LAST_DRAWN_MISS_NAMES[miss]);
-            }
-          }
-          last_drawn_split += std::format("; taken from the proxy's last render instead: {}", (proxy_fallback_split.empty() ? std::string("none") : proxy_fallback_split));
-          std::string unchanged_split;
-          for (std::size_t outcome = 0u; outcome < resolve_state.unchanged_materials.size(); ++outcome) {
-            if (resolve_state.unchanged_materials[outcome] != 0u) {
-              unchanged_split += std::format("{}{} {}", (unchanged_split.empty() ? "" : ", "), resolve_state.unchanged_materials[outcome], UNCHANGED_MATERIAL_NAMES[outcome]);
-            }
-          }
-          std::string evaluated_split;
-          for (std::size_t outcome = 0u; outcome < resolve_state.evaluated_stages.size(); ++outcome) {
-            if (resolve_state.evaluated_stages[outcome] != 0u) {
-              evaluated_split += std::format("{}{} {}", (evaluated_split.empty() ? "" : ", "), resolve_state.evaluated_stages[outcome], UNCHANGED_MATERIAL_NAMES[outcome]);
-            }
-          }
-          last_drawn_split += std::format("; draw stages whose proxy no draw had last render: {}; values changed with every input unchanged: {}; "
-                                          "rebuilt stages whose inputs changed only in their times: {}",
-                                          (unchanged_split.empty() ? std::string("none") : unchanged_split), resolve_state.unchanged_material_value_changes,
-                                          (evaluated_split.empty() ? std::string("none") : evaluated_split));
-          std::string set_mesh_split;
-          for (std::size_t parameter = 0u; parameter < resolve_state.set_mesh_misses_by_parameter.size(); ++parameter) {
-            set_mesh_split += std::format("{}{}", (parameter == 0u ? "by parameter " : "/"), resolve_state.set_mesh_misses_by_parameter[parameter]);
-          }
-          std::string set_mesh_fallbacks;
-          for (std::size_t reason = 0u; reason < resolve_state.set_mesh_fallbacks.size(); ++reason) {
-            if (resolve_state.set_mesh_fallbacks[reason] != 0u) {
-              set_mesh_fallbacks += std::format("{}{} {}", (set_mesh_fallbacks.empty() ? "" : ", "), resolve_state.set_mesh_fallbacks[reason], SET_MESH_FALLBACK_NAMES[reason]);
-            }
-          }
-          set_mesh_split += std::format("; without last render's value: {}", (set_mesh_fallbacks.empty() ? std::string("none") : set_mesh_fallbacks));
-          reshade::log::message(reshade::log::level::info,
-                                std::format("batmanac last frame from the engine, last 120 frames: {} skinned draws and {} moved static meshes streamed out last frame's shape, "
-                                            "{} tessellated draws rebuilt last frame's constants; without: {}; masks without motion: {} tessellated, {} skinned, {} moved static, "
-                                            "{} shader-animated, {} other; material values missing: {} no material Set of the draw's proxy this render, "
-                                            "{} none of last render ({}), {} a binding entry outside them or the slot, {} no material SetMesh of the draw's scene info this render, "
-                                            "{} a SetMesh parameter without last render's value ({}), {} the domain LocalToWorld parameter of a moved draw; {} material Sets into a temporary; rebuilt slots: {} from the primitive's last frame, "
-                                            "{} from its material's; mesh draws without history: {} before their view family's view, {} in a family without the player's view; "
-                                            "{} history draws of the player's family with another PreViewTranslation; "
-                                            "re-attaches shown nowhere last frame: {} tessellated draws, {} of them masked (the rest keep the camera's motion), "
-                                            "{} draws left unrouted (static shader or no transform rows; camera's motion); {} APEX scene proxy draws with their own last frame; "
-                                            "rope draws in the player's view: {} streamed out last frame's shape from their cached build, {} kept the mask ({} of them drawing the "
-                                            "build their proxy drew last render)",
-                                            resolve_state.skinned_replays, resolve_state.static_replays, resolve_state.tessellated_rebuilds, previous_misses,
-                                            resolve_state.masks_without_motion[0], resolve_state.masks_without_motion[1], resolve_state.masks_without_motion[2],
-                                            resolve_state.masks_without_motion[3], resolve_state.masks_without_motion[4], resolve_state.material_history_misses[0],
-                                            resolve_state.material_history_misses[1], last_drawn_split, resolve_state.material_history_misses[2], resolve_state.material_history_misses[3],
-                                            resolve_state.material_history_misses[4], set_mesh_split, resolve_state.material_history_misses[5], resolve_state.temporary_material_sets,
-                                            resolve_state.rebuild_sources[0], resolve_state.rebuild_sources[1],
-                                            resolve_state.history_skips[0], resolve_state.history_skips[1], resolve_state.other_translation_history_draws,
-                                            resolve_state.reattach_shown_nowhere.tessellated, resolve_state.reattach_shown_nowhere.tessellated_masked,
-                                            resolve_state.reattach_shown_nowhere.unrouted, resolve_state.apex_chunk_draws_with_own, resolve_state.rope_draws[0],
-                                            resolve_state.rope_draws[1], resolve_state.rope_draws[2])
-                                    .c_str());
-          {
-            constexpr std::array<const char*, static_cast<std::size_t>(RopeClass::COUNT)> ROPE_CLASS_NAMES = {
-                "no fill recorded", "RRope", "RSimpleRope", "RSimpleRope spooled", "RRope2 simple chain", "RRope2 sphere chain", "RRope2 capsule chain",
-                "RRope2 base anchors", "RRope2 connections only", "RRope2 carried points", "RRope2 unhooked calculation"};
-            std::string rope_split;
-            for (std::size_t rope_class = 0u; rope_class < ROPE_CLASS_NAMES.size(); ++rope_class) {
-              const auto& draws = resolve_state.rope_rebuild_draws[rope_class];
-              rope_split += std::format("{}{} {}/{}/{}/{}/{}/{}/{}/{}", (rope_class == 0u ? "" : "; "), ROPE_CLASS_NAMES[rope_class], draws[0], draws[1], draws[2], draws[3],
-                                        draws[4], draws[5], draws[6], draws[7]);
-            }
-            reshade::log::message(reshade::log::level::info,
-                                  std::format("batmanac rope draws in the player's view of a build their proxy did not draw last render, last 120 frames, with motion / masked by "
-                                              "new key / points not named / reversed, joined or split rope / freed key / no previous build drawn last "
-                                              "render / interpolated ring across a removed point / other: {}",
-                                              rope_split)
-                                      .c_str());
-          }
-          {
-            std::vector<std::pair<NotDrawnLastRenderNote, std::uint32_t>> notes(resolve_state.not_drawn_last_render_notes.begin(), resolve_state.not_drawn_last_render_notes.end());
-            std::ranges::sort(notes, std::ranges::greater{}, [](const auto& entry) {
-              const auto& [note, count] = entry;
-              return count;
-            });
-            auto passes_text = [](std::uint16_t passes) {
-              std::string text;
-              for (std::size_t pass = 0u; pass < 16u; ++pass) {
-                if ((passes & (1u << pass)) != 0u) {
-                  text += std::format("{}{}", (text.empty() ? "" : "+"), (pass < MESH_PASS_NAMES.size() ? MESH_PASS_NAMES[pass] : "no pass"));
-                }
-              }
-              return (text.empty() ? std::string("none") : text);
-            };
-            constexpr std::array<const char*, 4> LAST_RENDER_NAMES = {"no draw of the scene info seen", "recorded in other passes only",
-                                                                      "recorded in this pass (another material proxy)", "seen, none recorded"};
-            constexpr std::array<std::pair<std::uint8_t, const char*>, 5> REASON_NAMES = {{{UNRECORDED_NO_MATERIAL, "no material"},
-                                                                                            {UNRECORDED_OTHER_PASS, "pass without history"},
-                                                                                            {UNRECORDED_NOT_PLAYER_VIEW, "not the player's view family"},
-                                                                                            {UNRECORDED_NO_SET_MESH, "no SetMesh of its element"},
-                                                                                            {UNRECORDED_NOT_RESOLVING, "anti-aliasing not resolving"}}};
-            std::string groups;
-            for (std::size_t group = 0u; group < std::min<std::size_t>(notes.size(), 16u); ++group) {
-              const auto& [note, count] = notes[group];
-              std::string reasons;
-              for (const auto& [bit, name] : REASON_NAMES) {
-                if ((note.unrecorded_reasons & bit) != 0u) {
-                  reasons += std::format("{}{}", (reasons.empty() ? "" : "+"), name);
-                }
-              }
-              constexpr std::array<const char*, 4> OCCLUSION_NAMES = {"not tested", "occluded", "unoccluded", "not occluded, uncounted"};
-              const std::string foliage_text = (note.miss == LastDrawnMiss::COUNT
-                                                    ? std::format("; proxy vtable 0x{:08X}, GetFoliageParameters 0x{:08X}, {} wind sources, interactive foliage update since last render: {}",
-                                                                  note.foliage_proxy_vtable, note.foliage_function, note.wind_sources, (note.foliage_updated ? "yes" : "no"))
-                                                    : std::string());
-              groups += std::format("; {} x {}{}{} in {}, {} renders since the entry's draw in last render's parity; last render: {}, engine occlusion {}, {}; unrecorded draws in {} ({}){}", count,
-                                    (note.miss == LastDrawnMiss::COUNT ? "SetMesh parameter without last render's value" : LAST_DRAWN_MISS_NAMES[static_cast<std::size_t>(note.miss)]),
-                                    (note.proxy_miss == LastDrawnMiss::COUNT ? "" : ", then "),
-                                    (note.proxy_miss == LastDrawnMiss::COUNT ? "" : LAST_DRAWN_MISS_NAMES[static_cast<std::size_t>(note.proxy_miss)]),
-                                    passes_text(static_cast<std::uint16_t>(1u << note.pass)), note.renders_since_recorded, LAST_RENDER_NAMES[note.last_render],
-                                    OCCLUSION_NAMES[static_cast<std::size_t>(note.last_occlusion)],
-                                    (note.relevant_after_gap ? "relevant after a gap (LastVisibilityChangeTime now)" : "relevant within last frame's delta"),
-                                    passes_text(note.unrecorded_passes), (reasons.empty() ? "none" : reasons), foliage_text);
-            }
-            reshade::log::message(reshade::log::level::info,
-                                  std::format("batmanac draws without last render's material or SetMesh values, last 120 frames, by their scene info's draws last render, the largest{}",
-                                              (groups.empty() ? std::string(": none") : groups))
-                                      .c_str());
-          }
-          for (std::size_t ocean_draw = 0u; ocean_draw < resolve_state.ocean_motions.size(); ++ocean_draw) {
-            const auto& motions = resolve_state.ocean_motions[ocean_draw];
-            reshade::log::message(reshade::log::level::info,
-                                  std::format("batmanac Ocean {} draws, last 120 frames: {} drew their motion, {} their mask without last render's draw; nothing drawn: {} without "
-                                              "character targets of their depth's size, {} without the engine's b0 and view buffer, {} without add-on resources",
-                                              std::array{"Waves", "Skirt"}[ocean_draw], motions[static_cast<std::size_t>(OceanMotion::DRAWN)],
-                                              motions[static_cast<std::size_t>(OceanMotion::MASKED)], motions[static_cast<std::size_t>(OceanMotion::NO_TARGETS)],
-                                              motions[static_cast<std::size_t>(OceanMotion::NO_ENGINE_CONSTANTS)], motions[static_cast<std::size_t>(OceanMotion::NO_RESOURCES)])
-                                      .c_str());
-          }
-          if (resolve_state.particle_sprite_depth_draws.empty()) {
-            reshade::log::message(reshade::log::level::info, "batmanac depth-writing non-mesh particle draws, last 120 frames: none");
-          } else {
-            std::array<char, 160> line = {};
-            for (const auto& [key, count] : resolve_state.particle_sprite_depth_draws) {
-              const auto& [vf_type, shader] = key;
-              std::snprintf(line.data(), line.size(), "batmanac depth-writing non-mesh particle draw, last 120 frames: VF 0x%08X VS 0x%08X x %u",
-                            static_cast<unsigned int>(vf_type), static_cast<unsigned int>(shader), static_cast<unsigned int>(count));
-              reshade::log::message(reshade::log::level::info, line.data());
-            }
-          }
-          {
-            std::vector<std::pair<std::uint32_t, std::string_view>> mask_notes;
-            for (const auto& [note, count] : resolve_state.mask_notes) {
-              mask_notes.emplace_back(count, note);
-            }
-            std::ranges::sort(mask_notes, std::ranges::greater{});
-            for (const auto& [count, note] : mask_notes | std::views::take(8)) {
-              reshade::log::message(reshade::log::level::info, std::format("batmanac mask note, last 120 frames: {} masks without motion: {}", count, note).c_str());
-            }
-          }
-          {
-            std::uint32_t ended_view_states = 0u;
-            std::uint32_t ended_rope_fills = 0u;
-            {
-              const std::unique_lock lock(view_state_views.mutex);
-              ended_view_states = std::exchange(view_state_views.ended, 0u);
-            }
-            {
-              const std::unique_lock lock(rope_fills.mutex);
-              ended_rope_fills = std::exchange(rope_fills.ended_fills, 0u);
-            }
-            const ResolveState::EndedRecords& ended = resolve_state.ended_records;
-            reshade::log::message(reshade::log::level::info,
-                                  std::format("batmanac records erased at engine ends, last 120 frames: {} view states, {} time reads, {} rope fills, {} wind-source lists, {} pools, "
-                                              "{} CPU-instanced emitters, {} drawn material entries; hashed-key records by the ended object: {} scene info, {} mesh object, "
-                                              "{} emitter instance, {} pool, {} vertex factory, {} index buffer",
-                                              ended_view_states, ended.time_reads, ended_rope_fills, ended.wind_source_lists, ended.pools, ended.instanced_emitters,
-                                              ended.material_entries, ended.keyed[0], ended.keyed[1], ended.keyed[2], ended.keyed[3], ended.keyed[4], ended.keyed[5])
-                                      .c_str());
-          }
-          const ResolveState::DrawBracketTally& tally = resolve_state.draw_bracket;
-          // A count of draws and its six most frequent vertex shaders.
-          auto by_vertex_shader = [](const std::unordered_map<std::uint32_t, std::uint32_t>& draws_by_shader) {
-            std::vector<std::pair<std::uint32_t, std::uint32_t>> sorted(draws_by_shader.begin(), draws_by_shader.end());
-            std::uint32_t draws = 0u;
-            for (const auto& [shader, shader_draws] : sorted) {
-              draws += shader_draws;
-            }
-            std::ranges::sort(sorted, std::ranges::greater{}, [](const auto& entry) { return entry.second; });
-            std::string shaders;
-            for (const auto& [shader, shader_draws] : sorted | std::views::take(6)) {
-              shaders += std::format("{}VS 0x{:08X} {}", (shaders.empty() ? "" : ", "), shader, shader_draws);
-            }
-            return std::format("{} ({})", draws, (shaders.empty() ? "none" : shaders));
-          };
-          std::string passes;
-          for (std::size_t pass = 0u; pass < MESH_PASS_NAMES.size(); ++pass) {
-            passes += std::format("{}{} {}", (pass == 0u ? "" : ", "), tally.brackets[pass], MESH_PASS_NAMES[pass]);
-          }
-          std::string player_renders_by_viewport_draw;
-          for (std::uint8_t caller = 0u; caller < tally.player_renders_by_viewport_draw.size(); ++caller) {
-            player_renders_by_viewport_draw += std::format("{}{} {}", (caller == 0u ? "" : " / "), tally.player_renders_by_viewport_draw[caller], ViewportDrawCallerName(caller));
-          }
-          reshade::log::message(reshade::log::level::info,
-                                std::format("batmanac draw bracket, last 120 ticks: ticks with {} / {} / {} player renders (0 / 1 / more), {} render-thread tickable ticks; "
-                                            "ticks started by the tick's command / inline: {} / {}; {} renders inside BeginRenderingViewFamily; renders {} player / {} extra family / {} capture, {} presents; engine frame steps between player renders {} by 1 / {} by 2 / {} other; "
-                                            "DrawMesh brackets: {}; {} from a caller not read, {} without a material setup; setups dropped as another element's: {} material / "
-                                            "{} transform / {} skinned; D3D draws in a scene render outside DrawMesh: {}; draws drawn into the character targets: {}; "
-                                            "player renders by FViewport::Draw caller: {}",
-                                            tally.ticks_by_player_renders[0], tally.ticks_by_player_renders[1], tally.ticks_by_player_renders[2], tally.render_thread_ticks,
-                                            tally.ticks_by_start[0], tally.ticks_by_start[1], tally.renders_inside_view_family_call,
-                                            tally.renders[0], tally.renders[1], tally.renders[2], tally.presents, tally.engine_frame_steps[0], tally.engine_frame_steps[1],
-                                            tally.engine_frame_steps[2], passes, tally.unknown_callers, tally.without_material, tally.dropped_setups[0],
-                                            tally.dropped_setups[1], tally.dropped_setups[2], by_vertex_shader(tally.unbracketed_draws),
-                                            by_vertex_shader(tally.character_draws), player_renders_by_viewport_draw)
-                                    .c_str());
-          std::string after_fog_draws;
-          for (std::size_t bracket = 0u; bracket < AFTER_FOG_BRACKET_NAMES.size(); ++bracket) {
-            after_fog_draws += std::format("{}{} {}", (after_fog_draws.empty() ? "" : ", "), tally.after_fog_draws[bracket], AFTER_FOG_BRACKET_NAMES[bracket]);
-          }
-          reshade::log::message(reshade::log::level::info,
-                                std::format("batmanac upscaler place, last 120 frames: player renders with 0 / 1 / more group-6 runner entries {} / {} / {}; "
-                                            "player render draws after the fog by outermost engine call: {}; against draws after a VS 0x355E3384 draw: both {}, engine calls only {}, "
-                                            "that draw only {}; draws in groups 2-5 into the scene before the upscale, after a resolved frame: without a material set up {}, whose pixel constants read no time {}, read time {} "
-                                            "(drawn into the effect color {}); upscaler entries with the scene color surface bound as a render target {}, without {}; "
-                                            "prepare pass scene input slot after binding: the surface's view {}, none {}, another view {}; "
-                                            "player renders with group 1's depth and color copied at group 2's begin {}, their replayed draws given the depth copy {}, "
-                                            "keeping their own depth view {}, without a depth view {}; player renders upscaled at group 3's begin {}, at the group-6 call {} "
-                                            "(of them entered at group 1's effect call {}); draws replayed at group 1's effect call {}, at group 3's begin {}, at the group-6 call {}; "
-                                            "group 2's begin copies in renders that entered at group 1's effect call {}; upscales reading the scene depth copied at group 3's begin {}, "
-                                            "whose view family's show flags have bit 0x800000 {}; group 1's Translucency calls with a translucency prepass list {} "
-                                            "({} primitives), with a post-translucency depth list {} ({} primitives)",
-                                            tally.player_renders_by_runner_entries[0], tally.player_renders_by_runner_entries[1], tally.player_renders_by_runner_entries[2],
-                                            after_fog_draws, tally.after_fog_against_fog_draw[0], tally.after_fog_against_fog_draw[1], tally.after_fog_against_fog_draw[2],
-                                            tally.later_group_time_walks[0], tally.later_group_time_walks[1], tally.later_group_time_walks[2], tally.later_group_time_walks[3],
-                                            tally.entries_by_surface_bound[0], tally.entries_by_surface_bound[1], tally.prepare_scene_slot[0], tally.prepare_scene_slot[1],
-                                            tally.prepare_scene_slot[2], tally.group_one_copies, tally.replayed_depth_views[0], tally.replayed_depth_views[1],
-                                            tally.replayed_depth_views[2], tally.upscales_by_place[1], tally.upscales_by_place[2], tally.group6_upscales_after_effect_entry,
-                                            tally.replayed_draws_by_place[0], tally.replayed_draws_by_place[1], tally.replayed_draws_by_place[2],
-                                            tally.group_one_copies_after_effect_entry, tally.group_three_depth_upscales, tally.upscales_without_base_pass_depth,
-                                            tally.translucency_depth_list_calls[0], tally.translucency_depth_list_primitives[0], tally.translucency_depth_list_calls[1],
-                                            tally.translucency_depth_list_primitives[1])
-                                    .c_str());
-          reshade::log::message(reshade::log::level::info,
-                                std::format("batmanac texture LOD bias, last 120 frames: material texture binds with the biased samplers {}, biased without a twin {}, "
-                                            "kept for the unbiased materials {}, outside the biased window {}; other pixel texture binds {}",
-                                            tally.material_texture_binds[1], tally.material_texture_binds[3], tally.material_texture_binds[2],
-                                            tally.material_texture_binds[0], tally.other_pixel_texture_binds)
-                                    .c_str());
-          const std::array<std::uint32_t, 9>& glass = tally.museum_glass;
-          reshade::log::message(reshade::log::level::info,
-                                std::format("batmanac museum glass, last 120 frames: translucency DrawDynamicMesh calls {} (of primitives moved this frame {}), "
-                                            "material chains cut {}; draws into the glass depth with depth test less {}, less or equal {}; draws without a glass depth: "
-                                            "another depth test {}, a geometry or hull shader bound {}, no glass depth shader {}, after the upscale attempt or without a "
-                                            "resolve at the previous render {}",
-                                            glass[0], glass[1], glass[2], glass[3], glass[4], glass[5], glass[6], glass[7], glass[8])
-                                    .c_str());
         }
-        resolve_state.draw_bracket = {};
         resolve_state.runner_entries = 0u;
         resolve_state.resolves = 0u;
         resolve_state.host_wait_milliseconds = 0.0;
@@ -1373,85 +712,6 @@ static void __fastcall OnRenderScene(void* renderer, void*) {
         resolve_state.motion_fallbacks = 0u;
         resolve_state.recorded_particle_draws = 0u;
         resolve_state.skips = {};
-        resolve_state.rigid_routing.routed_by_record = 0u;
-        resolve_state.rigid_routing.routed_particles = 0u;
-        resolve_state.rigid_routing.routed_apex = 0u;
-        resolve_state.rigid_routing.routed_animated = 0u;
-        resolve_state.rigid_routing.not_moving = 0u;
-        resolve_state.rigid_routing.without_scene_info = 0u;
-        resolve_state.rigid_routing.changed_without_record.clear();
-        resolve_state.rigid_routing.element_not_proxy.clear();
-        resolve_state.cpu_built_captures = 0u;
-        resolve_state.cpu_built_with_history = 0u;
-        resolve_state.tessellated_captures = 0u;
-        resolve_state.tessellated_frame_captures_max = 0u;
-        resolve_state.history_misses = {};
-        resolve_state.other_depth_draws = 0u;
-        resolve_state.skinned_replays = 0u;
-        resolve_state.static_replays = 0u;
-        resolve_state.tessellated_rebuilds = 0u;
-        resolve_state.rope_draws = {};
-        resolve_state.rope_rebuild_draws = {};
-        resolve_state.reattach_shown_nowhere = {};
-        resolve_state.rebuild_checks.clear();
-        resolve_state.shadow_tallies = {};
-        resolve_state.transform_note = {};
-        resolve_state.transform_samples.clear();
-        resolve_state.transform_proxy_vtables.clear();
-        resolve_state.repeated_key_draws = {};
-        resolve_state.key_continuity = {};
-        resolve_state.pool_key_changes = {};
-        resolve_state.particle_draws = {};
-        resolve_state.apex_seen_writes.clear();
-        resolve_state.apex_off_thread_draws = {};
-        resolve_state.masks_without_motion = {};
-        resolve_state.mask_notes.clear();
-        resolve_state.material_history_misses = {};
-        resolve_state.last_drawn_misses = {};
-        resolve_state.proxy_fallbacks = {};
-        resolve_state.set_mesh_fallbacks = {};
-        resolve_state.unchanged_materials = {};
-        resolve_state.unchanged_material_value_changes = 0u;
-        resolve_state.evaluated_stages = {};
-        resolve_state.set_mesh_misses_by_parameter = {};
-        resolve_state.not_drawn_last_render_notes.clear();
-        resolve_state.history_skips = {};
-        resolve_state.rebuild_sources = {};
-        resolve_state.other_translation_history_draws = 0u;
-        resolve_state.temporary_material_sets = 0u;
-        resolve_state.ocean_motions = {};
-        for (const std::string& note : resolve_state.history_notes) {
-          reshade::log::message(reshade::log::level::info, std::format("batmanac history note: {}", note).c_str());
-        }
-        resolve_state.history_notes.clear();
-        resolve_state.position_notes = 0u;
-        for (const auto& [family, tally] : resolve_state.view_families) {
-          reshade::log::message(reshade::log::level::info,
-                                std::format("batmanac view family 0x{:08X}, last 120 frames: {} draws into a render-size depth in {} frames, first in {}; {} with another "
-                                            "view than the family's record, {} set up for another family; records against the engine's upload: {} checked, {} differ, up to {} floats; "
-                                            "last other view: VS 0x{:08X} set up {} rows 0x{:02X} PreViewTranslation ({:.1f}, {:.1f}, {:.1f}); "
-                                            "last first draw: VS 0x{:08X} PreViewTranslation ({:.1f}, {:.1f}, {:.1f}), color target format {} {}x{}",
-                                            family, tally.draws, tally.frames, tally.first_frames, tally.other_view_draws, tally.setup_family_mismatches, tally.upload_checks,
-                                            tally.upload_mismatches, tally.upload_floats, tally.other_view_vertex_shader,
-                                            tally.other_view_setup, tally.other_view_rows, tally.other_view_translation[0], tally.other_view_translation[1],
-                                            tally.other_view_translation[2], tally.vertex_shader, tally.translation[0], tally.translation[1], tally.translation[2],
-                                            static_cast<int>(tally.target.Format), tally.target.Width, tally.target.Height)
-                                    .c_str());
-        }
-        resolve_state.view_families.clear();
-        resolve_state.ended_records = {};
-        resolve_state.previous_misses = {};
-        resolve_state.apex_chunk_draws_with_own = 0u;
-        resolve_state.particle_sprite_depth_draws.clear();
-        resolve_state.tessellated_draws.clear();
-        resolve_state.constant_slots_without_engine_bytes.clear();
-        resolve_state.other_domain_slot_10_buffers.clear();
-        resolve_state.slot_10_buffer_bytes = 0u;
-        resolve_state.kept_constants_against_upload.clear();
-        resolve_state.kept_constants_notes.clear();
-        resolve_state.unreplayed_stream_writers.clear();
-        resolve_state.dynamic_streams_without_writes.clear();
-        resolve_state.skinned_mesh_updates_in_player_render = 0u;
       }
     #endif
       immediate_context->Release();
@@ -1464,15 +724,7 @@ static void __fastcall OnRenderScene(void* renderer, void*) {
   const auto engine_frame = EngineField<std::uint32_t>(renderer, RENDERER_FRAME_NUMBER_FIELD);
   const RenderBracket outer_bracket = render_bracket;
   render_bracket = {.render = render, .engine_frame = engine_frame};
-#ifndef NDEBUG
-  const std::uint64_t skinned_mesh_updates_before = resolve_state.skinned_mesh_updates;
-#endif
   render_scene_trampoline(renderer);
-#ifndef NDEBUG
-  if (render == SceneRender::PLAYER) {
-    resolve_state.skinned_mesh_updates_in_player_render += static_cast<std::uint32_t>(resolve_state.skinned_mesh_updates - skinned_mesh_updates_before);
-  }
-#endif
   render_bracket = outer_bracket;
   // A capture or extra-family render binds twins before the player render's upscale attempt; they end with it.
   if (!BindsBiasedSamplers()) {
@@ -1484,21 +736,7 @@ static void __fastcall OnRenderScene(void* renderer, void*) {
       const std::unique_lock lock(shared_player_render.mutex);
       shared_player_render.value = resolve_state.player_render;
     }
-#ifndef NDEBUG
-    ++resolve_state.draw_bracket.player_renders_by_runner_entries[std::min(resolve_state.runner_entries_in_render, 2u)];
-    resolve_state.runner_entries_in_render = 0u;
-#endif
   }
-#ifndef NDEBUG
-  ++resolve_state.draw_bracket.renders[static_cast<std::size_t>(render) - 1u];
-  if (render == SceneRender::PLAYER) {
-    if (resolve_state.player_engine_frame.has_value()) {
-      const std::uint32_t step = engine_frame - *resolve_state.player_engine_frame;
-      ++resolve_state.draw_bracket.engine_frame_steps[(step == 1u ? 0u : (step == 2u ? 1u : 2u))];
-    }
-    resolve_state.player_engine_frame = engine_frame;
-  }
-#endif
 }
 
 // Runs call as an engine call after the fog when it marks: the draws inside it are marked. Its result is passed on.
@@ -1528,9 +766,6 @@ static std::uintptr_t __fastcall OnPostProcessRunner(void* renderer, void*, std:
   const bool world_effects = (return_offset == WORLD_EFFECTS_RUNNER_RETURN_OFFSET && InGroupOneRenderDPGEnd());
   RunAtBoundary("out of memory at the upscaler entry", [&]() {
     if (return_offset == GROUP6_RUNNER_RETURN_OFFSET && render_bracket.render == SceneRender::PLAYER) {
-#ifndef NDEBUG
-      ++resolve_state.runner_entries_in_render;
-#endif
       OnUpscalerEntry(renderer, UpscalePlace::GROUP6);
     }
     if (world_effects && render_bracket.render == SceneRender::PLAYER && aa_enabled != 0.f) {
@@ -1655,10 +890,6 @@ static std::uintptr_t __fastcall OnGroupBegin(void* renderer, void*, std::uint32
         }
         if (depth_copied && scene_copied && resolve_state.group_one_scene_srv != nullptr) {
           resolve_state.group_one_copy_render = resolve_state.player_render;
-#ifndef NDEBUG
-          ++resolve_state.draw_bracket.group_one_copies;
-          resolve_state.draw_bracket.group_one_copies_after_effect_entry += (resolve_state.group_three_upscale_render == resolve_state.player_render ? 1u : 0u);
-#endif
         }
       }
     }
@@ -1672,21 +903,6 @@ static std::uintptr_t __fastcall OnDistortion(void* renderer, void*, std::uint32
 }
 
 static std::uintptr_t __fastcall OnTranslucency(void* renderer, void*, std::uint32_t group) {
-#ifndef NDEBUG
-  if (render_bracket.render == SceneRender::PLAYER && group == 1u) {
-    const auto views = EngineField<std::uintptr_t>(renderer, RENDERER_VIEWS_FIELD);
-    std::array<std::int32_t, 2> primitives = {};
-    for (std::int32_t i = 0; i < std::max(EngineField<std::int32_t>(renderer, RENDERER_VIEW_COUNT_FIELD), 0); ++i) {
-      const auto* group_state = reinterpret_cast<const void*>(views + static_cast<std::uintptr_t>(i) * VIEW_STRIDE + group * VIEW_GROUP_TRANSLUCENCY_STRIDE);
-      primitives[0] += std::max(EngineField<std::int32_t>(group_state, VIEW_TRANSLUCENCY_PREPASS_COUNT_FIELD), 0);
-      primitives[1] += std::max(EngineField<std::int32_t>(group_state, VIEW_POST_TRANSLUCENCY_DEPTH_COUNT_FIELD), 0);
-    }
-    for (std::size_t list = 0u; list < primitives.size(); ++list) {
-      resolve_state.draw_bracket.translucency_depth_list_calls[list] += (primitives[list] != 0 ? 1u : 0u);
-      resolve_state.draw_bracket.translucency_depth_list_primitives[list] += static_cast<std::uint32_t>(primitives[list]);
-    }
-  }
-#endif
   return InAfterFogCall(AfterFogBracket::TRANSLUCENCY, InGroupOneRenderDPGEnd(), [&]() { return translucency_trampoline(renderer, group); });
 }
 

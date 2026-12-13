@@ -129,10 +129,6 @@ static void __fastcall OnRenderMeshEmitter(void* data, void*, void* proxy, void*
           }
           const bool repeated = held[id] > 1u || last_instance == SIZE_MAX;
           const bool added_since = update->adds[instance] > last.update->serial;
-#ifndef NDEBUG
-          resolve_state.particle_draws.instances_repeated_id += (repeated ? 1u : 0u);
-          resolve_state.particle_draws.instances_added_since += (added_since ? 1u : 0u);
-#endif
           if (!last_instance.has_value() || repeated || added_since) continue;
           std::copy_n(last.update->records.begin() + static_cast<std::ptrdiff_t>(*last_instance * POOL_INSTANCE_BYTES), POOL_INSTANCE_BYTES,
                       last_frame->records.begin() + static_cast<std::ptrdiff_t>(instance * POOL_INSTANCE_BYTES));
@@ -144,10 +140,6 @@ static void __fastcall OnRenderMeshEmitter(void* data, void*, void* proxy, void*
         }
       }
     }
-#ifndef NDEBUG
-    // Without the add-on's Init record: an emitter data without a mesh, which Init skips.
-    resolve_state.particle_draws.renders_without_init_record += (rendering_mesh_emitter.emitter_template == 0u ? 1u : 0u);
-#endif
   });
   render_mesh_emitter_trampoline(data, proxy, draw_interface, view, depth_priority_group);
   rendering_mesh_emitter = {};
@@ -239,21 +231,11 @@ static void __fastcall OnAddPoolSlot(void* pool, void*, const void* element, std
     add_pool_slot_trampoline(pool, element, value);
     return;
   }
-#ifndef NDEBUG
-  bool held = false;
-  for (std::int32_t slot = 0; slot < EngineField<std::int32_t>(pool, POOL_SLOT_COUNT_FIELD); ++slot) {
-    const std::byte* live = EngineField<const std::byte*>(pool, POOL_SLOTS_FIELD) + static_cast<std::size_t>(slot) * EngineField<std::uint32_t>(pool, POOL_SLOT_STRIDE_FIELD);
-    held = held || EngineField<std::uint32_t>(live, POOL_SLOT_ID_FIELD) == EngineField<std::uint32_t>(element, POOL_SLOT_ID_FIELD);
-  }
-#endif
   add_pool_slot_trampoline(pool, element, value);
   RunAtBoundary("out of memory in the particle emitter hooks", [&]() {
     const std::byte* added = EngineField<const std::byte*>(pool, POOL_SLOTS_FIELD)
                              + static_cast<std::size_t>(EngineField<std::int32_t>(pool, POOL_SLOT_COUNT_FIELD) - 1) * EngineField<std::uint32_t>(pool, POOL_SLOT_STRIDE_FIELD);
     const std::unique_lock lock(mesh_particles.mutex);
-#ifndef NDEBUG
-    mesh_particles.ids_added_while_live += (held ? 1u : 0u);
-#endif
     mesh_particles.pools[reinterpret_cast<std::uintptr_t>(pool)].adds[EngineField<std::uint32_t>(added, POOL_SLOT_ID_FIELD)] = ++mesh_particles.serial;
   });
 }
@@ -265,10 +247,6 @@ using UpdateMeshPoolFunction = void(__thiscall*)(void*, float, std::uint32_t, fl
 static UpdateMeshPoolFunction update_mesh_pool_trampoline = nullptr;
 
 static void __fastcall OnUpdateMeshPool(void* pool, void*, float delta_time, std::uint32_t mode, float rate) {
-#ifndef NDEBUG
-  const auto slots_before = EngineField<std::uintptr_t>(pool, POOL_SLOTS_FIELD);
-  const auto count_before = EngineField<std::int32_t>(pool, POOL_SLOT_COUNT_FIELD);
-#endif
   update_mesh_pool_trampoline(pool, delta_time, mode, rate);
   RunAtBoundary("out of memory in the particle emitter hooks", [&]() {
     const auto data = EngineField<std::uintptr_t>(EngineField<const void*>(pool, POOL_OWNER_FIELD), POOL_OWNER_DATA_FIELD);
@@ -278,9 +256,6 @@ static void __fastcall OnUpdateMeshPool(void* pool, void*, float delta_time, std
     const auto* slots = EngineField<const std::byte*>(pool, POOL_SLOTS_FIELD);
     const auto stride = EngineField<std::uint32_t>(pool, POOL_SLOT_STRIDE_FIELD);
     const std::unique_lock lock(mesh_particles.mutex);
-#ifndef NDEBUG
-    mesh_particles.updates_moving_slots += (EngineField<std::uintptr_t>(pool, POOL_SLOTS_FIELD) != slots_before || EngineField<std::int32_t>(pool, POOL_SLOT_COUNT_FIELD) != count_before ? 1u : 0u);
-#endif
     // The update's Init listed the emitter data it built. An update that built none (an empty pool, or one it skipped)
     // leaves the owner's last one, already taken by its own update.
     const auto entry = mesh_particles.emitter_datas.find(data);
@@ -370,9 +345,6 @@ static void __fastcall OnSetInstancedMeshParameters(void* parameters, void*, voi
           auto& [shader_key, kept] = entry;
           const bool conflicts = !kept.conflicting && (kept.slot != parameter.slot || kept.offset != parameter.offset || kept.size != parameter.size);
           kept.conflicting = kept.conflicting || conflicts;
-#ifndef NDEBUG
-          instanced_translation_conflicts += (conflicts ? 1u : 0u);
-#endif
         },
         [&](const auto& construct) { construct(vertex_shader, parameter); });
   });
@@ -577,9 +549,6 @@ static void ClearRecordedDraws(bool release_uploads) {
   const bool held_back = (effect_draw == EffectDraw::HELD_BACK_WORLD || effect_draw == EffectDraw::HELD_BACK_SCREEN);
   const bool masked = !held_back && (in_later_group ? time_driven : effect_draw == EffectDraw::MASKED);
   if (!held_back && !masked) return CountSkip(Skip::PARTICLE_OUTSIDE_EFFECTS, pixel_shader_hash);
-#ifndef NDEBUG
-  if (held_back && particle_replay_test != 0.f) return CountSkip(Skip::PARTICLE_NO_RESOLVE, 0u);
-#endif
 
   RecordedDraw recorded = {};
   recorded.pixel_shader_hash = pixel_shader_hash;
@@ -715,27 +684,11 @@ static void ClearRecordedDraws(bool release_uploads) {
             game_pixel_shader->Release();
           }
         }
-#ifndef NDEBUG
-        std::size_t outcome = 7u;
-        if (!less_test) {
-          outcome = 5u;
-        } else if (other_stages) {
-          outcome = 6u;
-        } else if (glass_shader != nullptr) {
-          outcome = (no_write_desc.DepthFunc == D3D11_COMPARISON_LESS ? 3u : 4u);
-        }
-        ++resolve_state.draw_bracket.museum_glass[outcome];
-#endif
       }
       if (redraw_depth_state != recorded.depth_state) {
         context->OMSetDepthStencilState(recorded.depth_state, recorded.stencil_ref);
       }
       context->OMSetRenderTargets(static_cast<UINT>(render_targets.size()), render_targets.data(), recorded.depth_view);
-#ifndef NDEBUG
-      if (time_driven) {
-        ++resolve_state.draw_bracket.later_group_time_walks[3];
-      }
-#endif
       for (ID3D11RenderTargetView* render_target : render_targets) {
         if (render_target != nullptr) {
           render_target->Release();
@@ -976,9 +929,6 @@ static void PairPoolInstances(reshade::api::command_list* cmd_list, const DrawAr
           last_instance = held_instance;
         }
         const bool repeated = held[key] > 1u || last_instance == SIZE_MAX;
-#ifndef NDEBUG
-        resolve_state.particle_draws.cpu_instances_repeated_key += (repeated ? 1u : 0u);
-#endif
         if (!last_instance.has_value() || repeated) continue;
         std::copy_n(last.snapshot->records.get() + *last_instance * POOL_INSTANCE_BYTES, POOL_INSTANCE_BYTES,
                     last_frame->records.begin() + static_cast<std::ptrdiff_t>(instance * POOL_INSTANCE_BYTES));

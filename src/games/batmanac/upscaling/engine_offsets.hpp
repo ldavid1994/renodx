@@ -714,16 +714,6 @@ constexpr std::array<std::int16_t, 56> INIT_VIEWS_PATTERN = {
     0x88, 0x01, 0x00, 0x00, 0x53, 0x56, 0x57, 0xA1, -1, -1, -1, -1, 0x33, 0xC4, 0x50, 0x8D, 0x84, 0x24, 0x98, 0x01, 0x00, 0x00,
     0x64, 0xA3, 0x00, 0x00, 0x00, 0x00, 0x33, 0xF6, 0x89, 0x4C, 0x24, 0x24};
 constexpr std::array<std::uint32_t, 2> INIT_VIEWS_RETURN_OFFSETS = {RENDER_INIT_VIEWS_RETURN_OFFSET, OTHER_INIT_VIEWS_RETURN_OFFSET};
-// FViewport::Draw: SEH frame and cookie (addresses masked), then its viewport kept in ebp. Called at exactly the call
-// sites read.
-constexpr std::array<std::int16_t, 46> VIEWPORT_DRAW_PATTERN = {
-    0x6A, 0xFF, 0x68, -1, -1, -1, -1, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x50, 0x81, 0xEC, 0xBC, 0x00, 0x00, 0x00, 0x55, 0x56, 0x57,
-    0xA1, -1, -1, -1, -1, 0x33, 0xC4, 0x50, 0x8D, 0x84, 0x24, 0xCC, 0x00, 0x00, 0x00, 0x64, 0xA3, 0x00, 0x00, 0x00, 0x00, 0x8B, 0xE9};
-// TickRenderingTickables, for the engine tick counts of the logs: its once-only flag tested, QueryPerformanceCounter loaded, the flag set and the seconds
-// counter raised (addresses masked).
-constexpr std::array<std::int16_t, 48> TICK_RENDERING_TICKABLES_PATTERN = {
-    0x83, 0xEC, 0x1C, 0xF6, 0x05, -1, -1, -1, -1, 0x01, 0x53, 0x56, 0x8B, 0x35, -1, -1, -1, -1, 0x75, 0x32, 0x83, 0x0D, -1, -1,
-    -1, -1, 0x01, 0x83, 0x05, -1, -1, -1, -1, 0x01, 0x8D, 0x44, 0x24, 0x0C, 0x50, 0x83, 0x15, -1, -1, -1, -1, 0x00, 0xFF, 0xD6};
 // Shared vertex declarations and held bound shader states (addresses, handler, cookie and call targets masked). The
 // D3D11 RHI's bound shader state constructor: SEH frame, cookie, then its key's first arguments read.
 constexpr std::array<std::int16_t, 64> SHADER_STATE_CONSTRUCTOR_PATTERN = {
@@ -764,11 +754,6 @@ constexpr std::size_t RHI_ADD_SHADER_STATE_REFERENCE_SLOT = 0x300u;
 constexpr std::size_t RHI_ADD_VERTEX_DECLARATION_REFERENCE_SLOT = 0x318u;
 constexpr std::size_t RHI_RELEASE_SHADER_STATE_SLOT = 0x360u;
 constexpr std::size_t RHI_RELEASE_VERTEX_DECLARATION_SLOT = 0x378u;
-#ifndef NDEBUG
-// A D3D11 vertex declaration's D3D11_INPUT_ELEMENT_DESC array and its element count, from the object's start.
-constexpr std::size_t VERTEX_DECLARATION_ELEMENTS_FIELD = 0x8u;
-constexpr std::size_t VERTEX_DECLARATION_ELEMENT_COUNT_FIELD = 0x1C8u;
-#endif
 // Each function is the target of the engine's call read for it, checked against its prologue (addresses masked) and
 // its direct call count in the exe.
 constexpr std::array<std::int16_t, 59> RENDER_DPG_END_PATTERN = {0x6A, 0xFF, 0x68, -1, -1, -1, -1, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x50, 0x83, 0xEC, 0x24, 0x53, 0x55, 0x56, 0x57, 0xA1, -1, -1, -1, -1, 0x33, 0xC4, 0x50, 0x8D, 0x44, 0x24, 0x38, 0x64, 0xA3, 0x00, 0x00, 0x00, 0x00, 0x8B, 0xF9, 0x8B, 0x6C, 0x24, 0x48, 0x33, 0xDB, 0x39, 0x1D, -1, -1, -1, -1, 0x0F, 0x85, -1, -1, -1, -1};
@@ -1320,7 +1305,6 @@ constexpr std::size_t MESH_ELEMENT_VERTEX_FACTORY_FIELD = 0x84u;
 constexpr std::size_t MESH_ELEMENT_INDEX_BUFFER_FIELD = 0x80u;
 constexpr std::size_t MESH_ELEMENT_FIRST_INDEX_FIELD = 0xA0u;
 constexpr std::size_t MESH_ELEMENT_PRIMITIVE_COUNT_FIELD = 0xA4u;
-constexpr std::size_t MESH_ELEMENT_LOCAL_TO_WORLD_FIELD = 0x0u;
 // GPU-skin vertex factory shader parameters.
 constexpr std::size_t SKIN_LOCAL_TO_WORLD_PARAMETER_FIELD = 0x4u;
 // FShaderParameter record (6 bytes).
@@ -1422,10 +1406,6 @@ constexpr std::size_t MORPH_TARGET_LOD_VERTICES_FIELD = 0x0u;
 constexpr std::size_t MORPH_TARGET_LOD_VERTEX_COUNT_FIELD = 0x4u;
 // Morph target vertex (20 bytes).
 constexpr std::size_t MORPH_VERTEX_INDEX_FIELD = 0x10u;
-// Scene info.
-constexpr std::size_t SCENE_INFO_LAST_VISIBILITY_CHANGE_TIME_FIELD = 0x98u;
-// View family.
-constexpr std::size_t FAMILY_WORLD_TIME_FIELD = 0x1Cu;
 // Post-process proxy.
 constexpr std::size_t POST_PROCESS_PROXY_FLAGS_FIELD = 0x4u;
 // MaterialEffect post-process proxy.
@@ -1465,17 +1445,4 @@ constexpr std::size_t LOCAL_PLAYER_CONTROLLER_FIELD = 0x30u;
 constexpr std::size_t CONTROLLER_CAMERA_FIELD = 0x358u;
 constexpr std::size_t CAMERA_VIEW_TARGET_FIELD = 0x3E8u;
 
-#ifndef NDEBUG
-// The family's show flags; with this bit the base pass binds a depth state without writes.
-constexpr std::size_t FAMILY_SHOW_FLAGS_FIELD = 0x14u;
-constexpr std::uint32_t SHOW_FLAG_BASE_PASS_WITHOUT_DEPTH = 0x800000u;
-// A view's translucency state per depth priority group: the counts of its translucency prepass list and its
-// post-translucency depth list.
-constexpr std::size_t VIEW_GROUP_TRANSLUCENCY_STRIDE = 0x94u;
-constexpr std::size_t VIEW_TRANSLUCENCY_PREPASS_COUNT_FIELD = 0x7CCu;
-constexpr std::size_t VIEW_POST_TRANSLUCENCY_DEPTH_COUNT_FIELD = 0x7D8u;
-constexpr std::array<std::uint32_t, 2> TICK_START_RETURN_OFFSETS = {0x7E2D2Fu, 0x7E6C79u};
-constexpr std::array<std::uint32_t, 2> RENDER_THREAD_TICK_RETURN_OFFSETS = {0x1BCD3Bu, 0x1BCEECu};
-constexpr std::array<std::uint32_t, 4> VIEWPORT_DRAW_RETURN_OFFSETS = {0x2C3710u, 0x2CC371u, 0x2CDA08u, 0x11D82Bu};
-#endif
 }  // namespace batmanac::upscaling

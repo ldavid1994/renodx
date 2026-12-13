@@ -204,43 +204,12 @@ struct VelocityPipeline {
   std::vector<std::uint8_t> vertex_code;
 };
 
-#ifndef NDEBUG
-// Debug log: why a tessellated draw had no last frame: not drawn last frame, drawn without copies, a vertex stream the
-// CPU rewrote without last frame's copy, no view copy of both frames.
-enum class HistoryMiss : std::uint8_t {
-  NOT_DRAWN,
-  NO_COPIES,
-  REWRITTEN_STREAM,
-  NO_VIEWS,
-  NO_ENGINE_CONSTANTS,
-  COUNT,
-};
-
-// Debug log: the tessellated draws of one shader combination that reached capture, why they count as moving, how many
-// drew their motion, and their largest patch count.
-struct TessellatedDrawLog {
-  std::uint32_t vertex_shader = 0u;
-  std::uint32_t hull_shader = 0u;
-  std::uint32_t domain_shader = 0u;
-  std::uint32_t pixel_shader = 0u;
-  const char* moves = "";
-  std::uint32_t captures = 0u;
-  std::uint32_t with_motion = 0u;
-  UINT max_patches = 0u;
-  // The vertex counts of its non-indexed draws ([0]) and the index counts of its indexed ones ([1]): a mesh drawn at
-  // several levels of detail has one per level.
-  std::array<std::vector<UINT>, 2> draw_counts;
-};
-#endif
 
 // A non-tessellated draw's streamed-out clip positions: this frame's and last frame's.
 struct MotionObject {
   ID3D11Buffer* current = nullptr;
   // Null for a draw without last frame's positions, which marks its mask and depth without motion.
   ID3D11Buffer* previous = nullptr;
-#ifndef NDEBUG
-  std::uint32_t vertex_shader = 0u;
-#endif
 };
 
 // Draws with motion, or only a mask, that share a depth target, viewport and rasterizer state.
@@ -312,11 +281,6 @@ struct FamilyView {
   ID3D11Buffer* view = nullptr;
   std::array<std::uint64_t, PER_VIEW_STAGE_SLOTS.size()> stage_frames = {UINT64_MAX, UINT64_MAX};
   std::array<ID3D11Buffer*, PER_VIEW_STAGE_SLOTS.size()> stage_views = {};
-#ifndef NDEBUG
-  // The buffers' values, for the rebuild check.
-  std::vector<float> view_values;
-  std::array<std::vector<float>, PER_VIEW_STAGE_SLOTS.size()> stage_values;
-#endif
 };
 
 // A material render proxy's expression cache values for one shader stage as one material Set uploaded them in a player
@@ -335,18 +299,6 @@ struct OceanDraw {
   std::uint64_t frame = UINT64_MAX;
   std::array<float, 3> translation = {};
   std::vector<float> constants;
-};
-
-// What an Ocean draw in the player render drew into the character targets: its motion, the mask without last render's
-// draw of it, or nothing: no character targets of its depth's size, not the engine's b0 and view buffer, or no add-on
-// resources.
-enum class OceanMotion : std::uint8_t {
-  DRAWN,
-  MASKED,
-  NO_TARGETS,
-  NO_ENGINE_CONSTANTS,
-  NO_RESOURCES,
-  COUNT,
 };
 
 // Whether the vertex (0), hull (1) and domain (2) uniform expression blocks of a material's shader map hold a Time or
@@ -768,8 +720,6 @@ enum class AfterFogBracket : std::uint8_t {
   GROUP_BEGIN,
   RENDER_DPG_END,
 };
-constexpr std::array<const char*, 8> AFTER_FOG_BRACKET_NAMES = {"Distortion", "Translucency", "radial blur", "LightShafts", "Velocities",
-                                                                "World MaterialEffects runner", "group begin (groups 2-5)", "RenderDPGEnd (groups 2-5)"};
 
 enum class Skip : std::uint8_t {
   AFTER_UPSCALER,
@@ -871,36 +821,6 @@ struct ProxyMaterialRecords {
   std::unordered_map<std::uintptr_t, std::uint64_t> resolution_stamps;
 };
 
-// Why a draw found none of last render's material values for a stage: the stage's Set this render evaluated into a
-// temporary; render history lost; no player-view draw of the scene info recorded; the scene info's draws recorded,
-// none with the proxy; none with the proxy in the pass; the entry's last draw before last render; last render's draws
-// read different values; last render's draws ran the stage without a Set of the proxy before them (another proxy's, or
-// a temporary);
-// a proxy whose resolved shader map changed since last render; and, where the scene info's record gave none: a proxy
-// of a kind without a kept record, no draw of any scene info with the proxy in the stage and pass last render,
-// or such draws that read different values or a temporary's.
-enum class LastDrawnMiss : std::uint8_t {
-  TEMPORARY_THIS_RENDER,
-  HISTORY_LOST,
-  SCENE_INFO_NOT_RECORDED,
-  PROXY_NOT_RECORDED,
-  PASS_NOT_RECORDED,
-  NOT_DRAWN_LAST_RENDER,
-  AMBIGUOUS,
-  NO_SET_IN_RUN_STAGE,
-  SHADER_MAP_CHANGED,
-  PROXY_KIND_NOT_KEPT,
-  PROXY_NOT_DRAWN_LAST_RENDER,
-  PROXY_AMBIGUOUS,
-  COUNT,
-};
-constexpr std::array<const char*, static_cast<std::size_t>(LastDrawnMiss::COUNT)> LAST_DRAWN_MISS_NAMES = {
-    "Set into a temporary this render", "render history lost", "scene info not recorded", "proxy not recorded for the scene info",
-    "pass not recorded for the proxy", "not drawn last render", "ambiguous last render",
-    "stage run last render without the proxy's Set", "material's shader map changed since last render", "proxy of a kind without a kept record",
-    "proxy not drawn in the stage and pass last render",
-    "proxy's draws last render ambiguous or of a temporary"};
-
 // Whether every input of a proxy's stage values held between last player render and this one, or the first that may not
 // have: every input held; every input but the render context's times held (the stage reads Time or RealTime, or the
 // chain holds a MaterialInstanceTimeVarying over-time curve); the stage's time reads not taken this render, an expression
@@ -948,58 +868,6 @@ constexpr std::array<const char*, static_cast<std::size_t>(AnimatedReason::COUNT
     "animated: no last render values", "animated: values changed", "animated: no SetMesh this render", "animated: a SetMesh parameter changed or missing",
     "still: holds still"};
 
-#ifndef NDEBUG
-// Why a player render's draw of a scene info recorded no material values (bits): no material proxy, a pass without
-// history, outside the player's view family, no material SetMesh of the draw's mesh element, anti-aliasing not resolving.
-enum UnrecordedDrawReason : std::uint8_t {
-  UNRECORDED_NO_MATERIAL = 0x1u,
-  UNRECORDED_OTHER_PASS = 0x2u,
-  UNRECORDED_NOT_PLAYER_VIEW = 0x4u,
-  UNRECORDED_NO_SET_MESH = 0x8u,
-  UNRECORDED_NOT_RESOLVING = 0x10u,
-};
-// The engine's occlusion test of a primitive in a player render's InitViews: not tested, occluded, not occluded and
-// counted unoccluded (its LastRenderTime written), or not occluded without that.
-enum class OcclusionResult : std::uint8_t {
-  NOT_TESTED,
-  OCCLUDED,
-  UNOCCLUDED,
-  NOT_OCCLUDED_UNCOUNTED,
-};
-// A scene info's player renders, by frame parity: the render, the engine's occlusion test of it, and the passes (bit
-// per MeshPass, bit 15 without a pass) of its draws that recorded their material values and of those that did not,
-// with their reasons.
-struct SceneInfoDraws {
-  std::array<std::uint64_t, 2> frames = {UINT64_MAX, UINT64_MAX};
-  std::array<OcclusionResult, 2> occlusion = {};
-  std::array<std::uint16_t, 2> recorded_passes = {};
-  std::array<std::uint16_t, 2> unrecorded_passes = {};
-  std::array<std::uint8_t, 2> unrecorded_reasons = {};
-};
-// A draw without last render's material values of its scene info: why (the scene info's LastDrawnMiss and the proxy's
-// after it, or COUNT for a SetMesh parameter without last render's value), renders since the entry's draw in last render's parity (0: none kept),
-// whether a draw of it was seen last render (0 no, 1 recorded in another pass, 2 recorded in this pass, 3 only
-// unrecorded), the engine's occlusion test of it last render, whether the engine's LastVisibilityChangeTime is this
-// render's world time (relevant after a gap), the unrecorded draws' reasons and passes, and this render's pass.
-struct NotDrawnLastRenderNote {
-  LastDrawnMiss miss = LastDrawnMiss::COUNT;
-  LastDrawnMiss proxy_miss = LastDrawnMiss::COUNT;
-  // For a SetMesh parameter: the scene info proxy's vtable and its GetFoliageParameters (vtable +0x40), the scene's wind
-  // source count, and whether an interactive foliage update of the proxy ran since last render.
-  std::uintptr_t foliage_proxy_vtable = 0u;
-  std::uintptr_t foliage_function = 0u;
-  std::int32_t wind_sources = 0;
-  bool foliage_updated = false;
-  std::uint8_t renders_since_recorded = 0u;
-  std::uint8_t last_render = 0u;
-  OcclusionResult last_occlusion = OcclusionResult::NOT_TESTED;
-  bool relevant_after_gap = false;
-  std::uint8_t unrecorded_reasons = 0u;
-  std::uint16_t unrecorded_passes = 0u;
-  std::uint16_t pass = 0u;
-  auto operator<=>(const NotDrawnLastRenderNote&) const = default;
-};
-#endif
 
 constexpr std::array<std::string_view, static_cast<std::size_t>(MeshPass::COUNT)> MESH_PASS_NAMES = {
     "base", "base with fog density", "depth only", "velocity", "shadow depth", "modulated shadow", "dynamic light", "distortion", "fog", "editor"};
@@ -1018,12 +886,6 @@ using DrawKeyParts = std::array<std::uint64_t, 19>;
   }
   return key;
 }
-#ifndef NDEBUG
-constexpr std::array<const char*, std::tuple_size_v<DrawKeyParts>> DRAW_KEY_PART_NAMES = {
-    "vertex shader", "indexed", "index buffer", "index offset", "count", "first index", "base vertex", "scene info", "skinned mesh object",
-    "hull shader", "domain shader", "mesh particle", "instanced owner", "element +0x80", "element +0xA0",
-    "element +0xA4", "pass", "back-face index", "element +0x84"};
-#endif
 
 // Which scene render a FSceneRenderer::Render call is: the player's view family, the extra family the viewport client
 // draws before it, or one the engine builds elsewhere (scene captures).
@@ -1035,71 +897,6 @@ enum class SceneRender : std::uint8_t {
 };
 
 // Render-thread state of the upscaling pass.
-#ifndef NDEBUG
-// Rebuild check (Debug): the values of the constant buffers a captured draw's last frame is rebuilt for, by stage * 16
-// + slot, and the frame they are from.
-struct DrawConstants {
-  std::uint64_t frame = UINT64_MAX;
-  std::unordered_map<std::uint32_t, std::vector<float>> values;
-};
-// Rebuild check (Debug), per stage and slot: draws compared, draws whose rebuilt values differ from their own last
-// frame's, which rows differed, and draws without the CPU's values of either.
-struct RebuildCheck {
-  std::uint32_t compared = 0u;
-  std::uint32_t differing = 0u;
-  std::bitset<128> rows;
-  std::uint32_t unshadowed = 0u;
-};
-// Transform note (Debug): per scene info and frame parity, the engine's transform updates of the primitive that frame,
-// those after its moved static draw that frame, and its proxy's LocalToWorld at that draw.
-struct TransformTrace {
-  std::uint64_t frame = UINT64_MAX;
-  std::uint32_t updates = 0u;
-  std::uint32_t updates_after_draw = 0u;
-  std::uint64_t drawn_frame = UINT64_MAX;
-  std::array<float, 16> drawn = {};
-  // The mesh elements its draws in the player's family view passed SetMesh that frame, and their distinct uploaded
-  // LocalToWorlds.
-  std::vector<std::uintptr_t> elements;
-  std::vector<std::array<float, 16>> local_to_worlds;
-};
-// Moved static draws with their own last frame whose rebuilt LocalToWorld is compared with their own, and of those that
-// differ, non-exclusive, what the traces show and how this frame's three sources of the bound b7 rows 0-3 agree: the
-// game's upload as the add-on recorded it, the RHI's CPU copy and the vertex factory's SetMesh.
-constexpr std::array<const char*, 22> TRANSFORM_NOTE_NAMES = {
-    "compared", "differ", "updated this frame before the draw", "updated last frame", "updated last frame after its draw",
-    "updated twice or more last frame", "updated in neither frame", "whose upload this frame is not the proxy's LocalToWorld",
-    "matching the proxy's LocalToWorld as drawn last frame", "set up by SetMesh", "with the RHI's copy of b7",
-    "whose upload equals the RHI's copy", "whose upload equals SetMesh's", "whose RHI copy equals SetMesh's",
-    "with an element on the stack", "with an FStaticMesh element",
-    "with another heap element", "whose primitive drew several elements last frame", "whose primitive drew several LocalToWorlds last frame",
-    "whose own last frame is one of its primitive's LocalToWorlds last frame", "whose element was drawn last frame",
-    "whose draw key came before in the frame"};
-// Shadow replay (Debug): draws with their own last frame replay it from engine data too, one per source and frame in
-// turn, so that a wrong source shows without a draw that needs it.
-constexpr std::array<const char*, 4> SHADOW_SOURCE_NAMES = {"skinned (bones and fold)", "CPU streams (kept copies)", "shader-animated (material history)",
-                                                            "moved static (transform hook)"};
-// A sampled draw's own last-frame positions and the shadow's, back to back in staging (bytes each), and what drew them.
-struct ShadowSample {
-  ID3D11Buffer* staging = nullptr;
-  UINT bytes = 0u;
-  std::uint64_t frame = UINT64_MAX;
-  std::uint32_t vertex_shader = 0u;
-  std::uintptr_t scene_info = 0u;
-};
-// Per source and log window: draws sampled, those whose replay missed (by reason), those compared, those whose every
-// vertex lies within 0.05 px of its own, and the largest distance in pixels with its draw and vertex.
-struct ShadowTally {
-  std::uint32_t sampled = 0u;
-  std::array<std::uint32_t, static_cast<std::size_t>(PreviousMiss::COUNT)> misses = {};
-  std::uint32_t compared = 0u;
-  std::uint32_t within = 0u;
-  float largest = 0.f;
-  std::uint32_t largest_vertex_shader = 0u;
-  std::uintptr_t largest_scene_info = 0u;
-  std::uint32_t largest_vertex = 0u;
-};
-#endif
 
 // The instanced translation parameter of a particle instanced mesh vertex shader, as the engine's Set hands it to the
 // RHI: VS constant slot, byte offset and size (at most 12 bytes; the engine writes none at 0). Conflicting once a Set
@@ -1164,9 +961,6 @@ struct MarkedDraw {
   bool rope_rebuild_draw = false;
   const std::vector<std::byte>* rebuilt_rope_vertices = nullptr;
   std::optional<RopeRebuildMiss> rope_rebuild_miss;
-#ifndef NDEBUG
-  RopeClass rope_rebuild_class = RopeClass::NONE;
-#endif
   bool replays_rope_build = false;
   const VelocityPipeline* velocity_pipeline = nullptr;
   bool draws_velocity = false;

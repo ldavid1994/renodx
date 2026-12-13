@@ -74,7 +74,7 @@ static void OnDestroyPipeline(reshade::api::device* /*device*/, reshade::api::pi
 // At the player's view state's first draw into the main depth before the upscaler pass, records its views: the per-view
 // buffers the engine's view setup last wrote and that view's PreViewTranslation. Without the engine's view setup hook
 // there are no view state records.
-static void CaptureViewBuffer(ID3D11DeviceContext* context, std::uint32_t vertex_shader) {
+static void CaptureViewBuffer(ID3D11DeviceContext* context) {
   if (set_view_parameters_trampoline == nullptr) return;
   const std::uint64_t frame = resolve_state.player_render;
   const std::uint32_t view_slot = static_cast<std::uint32_t>(frame & 1u);
@@ -86,106 +86,35 @@ static void CaptureViewBuffer(ID3D11DeviceContext* context, std::uint32_t vertex
     const auto recorded = view_state_views.views.find(view_state);
     wants_view = recorded == view_state_views.views.end() || recorded->second[view_slot].frame != frame;
   }
-#ifndef NDEBUG
-  // Every draw with an engine view is tallied against its view state's record.
-  const bool tallies_view = has_view;
-#else
-  constexpr bool tallies_view = false;
-#endif
-  if (aa_enabled == 0.f || resolve_state.last_resolve_frame == frame || (!wants_view && !tallies_view)) return;
-  ID3D11RenderTargetView* target_view = nullptr;
+  if (aa_enabled == 0.f || resolve_state.last_resolve_frame == frame || !wants_view) return;
   ID3D11DepthStencilView* depth_view = nullptr;
-  // The color target only for the tally.
-  context->OMGetRenderTargets((tallies_view ? 1u : 0u), (tallies_view ? &target_view : nullptr), &depth_view);
+  context->OMGetRenderTargets(0u, nullptr, &depth_view);
+  if (depth_view == nullptr) return;
+  ID3D11Resource* depth_resource = nullptr;
+  depth_view->GetResource(&depth_resource);
   D3D11_TEXTURE2D_DESC depth_desc = {};
-  D3D11_TEXTURE2D_DESC target_desc = {};
-  for (ID3D11View* bound_view : std::initializer_list<ID3D11View*>{depth_view, target_view}) {
-    if (bound_view == nullptr) continue;
-    ID3D11Resource* bound_resource = nullptr;
-    bound_view->GetResource(&bound_resource);
-    static_cast<ID3D11Texture2D*>(bound_resource)->GetDesc(bound_view == depth_view ? &depth_desc : &target_desc);
-    bound_resource->Release();
-    bound_view->Release();
-  }
-  if (depth_view == nullptr || static_cast<float>(depth_desc.Width) != resolve_state.render_width || static_cast<float>(depth_desc.Height) != resolve_state.render_height
+  static_cast<ID3D11Texture2D*>(depth_resource)->GetDesc(&depth_desc);
+  depth_resource->Release();
+  depth_view->Release();
+  if (static_cast<float>(depth_desc.Width) != resolve_state.render_width || static_cast<float>(depth_desc.Height) != resolve_state.render_height
       || depth_desc.SampleDesc.Count != 1u) return;
-  if (wants_view) {
-    // Only the render thread adds records, and only the view state's end erases one: the record outlives the lock.
-    FamilyView* recording = nullptr;
-    {
-      const std::unique_lock lock(view_state_views.mutex);
-      recording = &view_state_views.views[view_state][view_slot];
-    }
-    if (UploadConstants(context, engine_view.view_rows, &recording->view, "cannot create a view buffer; moving objects keep the camera's motion")) {
-      recording->frame = frame;
-      recording->translation = engine_view.translation;
-#ifndef NDEBUG
-      recording->view_values.assign(engine_view.view_rows.begin(), engine_view.view_rows.end());
-#endif
-    }
-    // HS b4 and DS b5 (PER_VIEW_STAGE_SLOTS).
-    for (std::size_t copy = 0u; copy < PER_VIEW_STAGE_SLOTS.size(); ++copy) {
-      const std::span<const float> rows = (copy == 0u ? std::span<const float>(engine_view.hull_rows) : std::span<const float>(engine_view.domain_rows));
-      if (UploadConstants(context, rows, &recording->stage_views[copy], "cannot create a per-view buffer for rebuilds; tessellated draws without their own last frame keep their mask")) {
-        recording->stage_frames[copy] = frame;
-#ifndef NDEBUG
-        recording->stage_values[copy].assign(rows.begin(), rows.end());
-#endif
-      }
+  // Only the render thread adds records, and only the view state's end erases one: the record outlives the lock.
+  FamilyView* recording = nullptr;
+  {
+    const std::unique_lock lock(view_state_views.mutex);
+    recording = &view_state_views.views[view_state][view_slot];
+  }
+  if (UploadConstants(context, engine_view.view_rows, &recording->view, "cannot create a view buffer; moving objects keep the camera's motion")) {
+    recording->frame = frame;
+    recording->translation = engine_view.translation;
+  }
+  // HS b4 and DS b5 (PER_VIEW_STAGE_SLOTS).
+  for (std::size_t copy = 0u; copy < PER_VIEW_STAGE_SLOTS.size(); ++copy) {
+    const std::span<const float> rows = (copy == 0u ? std::span<const float>(engine_view.hull_rows) : std::span<const float>(engine_view.domain_rows));
+    if (UploadConstants(context, rows, &recording->stage_views[copy], "cannot create a per-view buffer for rebuilds; tessellated draws without their own last frame keep their mask")) {
+      recording->stage_frames[copy] = frame;
     }
   }
-#ifndef NDEBUG
-  if (tallies_view) {
-    ID3D11Buffer* view_buffer = nullptr;
-    context->VSGetConstantBuffers(1u, 1u, &view_buffer);
-    ResolveState::ViewFamilyTally& tally = resolve_state.view_families[view_state];
-    const FamilyView* record = nullptr;
-    {
-      const std::shared_lock lock(view_state_views.mutex);
-      if (const auto recorded = view_state_views.views.find(view_state); recorded != view_state_views.views.end()) {
-        record = &recorded->second[view_slot];
-      }
-    }
-    ++tally.draws;
-    if (record != nullptr && record->frame == frame && !std::ranges::equal(record->view_values, engine_view.view_rows)) {
-      ++tally.other_view_draws;
-      tally.other_view_vertex_shader = vertex_shader;
-      tally.other_view_setup = SetUpForDrawnMesh(next_scene_info.mesh);
-      tally.other_view_rows = 0u;
-      for (std::size_t row = 0u; row < engine_view.view_rows.size() / 4u; ++row) {
-        const bool same_row = std::equal(engine_view.view_rows.begin() + row * 4u, engine_view.view_rows.begin() + row * 4u + 4u, record->view_values.begin() + row * 4u);
-        tally.other_view_rows |= (same_row ? 0u : 1u << row);
-      }
-      tally.other_view_translation = engine_view.translation;
-    }
-    tally.setup_family_mismatches += (SetUpForDrawnMesh(next_scene_info.mesh)
-                                              && EngineField<std::uintptr_t>(reinterpret_cast<const void*>(next_scene_info.view), VIEW_STATE_FIELD) != view_state
-                                          ? 1u
-                                          : 0u);
-    if (tally.frame != frame) {
-      tally.frame = frame;
-      ++tally.frames;
-      tally.first_frames += (resolve_state.view_family_frame != frame ? 1u : 0u);
-      resolve_state.view_family_frame = frame;
-      tally.vertex_shader = vertex_shader;
-      tally.translation = engine_view.translation;
-      tally.target = target_desc;
-    }
-    // The record against the engine's upload of the bound VS b1 this frame, at the draw that recorded it.
-    if (wants_view && record != nullptr && record->frame == frame && view_buffer != nullptr) {
-      if (const auto uploaded = resolve_state.uploaded_constants.find(reinterpret_cast<std::uintptr_t>(view_buffer)); uploaded != resolve_state.uploaded_constants.end()) {
-        const auto& [handle, constants] = *uploaded;
-        const std::size_t rows = std::min(constants.values.size(), record->view_values.size());
-        tally.upload_checks += (constants.frame == frame ? 1u : 0u);
-        tally.upload_floats = std::max(tally.upload_floats, constants.values.size());
-        tally.upload_mismatches += (constants.frame == frame && !std::equal(record->view_values.begin(), record->view_values.begin() + rows, constants.values.begin()) ? 1u : 0u);
-      }
-    }
-    if (view_buffer != nullptr) {
-      view_buffer->Release();
-    }
-  }
-#endif
 }
 
 // The CPU's whole uploads of constant buffers.
@@ -249,33 +178,7 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
     auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
     renodx::utils::state::CommandListStateCache state_cache;
     const std::uint32_t vertex_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader, &state_cache);
-#ifndef NDEBUG
-    if (render_bracket.render != SceneRender::NONE && mesh_bracket.mesh == 0u) {
-      ++resolve_state.draw_bracket.unbracketed_draws[vertex_shader];
-    }
-#endif
-    CaptureViewBuffer(context, vertex_shader);
-#ifndef NDEBUG
-    // Each player render's draws of a scene info, recorded into the material values or not, with why not.
-    if (render_bracket.render == SceneRender::PLAYER && next_scene_info.scene_info != 0u) {
-      const std::uint64_t frame = resolve_state.player_render;
-      std::uint8_t reasons = 0u;
-      reasons |= (mesh_bracket.material == 0u ? UNRECORDED_NO_MATERIAL : 0u);
-      reasons |= (InReplayedPass() ? 0u : UNRECORDED_OTHER_PASS);
-      reasons |= (IsPlayerViewDraw() ? 0u : UNRECORDED_NOT_PLAYER_VIEW);
-      reasons |= (SetUpForDrawnMesh(next_scene_info.mesh) ? 0u : UNRECORDED_NO_SET_MESH);
-      reasons |= (aa_resolving.load() ? 0u : UNRECORDED_NOT_RESOLVING);
-      const auto pass_bit = static_cast<std::uint16_t>(1u << (mesh_bracket.pass.has_value() ? static_cast<std::size_t>(*mesh_bracket.pass) : 15u));
-      SceneInfoDraws& draws = SceneInfoDrawsThisRender(next_scene_info.scene_info);
-      const std::size_t slot = frame & 1u;
-      if (reasons == 0u) {
-        draws.recorded_passes[slot] |= pass_bit;
-      } else {
-        draws.unrecorded_passes[slot] |= pass_bit;
-        draws.unrecorded_reasons[slot] |= reasons;
-      }
-    }
-#endif
+    CaptureViewBuffer(context);
     // At a player-view draw of a tessellated or shader-animated mesh, whatever moves: the rows of the slots the engine sets,
     // from the engine RHI's CPU copies, per primitive section. A draw without its own last frame rebuilds last frame's constants
     // from the material Set's values instead.
@@ -355,18 +258,6 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
           }
         }
       }
-#ifndef NDEBUG
-      if (history_draw && !player_view) {
-        const std::array<FamilyView, 2>* const views = DrawViewStateViews();
-        const bool viewed_last_frame = views != nullptr && (*views)[1u - view_slot].frame + 1u == frame;
-        ++resolve_state.history_skips[(viewed_last_frame ? 0u : 1u)];
-        if (!viewed_last_frame && resolve_state.history_notes.size() - resolve_state.position_notes < 8u) {
-          resolve_state.history_notes.push_back(std::format("in a view without the player's view state: VS 0x{:08X} view 0x{:08X} view state 0x{:08X}", vertex_shader,
-                                                            next_scene_info.view, engine_view.view_state));
-        }
-      }
-      resolve_state.other_translation_history_draws += (history_draw && player_view && !HasFamilyTranslation() ? 1u : 0u);
-#endif
       if (history_draw && player_view) {
         const std::size_t stages = (hull_shader == 0u ? 1u : 3u);
         // Each stage's buffers from its first to its last declared slot.
@@ -451,11 +342,11 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
       std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> saved_render_targets = {};
       ID3D11DepthStencilView* depth_view = nullptr;
       context->OMGetRenderTargets(static_cast<UINT>(saved_render_targets.size()), saved_render_targets.data(), &depth_view);
-      [[maybe_unused]] const OceanMotion ocean_motion = [&]() {
+      [&]() {
         // The b0 rows the Waves and Skirt shaders read, as the engine's RHI held them at the draw.
         constexpr std::size_t OCEAN_CONSTANT_FLOATS = 29u * 4u;
         const std::span<const float> constants = RhiConstants(0u, 0u, ocean_buffers[0]);
-        if (constants.size() < OCEAN_CONSTANT_FLOATS || ocean_buffers[1] == nullptr) return OceanMotion::NO_ENGINE_CONSTANTS;
+        if (constants.size() < OCEAN_CONSTANT_FLOATS || ocean_buffers[1] == nullptr) return;
         // The character targets of the main depth, made here when no other draw made them first. Remaking them for a new size
         // forgets every Ocean draw, so before this render's is kept.
         bool targets_ready = false;
@@ -475,9 +366,9 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
         recording.frame = frame;
         recording.translation = ocean_call->translation;
         const OceanDraw* const previous = &draws[(frame - 1u) & 1u];
-        if (!targets_ready) return OceanMotion::NO_TARGETS;
+        if (!targets_ready) return;
         ID3D11DepthStencilView* const read_only_depth_view = ReadOnlyDepthView(context, depth_view);
-        if (read_only_depth_view == nullptr) return OceanMotion::NO_TARGETS;
+        if (read_only_depth_view == nullptr) return;
         // The draw's view family's views of this render and last render, with the PreViewTranslations SetParameters took.
         std::array<FamilyView, 2>* const view_state_records = DrawViewStateViews();
         const FamilyView* const current_view = (view_state_records != nullptr && (*view_state_records)[frame & 1u].frame == frame ? &(*view_state_records)[frame & 1u] : nullptr);
@@ -561,7 +452,7 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
           if (ocean_depth_state != nullptr) {
             ocean_depth_state->Release();
           }
-          return OceanMotion::NO_RESOURCES;
+          return;
         }
         if (has_previous) {
           has_previous = UploadConstants(context, previous->constants, &resolve_state.previous_ocean_constants, "cannot create the previous Ocean constants buffer; the Ocean draws its mask")
@@ -613,11 +504,8 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
             saved->Release();
           }
         }
-        return (has_previous ? OceanMotion::DRAWN : OceanMotion::MASKED);
+        return;
       }();
-#ifndef NDEBUG
-      ++resolve_state.ocean_motions[ocean_call->draw][static_cast<std::size_t>(ocean_motion)];
-#endif
       for (IUnknown* held : std::initializer_list<IUnknown*>{ocean_buffers[0], ocean_buffers[1], depth_view}) {
         if (held != nullptr) {
           held->Release();
@@ -628,11 +516,6 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
           render_target->Release();
         }
       }
-#ifndef NDEBUG
-      if (ocean_motion == OceanMotion::DRAWN || ocean_motion == OceanMotion::MASKED) {
-        ++resolve_state.draw_bracket.character_draws[vertex_shader];
-      }
-#endif
     }
     // A draw of a replayed pass in the player render notes the version of each engine-written buffer it reads, before the
     // particle replay or the after-fog skip can take it, and takes each one's write state.
@@ -646,7 +529,6 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
         input_layout->Release();
       }
       const std::uint64_t frame = resolve_state.player_render;
-      [[maybe_unused]] bool unwritten_ring = false;
       // A draw through an input layout not known may not read the buffer: it takes the buffer's state and notes only that
       // this render bound it at a binding that may be read. A buffer without a record is an RHI ring buffer: written.
       auto note_drawn = [&](ID3D11Buffer* buffer, bool notes, std::uint32_t offset, std::uint32_t stride, StreamWrite* stream_write) {
@@ -689,7 +571,6 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
         if (engine_written.modify_if(key, [&](auto& entry) { note(&entry.second); })) return;
         if (RecordDrawnBuffer(buffer) == 0u) {
           stream_write->written = true;
-          unwritten_ring = true;
           return;
         }
         engine_written.modify_if(key, [&](auto& entry) { note(&entry.second); });
@@ -716,39 +597,12 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
           index_buffer->Release();
         }
       }
-#ifndef NDEBUG
-      const bool sprite_factory = std::ranges::find(PARTICLE_SPRITE_VERTEX_FACTORY_TYPE_OFFSETS, mesh_bracket.vertex_factory_type) != PARTICLE_SPRITE_VERTEX_FACTORY_TYPE_OFFSETS.end();
-      if (unwritten_ring && cpu_data_draw.indices == nullptr && !sprite_factory) {
-        ++resolve_state.dynamic_streams_without_writes[vertex_shader];
-      }
-#endif
     }
-#ifndef NDEBUG
-    if (scene_draw) {
-      ResolveState::DrawBracketTally& tally = resolve_state.draw_bracket;
-      if (after_fog) {
-        ++tally.after_fog_draws[static_cast<std::size_t>(render_bracket.after_fog_bracket)];
-      }
-      const bool after_fog_draw = resolve_state.fog_draw_render == resolve_state.player_render;
-      if (after_fog || after_fog_draw) {
-        ++tally.after_fog_against_fog_draw[(after_fog && after_fog_draw ? 0u : (after_fog ? 1u : 2u))];
-      }
-      if (constexpr std::uint32_t FOG_VS = 0x355E3384u; vertex_shader == FOG_VS) {
-        resolve_state.fog_draw_render = resolve_state.player_render;
-      }
-    }
-#endif
     // Held back only while the previous frame resolved, so this frame's upscaler entry is expected to replay them.
     if (after_upscale_attempt || !scene_draw) {
       CountSkip(Skip::PARTICLE_AFTER_RESOLVE, 0u);
-#ifndef NDEBUG
-      resolve_state.draw_bracket.museum_glass[8] += (translucency_bracket.museum_glass ? 1u : 0u);
-#endif
     } else if (aa_enabled == 0.f || resolve_state.last_resolve_frame == UINT64_MAX || resolve_state.last_resolve_frame + 1u != resolve_state.player_render) {
       CountSkip(Skip::PARTICLE_NO_RESOLVE, 0u);
-#ifndef NDEBUG
-      resolve_state.draw_bracket.museum_glass[8] += (translucency_bracket.museum_glass ? 1u : 0u);
-#endif
     } else {
       const bool in_later_group = after_fog
                                   && (render_bracket.after_fog_bracket == AfterFogBracket::GROUP_BEGIN || render_bracket.after_fog_bracket == AfterFogBracket::RENDER_DPG_END);
@@ -773,11 +627,6 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
       if (writers_lock.owns_lock()) {
         writers_lock.unlock();
       }
-#ifndef NDEBUG
-      if (in_later_group) {
-        ++resolve_state.draw_bracket.later_group_time_walks[(SetUpForDrawnMesh(next_scene_info.mesh) ? (time_driven ? 2u : 1u) : 0u)];
-      }
-#endif
       handled = RecordParticleDraw(context, draw, vertex_shader, pixel_shader, EffectDrawOf(), in_later_group, time_driven);
       if (handled) return;
     }
@@ -1041,9 +890,6 @@ static void OnDestroyDevice(reshade::api::device* device) {
       rhi = std::exchange(shared_shader_states.rhi, nullptr);
       release_state = shared_shader_states.release_state;
       release_declaration = shared_shader_states.release_declaration;
-#ifndef NDEBUG
-      shared_shader_states.kept_contents.clear();
-#endif
     }
     std::size_t released_states = ended_states.size();
     for (const auto& [vertex_shader, states] : held_states) {
@@ -1140,13 +986,6 @@ static void OnDestroyDevice(reshade::api::device* device) {
     destroyed_buffers.handles.clear();
     destroyed_buffers.pending.store(false, std::memory_order_relaxed);
   }
-#ifndef NDEBUG
-  {
-    const std::unique_lock lock(apex_off_thread_writes.mutex);
-    apex_off_thread_writes.writes.clear();
-    apex_off_thread_writes.window_writes = 0u;
-  }
-#endif
   resolve_state.player_views.clear();
   resolve_state.render_width = 0.f;
   resolve_state.render_height = 0.f;
@@ -1268,7 +1107,6 @@ static void OnPresent(
   }
   const reshade::api::resource_desc back_buffer_desc = swapchain->get_device()->get_resource_desc(swapchain->get_current_back_buffer());
 #ifndef NDEBUG
-  ++resolve_state.draw_bracket.presents;
   // A debug view replaces the finished frame, after the game's post passes and the HUD, at the first Present after a
   // player render that resolved; the count rises when that render returns. The swap chain proxy registers its present
   // event first, so the back buffer already holds its HDR10 output.

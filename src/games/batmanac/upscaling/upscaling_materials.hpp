@@ -545,10 +545,6 @@ static void __fastcall OnMaterialSet(void* parameters, void*, void* shader, void
           .scalars = CacheValues(cache, CACHE_SCALARS_FIELD),
           .vectors = CacheValues(cache, CACHE_VECTORS_FIELD),
       });
-    } else {
-#ifndef NDEBUG
-      ++resolve_state.temporary_material_sets;
-#endif
     }
   });
 }
@@ -684,18 +680,6 @@ static std::array<std::uint32_t, 4> UnselectedMaterialColor() {
   return UnchangedMaterial::OTHER_PROXY_KIND;
 }
 
-#ifndef NDEBUG
-// What this thread's last LastDrawnMaterialValues call found of the inputs of a proxy drawn in no scene info's stage and
-// pass last render (COUNT: not tested).
-static thread_local UnchangedMaterial unchanged_material_tried = UnchangedMaterial::COUNT;
-// Why this thread's last LastDrawnMaterialValues call gave none.
-static thread_local LastDrawnMiss last_drawn_miss = LastDrawnMiss::COUNT;
-// For NOT_DRAWN_LAST_RENDER: renders between the entry's draw in last render's parity and this render.
-static thread_local std::uint64_t last_drawn_gap = 0u;
-// The scene info's miss that sent this thread's last LastDrawnMaterialValues call to the proxy's last render (COUNT:
-// none did).
-static thread_local LastDrawnMiss last_drawn_proxy_tried = LastDrawnMiss::COUNT;
-#endif
 
 // Last render's values of a material Set that a draw of the scene info with the proxy read in the stage and pass. Where
 // the scene info has none from last render (not recorded, not drawn then, or drawn without running the stage), the
@@ -706,17 +690,7 @@ static thread_local LastDrawnMiss last_drawn_proxy_tried = LastDrawnMiss::COUNT;
 // values.
 static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, std::uintptr_t proxy, std::size_t stage, std::optional<MeshPass> pass,
                                                      const MaterialSetCall& set_call) {
-#ifndef NDEBUG
-  last_drawn_proxy_tried = LastDrawnMiss::COUNT;
-  unchanged_material_tried = UnchangedMaterial::COUNT;
-#endif
-  auto none = []([[maybe_unused]] LastDrawnMiss miss) -> const MaterialValues* {
-#ifndef NDEBUG
-    last_drawn_miss = miss;
-#endif
-    return nullptr;
-  };
-  if (LastRenderHistoryLost()) return none(LastDrawnMiss::HISTORY_LOST);
+  if (LastRenderHistoryLost()) return nullptr;
   const std::uint64_t frame = resolve_state.player_render;
   const auto previous_parity = static_cast<std::size_t>((frame - 1u) & 1u);
   // The engine's evaluation of the stage into a temporary cache, as a SetShader does for a context without its cache
@@ -765,19 +739,16 @@ static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, 
   };
   // The proxy's record is erased only by the proxy's release, which the engine does not run while a draw uses the proxy:
   // the values stay valid after the lock.
-  auto from_proxy = [&]([[maybe_unused]] LastDrawnMiss scene_info_miss) -> const MaterialValues* {
-#ifndef NDEBUG
-    last_drawn_proxy_tried = scene_info_miss;
-#endif
-    if (!KeptProxy(proxy)) return none(LastDrawnMiss::PROXY_KIND_NOT_KEPT);
+  auto from_proxy = [&]() -> const MaterialValues* {
+    if (!KeptProxy(proxy)) return nullptr;
     const MaterialValues* recorded = nullptr;
     {
       const std::shared_lock lock(proxy_material_records.mutex);
       if (const auto kept = proxy_material_records.records.find(proxy); kept != proxy_material_records.records.end()) {
         const auto& [kept_proxy, proxy_entries] = *kept;
         if (const DrawnMaterialValues* const entry = find_entry(proxy_entries); entry != nullptr && entry->frames[previous_parity] + 1u == frame) {
-          if (entry->ambiguous[previous_parity] || entry->values[previous_parity] == nullptr) return none(LastDrawnMiss::PROXY_AMBIGUOUS);
-          if (entry->values[previous_parity]->shader_map != set_call.values->shader_map) return none(LastDrawnMiss::SHADER_MAP_CHANGED);
+          if (entry->ambiguous[previous_parity] || entry->values[previous_parity] == nullptr) return nullptr;
+          if (entry->values[previous_parity]->shader_map != set_call.values->shader_map) return nullptr;
           recorded = entry->values[previous_parity].get();
         }
       }
@@ -791,32 +762,20 @@ static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, 
     if (unchanged == UnchangedMaterial::TIME_ONLY) {
       std::tie(values, unchanged) = at_last_times();
     }
-#ifndef NDEBUG
-    unchanged_material_tried = unchanged;
-#endif
-    if (values == nullptr) return none(LastDrawnMiss::PROXY_NOT_DRAWN_LAST_RENDER);
-#ifndef NDEBUG
-    last_drawn_proxy_tried = LastDrawnMiss::COUNT;
-#endif
+    if (values == nullptr) return nullptr;
     return values;
   };
   const auto drawn = resolve_state.drawn_material_values.find(scene_info);
-  if (drawn == resolve_state.drawn_material_values.end()) return from_proxy(LastDrawnMiss::SCENE_INFO_NOT_RECORDED);
+  if (drawn == resolve_state.drawn_material_values.end()) return from_proxy();
   const auto& [drawn_scene_info, entries] = *drawn;
   const DrawnMaterialValues* const entry = find_entry(entries);
-  if (entry == nullptr) {
-    const bool proxy_recorded = std::ranges::any_of(entries, [&](const DrawnMaterialValues& drawn_entry) { return drawn_entry.proxy == proxy; });
-    return from_proxy((proxy_recorded ? LastDrawnMiss::PASS_NOT_RECORDED : LastDrawnMiss::PROXY_NOT_RECORDED));
-  }
+  if (entry == nullptr) return from_proxy();
   if (entry->frames[previous_parity] + 1u != frame) {
-#ifndef NDEBUG
-    last_drawn_gap = (entry->frames[previous_parity] == UINT64_MAX ? 0u : frame - entry->frames[previous_parity]);
-#endif
-    return from_proxy(LastDrawnMiss::NOT_DRAWN_LAST_RENDER);
+    return from_proxy();
   }
-  if (entry->ambiguous[previous_parity]) return none(LastDrawnMiss::AMBIGUOUS);
-  if (entry->values[previous_parity] == nullptr) return none(LastDrawnMiss::NO_SET_IN_RUN_STAGE);
-  if (entry->values[previous_parity]->shader_map != set_call.values->shader_map) return none(LastDrawnMiss::SHADER_MAP_CHANGED);
+  if (entry->ambiguous[previous_parity]) return nullptr;
+  if (entry->values[previous_parity] == nullptr) return nullptr;
+  if (entry->values[previous_parity]->shader_map != set_call.values->shader_map) return nullptr;
   return entry->values[previous_parity].get();
 }
 
@@ -879,21 +838,10 @@ static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, 
     const MaterialSetCall& set_call = material_set_calls[stage];
     if (set_call.proxy != material_proxy || set_call.frame != frame || set_call.values == nullptr) return decided(AnimatedReason::NO_SET_THIS_RENDER, stage, true);
     const MaterialValues* const last_values = LastDrawnMaterialValues(scene_info, material_proxy, stage, pass, set_call);
-#ifndef NDEBUG
-    if (unchanged_material_tried != UnchangedMaterial::COUNT) {
-      ++resolve_state.unchanged_materials[static_cast<std::size_t>(unchanged_material_tried)];
-    }
-#endif
     if (last_values == nullptr) {
       return decided(AnimatedReason::NO_LAST_VALUES, stage, true);
     }
     auto values_changed = [&]() {
-#ifndef NDEBUG
-      const std::shared_lock check_lock(material_writers.mutex);
-      if (last_values != set_call.values.get() && MaterialInputsSinceLastRender(material_proxy, stage) == UnchangedMaterial::UNCHANGED) {
-        ++resolve_state.unchanged_material_value_changes;
-      }
-#endif
       return decided(AnimatedReason::VALUES_CHANGED, stage, true);
     };
     for (const auto& [entries_field, current_elements, last_elements] :
@@ -982,77 +930,14 @@ static bool MaterialHistorySlot(std::size_t stage, UINT slot) {
         const auto& [last_key, last_rows] = *last;
         std::vector<float> rebuilt(current.begin(), current.end());
         std::copy_n(last_rows.begin(), std::min(last_rows.size(), rebuilt.size()), rebuilt.begin());
-#ifndef NDEBUG
-        ++resolve_state.rebuild_sources[0];
-#endif
         return rebuilt;
       }
     }
-    auto missing = [&]([[maybe_unused]] std::size_t reason) -> std::optional<std::vector<float>> {
-#ifndef NDEBUG
-      resolve_state.material_history_misses[reason] += (for_draw ? 1u : 0u);
-      if (for_draw && reason == 1u) {
-        const LastDrawnMiss last_drawn = (material_set_calls[stage].values == nullptr ? LastDrawnMiss::TEMPORARY_THIS_RENDER : last_drawn_miss);
-        ++resolve_state.last_drawn_misses[static_cast<std::size_t>(last_drawn)];
-      }
-      // The scene info's draws last render, for a draw whose material values of last render are missing after the
-      // proxy's last render was tried, or whose SetMesh values are.
-      const bool not_drawn = reason == 1u && last_drawn_proxy_tried != LastDrawnMiss::COUNT;
-      if (for_draw && marked.scene_info != 0u && (not_drawn || reason == 4u)) {
-        NotDrawnLastRenderNote note = {.miss = (not_drawn ? last_drawn_proxy_tried : LastDrawnMiss::COUNT),
-                                       .proxy_miss = (not_drawn ? last_drawn_miss : LastDrawnMiss::COUNT),
-                                       .renders_since_recorded = static_cast<std::uint8_t>(
-                                           (not_drawn && last_drawn_proxy_tried == LastDrawnMiss::NOT_DRAWN_LAST_RENDER ? std::min<std::uint64_t>(last_drawn_gap, 255u) : 0u)),
-                                       .pass = static_cast<std::uint16_t>(mesh_bracket.pass.has_value() ? static_cast<std::size_t>(*mesh_bracket.pass) : 15u)};
-        if (reason == 4u) {
-          const auto* scene_info_object = reinterpret_cast<const void*>(marked.scene_info);
-          const auto proxy = EngineField<std::uintptr_t>(scene_info_object, SCENE_INFO_PROXY_FIELD);
-          note.foliage_proxy_vtable = EngineField<std::uintptr_t>(reinterpret_cast<const void*>(proxy), VTABLE_FIELD);
-          note.foliage_function = EngineField<std::uintptr_t>(reinterpret_cast<const void*>(note.foliage_proxy_vtable), PROXY_FOLIAGE_PARAMETERS_SLOT);
-          note.wind_sources = EngineField<std::int32_t>(EngineField<const void*>(scene_info_object, SCENE_INFO_SCENE_FIELD), SCENE_WIND_SOURCE_COUNT_FIELD);
-          if (const auto before = resolve_state.foliage_before_updates.find(proxy); before != resolve_state.foliage_before_updates.end()) {
-            const auto& [updated_proxy, before_update] = *before;
-            note.foliage_updated = before_update.frame == frame;
-          }
-        }
-        if (const auto seen = resolve_state.scene_info_draws.find(marked.scene_info); seen != resolve_state.scene_info_draws.end()) {
-          const auto& [seen_scene_info, draws] = *seen;
-          if (draws.frames[previous_parity] + 1u == frame) {
-            const auto this_pass_bit = static_cast<std::uint16_t>(1u << note.pass);
-            if ((draws.recorded_passes[previous_parity] & this_pass_bit) != 0u) {
-              note.last_render = 2u;
-            } else if (draws.recorded_passes[previous_parity] != 0u) {
-              note.last_render = 1u;
-            } else {
-              note.last_render = 3u;
-            }
-            note.unrecorded_reasons = draws.unrecorded_reasons[previous_parity];
-            note.unrecorded_passes = draws.unrecorded_passes[previous_parity];
-            note.last_occlusion = draws.occlusion[previous_parity];
-          }
-        }
-        // The engine's LastVisibilityChangeTime takes the render's world time (family +0x1C) when the primitive was
-        // relevant in no render within the last frame's delta.
-        if (next_scene_info.view != 0u) {
-          const auto* family = EngineField<const void*>(reinterpret_cast<const void*>(next_scene_info.view), VIEW_FAMILY_FIELD);
-          note.relevant_after_gap = EngineField<float>(reinterpret_cast<const void*>(marked.scene_info), SCENE_INFO_LAST_VISIBILITY_CHANGE_TIME_FIELD) == EngineField<float>(family, FAMILY_WORLD_TIME_FIELD);
-        }
-        ++resolve_state.not_drawn_last_render_notes[note];
-      }
-#endif
-      return std::nullopt;
-    };
-    auto missing_set_mesh = [&]([[maybe_unused]] std::size_t parameter) -> std::optional<std::vector<float>> {
-#ifndef NDEBUG
-      resolve_state.set_mesh_misses_by_parameter[parameter] += (for_draw ? 1u : 0u);
-#endif
-      return missing(4u);
-    };
     // The stage's last material Set on this thread is the draw's: the engine sets a material's parameters before its
     // DrawMesh. Its binding entries in the slot take the values last render's draw of the scene info read; a stage
     // that binds none in the slot needs none.
     const MaterialSetCall& set_call = material_set_calls[stage];
-    if (marked.material == 0u || set_call.proxy != marked.material || set_call.frame != frame) return missing(0u);
+    if (marked.material == 0u || set_call.proxy != marked.material || set_call.frame != frame) return std::nullopt;
     std::vector<float> rebuilt(current.begin(), current.end());
     const MaterialValues* last_values = nullptr;
     for (const auto& [entries_field, scalars] : {std::pair{MATERIAL_SCALAR_ENTRIES_FIELD, true}, std::pair{MATERIAL_VECTOR_ENTRIES_FIELD, false}}) {
@@ -1064,25 +949,13 @@ static bool MaterialHistorySlot(std::size_t stage, UINT slot) {
         // A Set that evaluated into a temporary this render leaves nothing to compare: the draw takes the mask.
         if (last_values == nullptr) {
           last_values = (set_call.values != nullptr ? LastDrawnMaterialValues(marked.scene_info, marked.material, stage, mesh_bracket.pass, set_call) : nullptr);
-#ifndef NDEBUG
-          // The evaluation outcomes close the UnchangedMaterial order.
-          if (for_draw && set_call.values != nullptr && unchanged_material_tried >= UnchangedMaterial::EVALUATED_AT_LAST_TIMES
-              && unchanged_material_tried < UnchangedMaterial::COUNT) {
-            ++resolve_state.evaluated_stages[static_cast<std::size_t>(unchanged_material_tried)];
-          }
-#endif
-          if (last_values == nullptr) return missing(1u);
-#ifndef NDEBUG
-          if (for_draw && last_drawn_proxy_tried != LastDrawnMiss::COUNT) {
-            ++resolve_state.proxy_fallbacks[static_cast<std::size_t>(last_drawn_proxy_tried)];
-          }
-#endif
+          if (last_values == nullptr) return std::nullopt;
         }
         const std::span<const float> last_elements = (scalars ? std::span<const float>(last_values->scalars) : std::span<const float>(last_values->vectors));
         const std::size_t element_float = static_cast<std::size_t>(EngineField<std::uint32_t>(binding, MATERIAL_ENTRY_ELEMENT_FIELD)) * 4u;
         const std::size_t first_float = EngineField<std::uint16_t>(binding, MATERIAL_ENTRY_PARAMETER_FIELD + SHADER_PARAMETER_BYTE_OFFSET_FIELD) / sizeof(float);
         const std::size_t floats = std::min<std::size_t>(EngineField<std::uint16_t>(binding, MATERIAL_ENTRY_PARAMETER_FIELD + SHADER_PARAMETER_BYTE_COUNT_FIELD), 16u) / sizeof(float);
-        if (element_float + floats > last_elements.size() || first_float + floats > rebuilt.size()) return missing(2u);
+        if (element_float + floats > last_elements.size() || first_float + floats > rebuilt.size()) return std::nullopt;
         std::copy_n(last_elements.begin() + static_cast<std::ptrdiff_t>(element_float), floats, rebuilt.begin() + static_cast<std::ptrdiff_t>(first_float));
       }
     }
@@ -1091,13 +964,13 @@ static bool MaterialHistorySlot(std::size_t stage, UINT slot) {
     // this render's bytes, which are last render's while the LocalToWorld is.
     if (marked.scene_info != 0u) {
       const MeshParameterCall& mesh_call = mesh_parameter_calls[stage];
-      if (mesh_call.scene_info != marked.scene_info || mesh_call.frame != frame) return missing(3u);
+      if (mesh_call.scene_info != marked.scene_info || mesh_call.frame != frame) return std::nullopt;
       for (std::size_t parameter = 0u; parameter < MESH_PARAMETER_BYTES.size(); ++parameter) {
         const std::byte* const record = static_cast<const std::byte*>(mesh_call.parameters) + MESH_PARAMETERS_FIELD + (parameter * SHADER_PARAMETER_BYTES);
         const std::uint16_t bytes = std::min(EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_COUNT_FIELD), MESH_PARAMETER_BYTES[parameter]);
         if (bytes == 0u || EngineField<std::uint16_t>(record, SHADER_PARAMETER_BUFFER_INDEX_FIELD) != slot) continue;
         const auto value = resolve_state.mesh_parameter_values.find((static_cast<std::uint64_t>(marked.scene_info) * 8u) + parameter);
-        if (value == resolve_state.mesh_parameter_values.end()) return missing_set_mesh(parameter);
+        if (value == resolve_state.mesh_parameter_values.end()) return std::nullopt;
         const auto& [value_key, values_by_parity] = *value;
         const MeshParameterValue& last_value = values_by_parity[previous_parity];
         const float* last_values = last_value.values.data();
@@ -1105,27 +978,24 @@ static bool MaterialHistorySlot(std::size_t stage, UINT slot) {
         const std::uintptr_t drawn_mesh = (SetUpForDrawnMesh(next_scene_info.mesh) ? next_scene_info.mesh : 0u);
         if (last_value.frame + 1u == frame
             && (parameter != OBJECT_ORIENTATION_PARAMETER || (mesh_bracket.static_element && drawn_mesh != 0u && last_value.mesh == drawn_mesh))) {
-          if (LastRenderHistoryLost() || last_value.agreed_bytes < bytes) return missing_set_mesh(parameter);
+          if (LastRenderHistoryLost() || last_value.agreed_bytes < bytes) return std::nullopt;
         } else {
           const UnrecordedSetMeshValue unrecorded =
               UnrecordedSetMeshParameter(marked.scene_info, (SetUpForDrawnMesh(next_scene_info.mesh) && mesh_bracket.static_element ? next_scene_info.mesh : 0u), parameter,
                                          values_by_parity[frame & 1u], bytes, frame);
-#ifndef NDEBUG
-          resolve_state.set_mesh_fallbacks[static_cast<std::size_t>(unrecorded.reason)] += (for_draw ? 1u : 0u);
-#endif
-          if (unrecorded.values == nullptr) return missing_set_mesh(parameter);
+          if (unrecorded.values == nullptr) return std::nullopt;
           last_values = unrecorded.values;
         }
         const std::size_t first_float = EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_OFFSET_FIELD) / sizeof(float);
         const std::size_t floats = bytes / sizeof(float);
-        if (first_float + floats > rebuilt.size()) return missing(2u);
+        if (first_float + floats > rebuilt.size()) return std::nullopt;
         std::copy_n(last_values, floats, rebuilt.begin() + static_cast<std::ptrdiff_t>(first_float));
       }
       if (stage == 2u) {
         const std::byte* const record = static_cast<const std::byte*>(mesh_call.shader) + DOMAIN_LOCAL_TO_WORLD_PARAMETER_FIELD;
         if (EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_COUNT_FIELD) != 0u && EngineField<std::uint16_t>(record, SHADER_PARAMETER_BUFFER_INDEX_FIELD) == slot) {
           const std::optional<std::array<float, 16>> previous_mesh = PreviousMeshLocalToWorld(marked);
-          if (!previous_mesh.has_value() || *previous_mesh != next_mesh_transform.local_to_world) return missing(5u);
+          if (!previous_mesh.has_value() || *previous_mesh != next_mesh_transform.local_to_world) return std::nullopt;
         }
       }
       // The vertex stage's own parameter after the SetMesh body: the mesh LocalToWorld with its rows 0-2 normalized
@@ -1135,17 +1005,14 @@ static bool MaterialHistorySlot(std::size_t stage, UINT slot) {
         if (const std::uint16_t bytes = std::min<std::uint16_t>(EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_COUNT_FIELD), sizeof(float) * 16u);
             bytes != 0u && EngineField<std::uint16_t>(record, SHADER_PARAMETER_BUFFER_INDEX_FIELD) == slot) {
           std::optional<std::array<float, 16>> previous_mesh = PreviousMeshLocalToWorld(marked);
-          if (!previous_mesh.has_value()) return missing(5u);
+          if (!previous_mesh.has_value()) return std::nullopt;
           normalize_matrix_rows(previous_mesh->data(), *reinterpret_cast<const float*>(game_image + NORMALIZED_LOCAL_TO_WORLD_TOLERANCE_OFFSET));
           const std::size_t first_float = EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_OFFSET_FIELD) / sizeof(float);
-          if (first_float + (bytes / sizeof(float)) > rebuilt.size()) return missing(2u);
+          if (first_float + (bytes / sizeof(float)) > rebuilt.size()) return std::nullopt;
           std::copy_n(previous_mesh->begin(), bytes / sizeof(float), rebuilt.begin() + static_cast<std::ptrdiff_t>(first_float));
         }
       }
     }
-#ifndef NDEBUG
-    resolve_state.rebuild_sources[1] += (for_draw ? 1u : 0u);
-#endif
     return rebuilt;
   }();
   if (!rebuilt_rows.has_value() || !marked.skinned || stage != 0u || slot != next_skinned_draw.transform_slot) return rebuilt_rows;

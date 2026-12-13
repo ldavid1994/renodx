@@ -185,10 +185,7 @@ static void KeepRopeFill(std::uintptr_t render_data, std::uintptr_t leaf_tree_co
 // A render data's end: its fill's record goes with it, so a later render data at its address never reads it.
 static void ForgetRopeFill(std::uintptr_t render_data) {
   const std::unique_lock lock(rope_fills.mutex);
-  [[maybe_unused]] const std::size_t erased = rope_fills.fills.erase(render_data);
-#ifndef NDEBUG
-  rope_fills.ended_fills += static_cast<std::uint32_t>(erased);
-#endif
+  rope_fills.fills.erase(render_data);
 }
 
 // The rope update commands' Executes, __thiscall on the command, ret, returning its size (RRope and RSimpleRope, then
@@ -831,9 +828,6 @@ __declspec(naked) static void __cdecl RopeSegmentLength(const float*, const floa
   if (!marked->rope_rebuild_draw) return nullptr;
   RopeBuild& build = rope_builds.kept[rope_draw_call.build & 1u];
   const RopeBuild& previous = rope_builds.kept[(rope_draw_call.build - 1u) & 1u];
-#ifndef NDEBUG
-  marked->rope_rebuild_class = (build.build == rope_draw_call.build && build.fill.has_value() ? build.fill->rope_class : RopeClass::NONE);
-#endif
   if (build.build != rope_draw_call.build) {
     marked->rope_rebuild_miss = RopeRebuildMiss::OTHER;
   } else if (build.miss.has_value()) {

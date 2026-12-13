@@ -84,28 +84,6 @@ static void ReleaseCapturedConstants(CapturedConstants* captured) {
   }
 }
 
-#ifndef NDEBUG
-// FViewport::Draw's callers in BatmanAC.exe, by return address: the engine tick's draw, LoadMap's draws before and after
-// the map loads, and the other viewport clients' redraw. A player render is counted by the FViewport::Draw call its
-// renderer was built in; the three values after the callers stand for a caller not read, for no FViewport::Draw call and
-// for FViewport::Draw not hooked.
-constexpr std::uint8_t VIEWPORT_DRAW_CALLER_NOT_READ = VIEWPORT_DRAW_RETURN_OFFSETS.size();
-constexpr std::uint8_t OUTSIDE_VIEWPORT_DRAW = VIEWPORT_DRAW_CALLER_NOT_READ + 1u;
-constexpr std::uint8_t VIEWPORT_DRAW_NOT_HOOKED = OUTSIDE_VIEWPORT_DRAW + 1u;
-
-static std::string ViewportDrawCallerName(std::uint8_t caller) {
-  switch (caller) {
-    case VIEWPORT_DRAW_CALLER_NOT_READ:
-      return "a caller not read";
-    case OUTSIDE_VIEWPORT_DRAW:
-      return "outside FViewport::Draw";
-    case VIEWPORT_DRAW_NOT_HOOKED:
-      return "FViewport::Draw not hooked";
-    default:
-      return std::format("0x{:08X}", game_image + VIEWPORT_DRAW_RETURN_OFFSETS[caller]);
-  }
-}
-#endif
 
 struct ResolveState {
   // The composite's copy for soft particles (a render target), the debug view's output (HDR10, created only in builds with
@@ -172,11 +150,6 @@ struct ResolveState {
   // Player renders whose Render returned: the frame. What the render thread records between two player renders carries
   // the frame of the next one.
   std::uint64_t player_render = 0u;
-#ifndef NDEBUG
-  // The current engine tick's player renders and their FViewport::Draw callers, in order.
-  std::uint32_t player_renders_in_tick = 0u;
-  std::vector<std::uint8_t> tick_player_render_callers;
-#endif
   std::uint64_t last_resolve_frame = UINT64_MAX;
   // Last frame that attempted a resolve: one attempt per frame.
   std::uint64_t last_attempt_frame = UINT64_MAX;
@@ -193,346 +166,6 @@ struct ResolveState {
   std::array<std::uint32_t, static_cast<std::size_t>(Skip::COUNT)> skips = {};
   // Skip and shader pairs whose first case the debug log already named.
   std::unordered_set<std::uint64_t> logged_skips;
-  // Debug log: CPU-built draws captured and with last frame's positions.
-  std::uint32_t cpu_built_captures = 0u;
-  std::uint32_t cpu_built_with_history = 0u;
-#ifndef NDEBUG
-  // Debug log: streams and index buffers the engine wrote this frame whose last frame's bytes the replay without a draw's
-  // own last frame could not take (none kept, drawn at another binding, or no copy), by the return address of their last
-  // lock (0: a DYNAMIC buffer without a lock record); a draw's own last frame may still take them.
-  std::map<std::uintptr_t, std::uint32_t> unreplayed_stream_writers;
-  // Debug log: the engine's skinned mesh updates, and those that ran inside a player render, after its first draws may
-  // have read the dynamic data they replace.
-  std::uint64_t skinned_mesh_updates = 0u;
-  std::uint32_t skinned_mesh_updates_in_player_render = 0u;
-  // Debug log: draws of replayed passes binding a DYNAMIC buffer no engine lock wrote, outside the RHI's draws from CPU data
-  // and the sprite, beam, trail and flare factories (whose ring buffers the RHI fills), by vertex shader.
-  std::map<std::uint32_t, std::uint32_t> dynamic_streams_without_writes;
-  // Debug log: tessellated draws that reached capture, the most in one frame, and the shaders of those draws.
-  std::uint32_t tessellated_captures = 0u;
-  std::uint32_t tessellated_frame_captures = 0u;
-  std::uint32_t tessellated_frame_captures_max = 0u;
-  std::unordered_map<std::uint64_t, TessellatedDrawLog> tessellated_draws;
-  std::array<std::uint32_t, static_cast<std::size_t>(HistoryMiss::COUNT)> history_misses = {};
-  // Debug log: constant slots a tessellated draw's velocity copies read that had no engine bytes at its capture, by
-  // (stage, slot, vertex shader); domain shader slot 10 bound with another buffer than the RHI's slot 10 buffer, by vertex
-  // shader; that buffer's byte width at its first capture in the window (0: none seen); the kept bytes against the game's
-  // last upload to the bound buffer, by stage * 16 + slot (equal, differing, no upload recorded); the first differing.
-  std::map<std::tuple<std::size_t, UINT, std::uint32_t>, std::uint32_t> constant_slots_without_engine_bytes;
-  std::map<std::uint32_t, std::uint32_t> other_domain_slot_10_buffers;
-  UINT slot_10_buffer_bytes = 0u;
-  std::map<std::uint32_t, std::array<std::uint32_t, 3>> kept_constants_against_upload;
-  std::vector<std::string> kept_constants_notes;
-  // Draws at the draw against another depth than the frame's first one, which the check before the upscaler tests against.
-  std::uint32_t other_depth_draws = 0u;
-  // Debug log: skinned and moved static draws that streamed out last frame's shape from engine data, tessellated draws
-  // whose last frame's constants were rebuilt from it, and why others found no last frame.
-  std::uint32_t skinned_replays = 0u;
-  std::uint32_t static_replays = 0u;
-  std::uint32_t tessellated_rebuilds = 0u;
-  // Debug log: rope draws in the player's view that streamed out last frame's shape from their cached build, those that
-  // kept the mask, and of those the ones drawing the build their proxy drew last render.
-  std::array<std::uint32_t, 3> rope_draws = {};
-  // Debug log: player-view rope draws of a build their proxy did not draw last render, by class: with motion, then masked
-  // by miss.
-  std::array<std::array<std::uint32_t, static_cast<std::size_t>(RopeRebuildMiss::COUNT) + 1u>, static_cast<std::size_t>(RopeClass::COUNT)> rope_rebuild_draws = {};
-  // Debug log: draws of a re-attach shown nowhere last frame that may keep the camera's motion: tessellated ones on the
-  // player view's depth and those of them masked; those the static routing leaves unrouted (static shader, or no object
-  // transform rows of this frame).
-  struct ReattachShownNowhere {
-    std::uint32_t tessellated = 0u;
-    std::uint32_t tessellated_masked = 0u;
-    std::uint32_t unrouted = 0u;
-  } reattach_shown_nowhere;
-  // Debug log, for non-skinned draws over vertex streams the CPU did not write: those routed by the engine's transform
-  // update or re-attach, as mesh particles, as APEX scene proxy draws and as shader-animated; those left on the camera's motion without either,
-  // with those of them whose proxy LocalToWorld (+0x10) differs from the previous player render's anyway and those whose
-  // element LocalToWorld is not the proxy's, per proxy vtable with the first scene info; those without a scene info.
-  // Each primitive's proxy LocalToWorld as its first such draw of a player render saw it, by the render's parity.
-  struct RigidRouting {
-    struct SeenTransform {
-      std::uint64_t frame = UINT64_MAX;
-      std::array<float, 16> local_to_world = {};
-    };
-    std::uint32_t routed_by_record = 0u;
-    std::uint32_t routed_particles = 0u;
-    std::uint32_t routed_apex = 0u;
-    std::uint32_t routed_animated = 0u;
-    std::uint32_t not_moving = 0u;
-    std::uint32_t without_scene_info = 0u;
-    std::unordered_map<std::uintptr_t, std::array<SeenTransform, 2>> proxy_transforms_seen;
-    std::map<std::uintptr_t, std::pair<std::uint32_t, std::uintptr_t>> changed_without_record;
-    std::map<std::uintptr_t, std::pair<std::uint32_t, std::uintptr_t>> element_not_proxy;
-  } rigid_routing;
-  // Debug log: records the render thread erased at their engine objects' ends: time reads, wind-source lists, drawn pools,
-  // CPU-instanced emitters, drawn material entries, and hashed-key records by the kind of the object that ended.
-  struct EndedRecords {
-    std::uint32_t time_reads = 0u;
-    std::uint32_t wind_source_lists = 0u;
-    std::uint32_t pools = 0u;
-    std::uint32_t instanced_emitters = 0u;
-    std::uint32_t material_entries = 0u;
-    std::array<std::uint32_t, static_cast<std::size_t>(KeyedObject::COUNT)> keyed = {};
-  } ended_records;
-  std::array<std::uint32_t, static_cast<std::size_t>(PreviousMiss::COUNT)> previous_misses = {};
-  std::uint32_t apex_chunk_draws_with_own = 0u;
-  // Depth-writing draws of non-mesh particle vertex factories, by (vertex factory type image offset, vertex shader hash).
-  std::map<std::pair<std::uintptr_t, std::uint32_t>, std::uint32_t> particle_sprite_depth_draws;
-  // Rebuild check: captured draws' values by draw key and frame parity, and the results by stage * 16 + slot (stage 3: a
-  // moved static mesh's object constants).
-  std::unordered_map<std::uint64_t, std::array<DrawConstants, 2>> draw_constants;
-  // Why the material values did not serve: no material Set of the draw's proxy for the stage this render, no values of
-  // last render, a binding entry outside the values or the slot, no material SetMesh of the draw's scene info for the
-  // stage this render, a SetMesh parameter the stage reads without last render's value, or the domain shader's
-  // LocalToWorld-derived parameter of a draw whose LocalToWorld changed since last render.
-  std::array<std::uint32_t, 6> material_history_misses = {};
-#ifndef NDEBUG
-  // The draws' "none of last render" misses, by LastDrawnMiss.
-  std::array<std::uint32_t, static_cast<std::size_t>(LastDrawnMiss::COUNT)> last_drawn_misses = {};
-  // The draws' material values taken from the proxy's last render, by the scene info's LastDrawnMiss they replaced.
-  std::array<std::uint32_t, static_cast<std::size_t>(LastDrawnMiss::COUNT)> proxy_fallbacks = {};
-  std::unordered_map<std::uintptr_t, SceneInfoDraws> scene_info_draws;
-  std::map<NotDrawnLastRenderNote, std::uint32_t> not_drawn_last_render_notes;
-  // Draws' SetMesh parameters without a value of last render, by how they got one or why not.
-  std::array<std::uint32_t, static_cast<std::size_t>(SetMeshFallback::COUNT)> set_mesh_fallbacks = {};
-  // Draws without last render's value of a SetMesh parameter, by parameter (MESH_PARAMETER_BYTES order).
-  std::array<std::uint32_t, 6> set_mesh_misses_by_parameter = {};
-  // Draw stages whose proxy was drawn in no scene info's stage and pass last render, by whether this render's values were
-  // taken or which input may have changed.
-  std::array<std::uint32_t, static_cast<std::size_t>(UnchangedMaterial::COUNT)> unchanged_materials = {};
-  // Draw stages whose bound values differ from last render's draw while every input reads unchanged.
-  std::uint32_t unchanged_material_value_changes = 0u;
-  // Rebuilt draws' stages whose proxy no draw had last render and whose inputs changed only in their times, by the
-  // evaluation at last render's times.
-  std::array<std::uint32_t, static_cast<std::size_t>(UnchangedMaterial::COUNT)> evaluated_stages = {};
-#endif
-  // Material Sets that evaluated into a temporary instead of the proxy's cache, so left no values.
-  std::uint32_t temporary_material_sets = 0u;
-  // Ocean draws in the player render by draw (Waves, Skirt) and OceanMotion.
-  std::array<std::array<std::uint32_t, static_cast<std::size_t>(OceanMotion::COUNT)>, 2> ocean_motions = {};
-  // Slots rebuilt from the primitive's own last frame and from its material's values.
-  std::array<std::uint32_t, 2> rebuild_sources = {};
-  // Mesh draws the history collector passed over: before their view family's view this frame, or in a family without the
-  // player's view last frame either; and those it took from a view with another PreViewTranslation than its family's.
-  std::array<std::uint32_t, 2> history_skips = {};
-  std::uint32_t other_translation_history_draws = 0u;
-  // A view family whose draws the engine's view setup named drew into a render-size depth before the resolve this log
-  // window: its draws, the frames it drew in and those it drew first in; its draws whose view differs from the family's
-  // record (another view of the family) and those the material setup named another family for; its records checked
-  // against the engine's upload of the recording draw's VS b1 that frame, those that differed and the largest upload's
-  // floats (the record holds 24); from the last draw with another view, its vertex shader, whether the engine set up its
-  // material, the VS b1 rows (bits) that differ from the record and its PreViewTranslation; and from the last frame it
-  // drew in, its first draw's vertex shader, PreViewTranslation and first color target.
-  struct ViewFamilyTally {
-    std::uint32_t draws = 0u;
-    std::uint32_t frames = 0u;
-    std::uint32_t first_frames = 0u;
-    std::uint32_t other_view_draws = 0u;
-    std::uint32_t setup_family_mismatches = 0u;
-    std::uint32_t upload_checks = 0u;
-    std::uint32_t upload_mismatches = 0u;
-    std::size_t upload_floats = 0u;
-    std::uint32_t other_view_vertex_shader = 0u;
-    bool other_view_setup = false;
-    std::uint32_t other_view_rows = 0u;
-    std::array<float, 3> other_view_translation = {};
-    std::uint64_t frame = UINT64_MAX;
-    std::uint32_t vertex_shader = 0u;
-    std::array<float, 3> translation = {};
-    D3D11_TEXTURE2D_DESC target = {};
-  };
-  std::map<std::uintptr_t, ViewFamilyTally> view_families;
-  // The last frame a view family was tallied in, which makes the next family the frame's first.
-  std::uint64_t view_family_frame = UINT64_MAX;
-  // Each draw key's occurrences last frame, for the notes on draws without last frame's positions.
-  std::unordered_map<std::uint64_t, std::uint32_t> previous_draw_occurrences;
-  // Notes on shader-animated draws without last frame's positions this log window, kept apart from history_notes' eight.
-  std::uint32_t position_notes = 0u;
-  // Up to eight sample notes per log window on draws without history.
-  std::vector<std::string> history_notes;
-  // Moving draws that marked their mask without motion: tessellated, skinned, moved static, shader-animated, other.
-  std::array<std::uint32_t, 5> masks_without_motion = {};
-  // The same masks by what the draw was: kind, where the mask was drawn, shader, instances, CPU uploads and engine setup.
-  std::unordered_map<std::string, std::uint32_t> mask_notes;
-  std::map<std::uint32_t, RebuildCheck> rebuild_checks;
-  // Shadow replay: its stream-out target, the samples by frame % 3 (read at the start of the player render three renders later) and source,
-  // the tallies by source, and the candidates by source this frame and last: a frame samples, per source, the candidate
-  // whose number is the cursor modulo last frame's count.
-  ID3D11Buffer* shadow_positions = nullptr;
-  std::array<std::array<ShadowSample, SHADOW_SOURCE_NAMES.size()>, 3> shadow_samples = {};
-  std::array<ShadowTally, SHADOW_SOURCE_NAMES.size()> shadow_tallies = {};
-  std::array<std::uint32_t, SHADOW_SOURCE_NAMES.size()> shadow_candidates = {};
-  std::array<std::uint32_t, SHADOW_SOURCE_NAMES.size()> previous_shadow_candidates = {};
-  std::uint32_t shadow_cursor = 0u;
-  // Transform note: the traces by scene info, the counts (TRANSFORM_NOTE_NAMES) and up to four sample notes per log window.
-  std::unordered_map<std::uintptr_t, std::array<TransformTrace, 2>> transform_traces;
-  std::array<std::uint32_t, TRANSFORM_NOTE_NAMES.size()> transform_note = {};
-  std::vector<std::string> transform_samples;
-  // The proxy vtables of the differing draws, with their counts.
-  std::unordered_map<std::uintptr_t, std::uint32_t> transform_proxy_vtables;
-  // Draw bracket, per log window: the render thread's own tickable ticks (no engine tick); ticks by their player renders
-  // (0, 1, more); ticks by how they started (the tick's command, inline without a rendering thread); Renders run inside
-  // BeginRenderingViewFamily; scene renders by kind (player, extra family, capture) and Presents; the engine frame's steps between
-  // consecutive player renders (1, 2, other); DrawMesh brackets by pass, from a return address not in the caller table,
-  // and without a material setup; setups DrawMesh dropped as another element's (material, transform, skinned); D3D draws
-  // in a scene render outside any bracket, and draws drawn into the character targets, by vertex shader; in Debug,
-  // player renders by the FViewport::Draw call their renderer was built in.
-  struct DrawBracketTally {
-    std::uint32_t render_thread_ticks = 0u;
-    std::array<std::uint32_t, 3> ticks_by_player_renders = {};
-    std::array<std::uint32_t, 2> ticks_by_start = {};
-    std::uint32_t renders_inside_view_family_call = 0u;
-    std::array<std::uint32_t, 3> renders = {};
-    std::uint32_t presents = 0u;
-    std::array<std::uint32_t, 3> engine_frame_steps = {};
-    std::array<std::uint32_t, MESH_PASS_NAMES.size()> brackets = {};
-    std::uint32_t unknown_callers = 0u;
-    std::uint32_t without_material = 0u;
-    std::array<std::uint32_t, 3> dropped_setups = {};
-    std::unordered_map<std::uint32_t, std::uint32_t> unbracketed_draws;
-    std::unordered_map<std::uint32_t, std::uint32_t> character_draws;
-#ifndef NDEBUG
-    std::array<std::uint32_t, VIEWPORT_DRAW_NOT_HOOKED + 1u> player_renders_by_viewport_draw = {};
-    // Player renders by their group-6 runner entries (0, 1, more); draws after the fog by their outermost bracket; draws
-    // marked by the brackets against draws after a VS 0x355E3384 draw in the same player render (both, brackets only,
-    // that draw only).
-    std::array<std::uint32_t, 3> player_renders_by_runner_entries = {};
-    std::array<std::uint32_t, AFTER_FOG_BRACKET_NAMES.size()> after_fog_draws = {};
-    std::array<std::uint32_t, 3> after_fog_against_fog_draw = {};
-    // Draws in depth priority groups 2-5: without a material set up for them, whose material's pixel constants read no
-    // time, that read it, and of those drawn again into the effect color.
-    std::array<std::uint32_t, 4> later_group_time_walks = {};
-    // Player renders upscaled and draws replayed, by the upscaler's place (group 1's effect call, group 3's begin, the
-    // group-6 call); group 1's copies at group 2's begin in player renders that entered the upscaler at group 1's effect
-    // call; those renders upscaled at the group-6 call.
-    std::array<std::uint32_t, 3> upscales_by_place = {};
-    std::array<std::uint32_t, 3> replayed_draws_by_place = {};
-    std::uint32_t group_one_copies_after_effect_entry = 0u;
-    std::uint32_t group6_upscales_after_effect_entry = 0u;
-    // Upscaler entries with the scene color surface's render target view bound as a render target, and without;
-    // the prepare pass's scene input slot after binding: the surface's view, none, another view.
-    std::array<std::uint32_t, 2> entries_by_surface_bound = {};
-    std::array<std::uint32_t, 3> prepare_scene_slot = {};
-    // The engine's pixel texture binds: the material's 2D and cube textures by MaterialPixelSet (outside the twins'
-    // window, with the twins, of an unbiased material), then biased binds of a sampler without a twin; every other bind.
-    std::array<std::uint32_t, 4> material_texture_binds = {};
-    std::uint32_t other_pixel_texture_binds = 0u;
-    // Player renders with group 1's copies; their replayed draws given the depth copy, keeping their own depth view (not a
-    // view of the engine's depth texture), and without a depth view.
-    std::uint32_t group_one_copies = 0u;
-    std::array<std::uint32_t, 3> replayed_depth_views = {};
-    // Upscales that read the scene depth copied at group 3's begin; upscales whose view family's show flags have bit
-    // 0x800000 (the base pass then writes no depth); group 1's Translucency calls in player renders with a view whose
-    // translucency prepass list (+0x7CC) or post-translucency depth list (+0x7D8) holds primitives, and their summed counts.
-    std::uint32_t group_three_depth_upscales = 0u;
-    std::uint32_t upscales_without_base_pass_depth = 0u;
-    std::array<std::uint32_t, 2> translucency_depth_list_calls = {};
-    std::array<std::uint32_t, 2> translucency_depth_list_primitives = {};
-    // Museum glass translucency DrawDynamicMesh calls, those of a primitive moved this frame, material chains cut at
-    // MAX_FORWARDING_PROXIES links; its draws drawn into the glass depth with depth test less, less or equal; its draws
-    // without a glass depth: another depth test, a geometry or hull shader bound, no glass depth shader for the vertex
-    // shader's position register, after the upscale attempt or without a resolve at the previous player render.
-    std::array<std::uint32_t, 9> museum_glass = {};
-#endif
-  } draw_bracket;
-#ifndef NDEBUG
-  std::uint32_t runner_entries_in_render = 0u;
-  // The player render of the last draw of the fog's vertex shader.
-  std::uint64_t fog_draw_render = UINT64_MAX;
-#endif
-  // The engine frame of the player's last render.
-  std::optional<std::uint32_t> player_engine_frame;
-  // Captured draws whose draw key came before in the frame; of those that reached a history decision, with their own last
-  // frame and without.
-  struct RepeatedKeyDraws {
-    std::uint32_t all = 0u;
-    std::uint32_t with_own = 0u;
-    std::uint32_t without_own = 0u;
-  } repeated_key_draws;
-#ifndef NDEBUG
-  // Each draw key without the mesh element's vertex factory (+0x84), this frame and last.
-  std::unordered_set<std::uint64_t> factory_free_keys;
-  std::unordered_set<std::uint64_t> previous_factory_free_keys;
-  // Captured draws per log window, by path (instanced pool, per-particle mesh emitter, other) and DrawMesh pass: those
-  // whose draw key was not drawn last frame, and of those, those whose key without the vertex factory was.
-  struct KeyContinuity {
-    std::array<std::array<std::uint32_t, static_cast<std::size_t>(MeshPass::COUNT)>, 3> new_keys = {};
-    std::array<std::array<std::uint32_t, static_cast<std::size_t>(MeshPass::COUNT)>, 3> factory_only = {};
-  } key_continuity;
-  // The key parts of each pool's draws, this frame and last, by the pool.
-  std::unordered_map<std::uintptr_t, std::vector<DrawKeyParts>> pool_key_parts;
-  std::unordered_map<std::uintptr_t, std::vector<DrawKeyParts>> previous_pool_key_parts;
-  // Pool draws per log window whose key was not drawn last frame: their pool not drawn last frame, compared with the
-  // closest of last frame's draws of their pool, and per key part, those compared that differ in it.
-  struct PoolKeyChanges {
-    std::uint32_t pool_not_drawn = 0u;
-    std::uint32_t compared = 0u;
-    std::array<std::uint32_t, std::tuple_size_v<DrawKeyParts>> parts = {};
-  } pool_key_changes;
-#endif
-  // Mesh particle draws per log window: by the emitter's per-particle loop, those whose draw key came before in the frame,
-  // and by the emitter's other renderers. Instanced draws, counted at every draw: without the pool's record, without last
-  // frame's records paired (the pool not drawn last frame, or its update or pairing not kept); of a pool's captured draws: without a bound stream of the engine's
-  // instance buffer or with a draw count other than the engine's; by their vertex shader's instanced translation
-  // parameter: none kept, one kept, of those conflicting, size 0, the RHI copy too short for it, and the RHI copy at its
-  // offset not the view's PreViewTranslation plus the emitter's ZOffset; and of their instances, those replayed from last frame's records and those excluded (no record
-  // of the same particle last frame).
-  struct ParticleDraws {
-    std::uint32_t per_particle = 0u;
-    std::uint32_t repeated_key = 0u;
-    std::uint32_t instanced = 0u;
-    std::uint32_t instanced_without_pool = 0u;
-    std::uint32_t instanced_without_last_frame = 0u;
-    std::uint32_t instanced_without_stream = 0u;
-    std::uint32_t instanced_without_parameter = 0u;
-    std::uint32_t instanced_with_parameter = 0u;
-    std::uint32_t instanced_conflicting_parameter = 0u;
-    std::uint32_t instanced_unwritten_parameter = 0u;
-    std::uint32_t instanced_unreadable_translation = 0u;
-    std::uint32_t instanced_other_translation = 0u;
-    std::uint32_t instances = 0u;
-    std::uint32_t instances_replayed = 0u;
-    std::uint32_t instances_excluded = 0u;
-    // Instanced captures of a pool whose draw key came before in the frame; at the pairing of a pool's instances with last
-    // frame's records, those whose id was added after last frame's update and those whose id is held twice in either
-    // update; one note on a draw whose translation is not the view's translation plus ZOffset; the instanced translation
-    // parameter (slot, byte offset, size, conflicting) each vertex shader of those draws was first drawn with.
-    std::uint32_t instanced_repeated_key = 0u;
-    std::uint32_t instances_added_since = 0u;
-    std::uint32_t instances_repeated_id = 0u;
-    std::uint32_t cpu_instanced = 0u;
-    std::uint32_t cpu_instanced_without_last_frame = 0u;
-    std::uint32_t cpu_instanced_without_stream = 0u;
-    std::uint32_t cpu_instanced_without_parameter = 0u;
-    std::uint32_t cpu_instanced_other_translation = 0u;
-    std::uint32_t cpu_instances = 0u;
-    std::uint32_t cpu_instances_replayed = 0u;
-    std::uint32_t cpu_instances_excluded = 0u;
-    std::uint32_t cpu_instances_repeated_key = 0u;
-    // Depth-writing draws of the sprite vertex factory, those whose quads' particles were named (the fill's slots and the
-    // emitter data's record), those replayed from last render's quads, and their quads replayed and excluded.
-    std::uint32_t sprite_depth_draws = 0u;
-    std::uint32_t sprite_depth_draws_named = 0u;
-    std::uint32_t sprite_draws_replayed = 0u;
-    std::uint32_t sprite_quads_replayed = 0u;
-    std::uint32_t sprite_quads_excluded = 0u;
-    std::string translation_sample;
-    std::map<std::uint32_t, std::array<std::uint16_t, 4>> translation_parameters;
-    std::uint32_t other_path = 0u;
-    // Mesh emitter Renders without the add-on's Init record of their emitter data: no Init (no mesh), or the record could
-    // not be kept.
-    std::uint32_t renders_without_init_record = 0u;
-  } particle_draws;
-  // APEX draws over a bone buffer the game thread writes: the write count each palette array had at its last draw, and
-  // per log window those draws, those written since their last draw, and of those, with their own last frame and without.
-  std::unordered_map<std::uintptr_t, std::uint32_t> apex_seen_writes;
-  struct ApexOffThreadDraws {
-    std::uint32_t over = 0u;
-    std::uint32_t written = 0u;
-    std::uint32_t with_own = 0u;
-    std::uint32_t without_own = 0u;
-  } apex_off_thread_draws;
-#endif
   std::uint32_t recorded_particle_draws = 0u;
   // Per-object motion of skinned draws: previous minus current NDC, cleared to CHARACTER_MOTION_UNKNOWN.
   ID3D11Texture2D* character_motion = nullptr;
@@ -687,10 +320,6 @@ struct ResolveState {
   std::unordered_map<std::uint64_t, ID3D11InputLayout*> velocity_input_layouts;
   // The velocity copies of a tessellated draw's vertex, hull and domain shaders, by the three shaders' hashes.
   std::unordered_map<std::uint64_t, VelocityPipeline> velocity_pipelines;
-#ifndef NDEBUG
-  // How often each draw key was seen this frame; a draw whose key repeats gets no last frame.
-  std::unordered_map<std::uint64_t, std::uint32_t> draw_occurrences;
-#endif
   // Engine-written vertex buffers' kept bytes as uploaded for replays, by the game's buffer, until it is destroyed.
   std::unordered_map<std::uint64_t, ReplayedStream> replayed_streams;
   // Each constant buffer's last whole upload, by handle, until the buffer is destroyed.
@@ -817,28 +446,8 @@ static renodx::utils::data::ParallelFlatHashMap<std::uintptr_t, WrittenJitter, s
 static renodx::utils::data::ParallelFlatHashMap<std::uintptr_t, ProxyTransform, std::shared_mutex> removed_component_transforms;
 static ResolveState resolve_state;
 
-#ifndef NDEBUG
-// This player render's slot of a scene info's record, emptied at its first use in the render. Throws std::bad_alloc.
-static SceneInfoDraws& SceneInfoDrawsThisRender(std::uintptr_t scene_info) {
-  const std::uint64_t frame = resolve_state.player_render;
-  const std::size_t slot = frame & 1u;
-  SceneInfoDraws& draws = resolve_state.scene_info_draws[scene_info];
-  if (draws.frames[slot] != frame) {
-    draws.frames[slot] = frame;
-    draws.occlusion[slot] = OcclusionResult::NOT_TESTED;
-    draws.recorded_passes[slot] = 0u;
-    draws.unrecorded_passes[slot] = 0u;
-    draws.unrecorded_reasons[slot] = 0u;
-  }
-  return draws;
-}
-#endif
 // By ID3D11VertexShader, from the Set hook (render thread) until the shader is destroyed.
 static renodx::utils::data::ParallelFlatHashMap<std::uintptr_t, InstancedTranslationParameter, std::shared_mutex> instanced_translation_parameters;
-#ifndef NDEBUG
-// Entries a Set marked conflicting, per log window.
-static std::atomic<std::uint32_t> instanced_translation_conflicts = 0u;
-#endif
 // The vertex and index buffers the engine's RHI locked for writing, by D3D buffer, from any thread, until destroyed.
 static renodx::utils::data::ParallelFlatHashMap<std::uintptr_t, EngineWrittenBuffer, std::shared_mutex> engine_written;
 // The last identifier given to a record of engine_written.
@@ -894,18 +503,6 @@ struct SharedPlayerRender {
   std::uint64_t value = 0u;
 };
 static SharedPlayerRender shared_player_render;
-#ifndef NDEBUG
-// APEX Clothing's game-thread update writes poses into bone buffers the render thread draws from (Debug): the writes by
-// palette array (bone buffer + 4), and this log window's writes with the last one's bones.
-struct ApexOffThreadWrites {
-  std::shared_mutex mutex;
-  std::unordered_map<std::uintptr_t, std::uint32_t> writes;
-  std::uint32_t window_writes = 0u;
-  std::uint32_t last_first = 0u;
-  std::uint32_t last_count = 0u;
-};
-static ApexOffThreadWrites apex_off_thread_writes;
-#endif
 // A vertex declaration's input as the declaration's constructor reads it, one element per value: equal layouts make equal
 // declarations.
 struct VertexLayout {
@@ -923,15 +520,6 @@ struct VertexLayoutHash {
   }
 };
 using RhiReferenceFunction = void(__thiscall*)(void*, std::uintptr_t);
-#ifndef NDEBUG
-struct SharedShaderStateCounts {
-  std::uint32_t declarations_shared = 0u;
-  std::uint32_t declarations_kept = 0u;
-  std::uint32_t declarations_changed = 0u;
-  std::uint32_t states_held = 0u;
-  std::uint32_t states_ended = 0u;
-};
-#endif
 // One vertex declaration kept per layout and handed out again, and each bound shader state built from one held until its
 // vertex shader ends (the cache key names that object, which the state does not keep alive): new declarations every frame
 // otherwise make the states miss the cache and create their input layouts again. Counts change on the render thread only.
@@ -948,10 +536,6 @@ struct SharedShaderStates {
   std::unordered_map<std::uintptr_t, std::vector<std::uintptr_t>> held_states_by_vertex_shader;
   // Held states whose vertex shader ended, released on the render thread before the cache's next lookup.
   std::vector<std::uintptr_t> ended_states;
-#ifndef NDEBUG
-  std::unordered_map<std::uintptr_t, std::uint64_t> kept_contents;
-  SharedShaderStateCounts window;
-#endif
 };
 static SharedShaderStates shared_shader_states;
 // An engine object's end seen on another thread than the render thread's records of it, with the player render then: the
@@ -986,11 +570,6 @@ struct MeshParticles {
   std::unordered_map<std::uintptr_t, EmitterData> emitter_datas;
   std::vector<EndedObject> ended_pools;
   std::vector<EndedObject> ended_instances;
-#ifndef NDEBUG
-  // Per log window: slot adds whose id a live slot of the pool held; updates that moved the pool's slots or count.
-  std::uint32_t ids_added_while_live = 0u;
-  std::uint32_t updates_moving_slots = 0u;
-#endif
 };
 static MeshParticles mesh_particles;
 // FMaterials, material render proxies, GPU-skin mesh objects and render resources whose end ran, on the game thread or a
@@ -1012,10 +591,6 @@ static EndedObjects ended_objects;
 struct ViewStateViews {
   std::shared_mutex mutex;
   std::unordered_map<std::uintptr_t, std::array<FamilyView, 2>> views;
-#ifndef NDEBUG
-  // Records erased at their view state's end, per log window.
-  std::uint32_t ended = 0u;
-#endif
 };
 static ViewStateViews view_state_views;
 // Rope fills, made on the game thread, by the render data each built until a rebuild of it takes the record on the
@@ -1028,10 +603,6 @@ struct RopeFills {
   std::unordered_map<std::uintptr_t, RopeFill> fills;
   std::unordered_map<std::uintptr_t, std::uint64_t> freed;
   std::unordered_map<std::uintptr_t, std::uint64_t> restructured;
-#ifndef NDEBUG
-  // Fills erased at their render data's end, per log window.
-  std::uint32_t ended_fills = 0u;
-#endif
 };
 static RopeFills rope_fills;
 // NVSDK_NGX_DLSS_Hint_Render_Preset value: 0 default, 10 J, 11 K, 12 L, 13 M. K keeps thin geometry steady but averages
@@ -1216,12 +787,6 @@ struct SemanticNames {
   std::unordered_map<std::string, std::string, Hash, std::equal_to<>> previous_names;
 };
 static SemanticNames semantic_names;
-#ifndef NDEBUG
-// 1 binds the game's samplers before the resolve too (their LOD), to tell bias shimmer from geometry aliasing.
-static float texture_lod_bias_test = 0.f;
-// 1 draws snow, rain and the menu dirt overlay where the game draws them instead of holding them back for the replay.
-static float particle_replay_test = 0.f;
-#endif
 
 // Failures the upscaler keeps running through, with less: each message is logged once per session.
 struct LoggedWarnings {

@@ -484,11 +484,6 @@ static std::array<std::atomic<bool>, 2> unplaced_renders_logged = {};
 // ResetDeferredUpdatesAndTickTickables command FEngineLoop::Tick queues before anything else of the tick, which calls it;
 // without a rendering thread the tick calls it inline. The rendering thread's loop also calls it while it
 // waits for the game thread: those calls start no tick.
-#ifndef NDEBUG
-using TickRenderingTickablesFunction = void(__cdecl*)();
-static TickRenderingTickablesFunction tick_rendering_tickables_trampoline = nullptr;
-static std::atomic<bool> other_tick_call_logged = false;
-#endif
 
 // The DrawMesh call in progress on this thread: the mesh element it draws (0: none), its drawing policy's material and
 // vertex factory type, and its pass, from its caller (none for a caller not in DRAW_MESH_CALLERS). Every D3D draw inside it is that element's.
@@ -566,24 +561,8 @@ static void __fastcall OnDrawMesh(void* policy, void*, void* mesh) {
   for (std::size_t kind = 0u; kind < setup_meshes.size(); ++kind) {
     std::uintptr_t& setup_mesh = *setup_meshes[kind];
     if (setup_mesh == 0u || (known_caller && setup_mesh == mesh_bracket.mesh)) continue;
-#ifndef NDEBUG
-    if (render_bracket.render != SceneRender::NONE && setup_mesh != mesh_bracket.mesh) {
-      ++resolve_state.draw_bracket.dropped_setups[kind];
-    }
-#endif
     setup_mesh = 0u;
   }
-#ifndef NDEBUG
-  if (render_bracket.render != SceneRender::NONE) {
-    ResolveState::DrawBracketTally& tally = resolve_state.draw_bracket;
-    if (known_caller) {
-      ++tally.brackets[static_cast<std::size_t>(caller->pass)];
-      tally.without_material += (SetUpForDrawnMesh(next_scene_info.mesh) ? 0u : 1u);
-    } else {
-      ++tally.unknown_callers;
-    }
-  }
-#endif
   draw_mesh_trampoline(policy, mesh);
   // Each setup serves one DrawMesh: a later element at the same address starts without one.
   next_scene_info = {};
@@ -601,26 +580,11 @@ static void __fastcall OnDrawMesh(void* policy, void*, void* mesh) {
 using UpdatePrimitiveTransformFunction = void(__thiscall*)(void*);
 static UpdatePrimitiveTransformFunction update_primitive_transform_trampoline = nullptr;
 
-#ifndef NDEBUG
-// The transform note's trace of a scene info this frame, emptied when it last held another frame.
-static TransformTrace& FrameTransformTrace(std::uintptr_t scene_info) {
-  TransformTrace& trace = resolve_state.transform_traces[scene_info][resolve_state.player_render & 1u];
-  if (trace.frame != resolve_state.player_render) {
-    trace = {.frame = resolve_state.player_render};
-  }
-  return trace;
-}
-#endif
 
 static void __fastcall OnUpdatePrimitiveTransform(void* command, void*) {
   RunAtBoundary("out of memory in the transform update hook", [&]() {
     if (aa_resolving.load()) {
       const auto scene_info = EngineField<std::uintptr_t>(command, TRANSFORM_COMMAND_SCENE_INFO_FIELD);
-#ifndef NDEBUG
-      TransformTrace& trace = FrameTransformTrace(scene_info);
-      ++trace.updates;
-      trace.updates_after_draw += (trace.drawn_frame == resolve_state.player_render ? 1u : 0u);
-#endif
       ProxyTransform& transform = resolve_state.proxy_transforms[scene_info];
       // A second update in one frame keeps the LocalToWorld and bounds last frame showed; the hook runs before the update
       // copies new bounds.
@@ -807,9 +771,6 @@ static void __fastcall OnDestroyViewState(void* view_state, void*) {
   {
     const std::unique_lock lock(view_state_views.mutex);
     ended = view_state_views.views.extract(reinterpret_cast<std::uintptr_t>(view_state));
-#ifndef NDEBUG
-    view_state_views.ended += (ended.empty() ? 0u : 1u);
-#endif
   }
   if (!ended.empty()) {
     ReleaseViewStateViews(&ended.mapped());

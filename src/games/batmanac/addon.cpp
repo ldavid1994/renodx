@@ -31,9 +31,6 @@
 #include "./shared.h"
 #include "./upscaling/upscaling.hpp"
 
-#ifndef NDEBUG
-#include "./clamp_census.hpp"
-#endif
 
 namespace {
 
@@ -696,26 +693,6 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .labels = {"Off", "Motion Vectors", "Character Motion", "Raw Motion", "Warp Error", "Tracked Motion", "Dynamic Objects", "Upscaler Gets Tracked Motion", "Upscaler Depth"},
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f; },
         });
-        settings.push_back(new renodx::utils::settings::Setting{
-            .key = "TextureLODBiasTest",
-            .binding = &batmanac::upscaling::texture_lod_bias_test,
-            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-            .default_value = 0.f,
-            .label = "Texture LOD Bias (test)",
-            .section = "Anti-Aliasing",
-            .labels = {"-1", "0"},
-            .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f; },
-        });
-        settings.push_back(new renodx::utils::settings::Setting{
-            .key = "ParticleReplayTest",
-            .binding = &batmanac::upscaling::particle_replay_test,
-            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-            .default_value = 0.f,
-            .label = "Snow and Rain (test)",
-            .section = "Anti-Aliasing",
-            .labels = {"Replayed", "In Place"},
-            .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f; },
-        });
 #endif
 
         initialized = true;
@@ -732,9 +709,6 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 
   renodx::utils::settings::Use(fdw_reason, &settings, &OnPresetOff);
   renodx::mods::swapchain::Use(fdw_reason, &shader_injection);
-#ifndef NDEBUG
-  batmanac::clamp_census::Use(fdw_reason, &custom_shaders);
-#endif
   renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
   batmanac::upscaling::Use(fdw_reason, &shader_injection);
 

@@ -66,9 +66,6 @@ static void ReleaseTwinBindings() {
 [[nodiscard]] static bool BindsBiasedSamplers() {
   if (aa_enabled == 0.f || !aa_resolving.load() || render_bracket.render == SceneRender::NONE
       || resolve_state.last_attempt_frame == resolve_state.player_render) return false;
-#ifndef NDEBUG
-  if (texture_lod_bias_test != 0.f) return false;
-#endif
   return true;
 }
 
@@ -123,9 +120,6 @@ static std::atomic<bool> forwarding_chain_logged = false;
     proxy = get_render_proxy(parent, EngineField<std::uint32_t>(material.instance_proxy, MATERIAL_INSTANCE_SELECTED_FIELD),
                              EngineField<std::uint32_t>(material.instance_proxy, MATERIAL_INSTANCE_HOVERED_FIELD));
   }
-#ifndef NDEBUG
-  ++resolve_state.draw_bracket.museum_glass[2];
-#endif
   if (!forwarding_chain_logged.exchange(true)) {
     RunAtBoundary("out of memory in the material chain walk", [&]() {
       reshade::log::message(reshade::log::level::warning,
@@ -158,14 +152,6 @@ static std::uintptr_t __fastcall OnSetPixelTexture(void* rhi, void* edx, void* s
                                                    void* mip_bias, void* largest_mip, void* smallest_mip, void* force_linear_min_filter) {
   const std::uint32_t return_offset = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - game_image);
   const bool material_texture = std::ranges::find(MATERIAL_TEXTURE_BIND_RETURN_OFFSETS, return_offset) != MATERIAL_TEXTURE_BIND_RETURN_OFFSETS.end();
-#ifndef NDEBUG
-  // Biased binds are counted where OnPushDescriptors finds their twin, or not.
-  if (!material_texture) {
-    ++resolve_state.draw_bracket.other_pixel_texture_binds;
-  } else if (material_pixel_set != MaterialPixelSet::BIASED) {
-    ++resolve_state.draw_bracket.material_texture_binds[static_cast<std::size_t>(material_pixel_set)];
-  }
-#endif
   binding_biased_material_texture = material_texture && material_pixel_set == MaterialPixelSet::BIASED;
   const std::uintptr_t result = set_pixel_texture_trampoline(rhi, edx, shader, texture_index, sampler_index, sampler, texture, mip_bias, largest_mip, smallest_mip,
                                                              force_linear_min_filter);
@@ -267,11 +253,6 @@ static void OnPushDescriptors(
       }
     }
   }
-#ifndef NDEBUG
-  if (binding_biased_material_texture) {
-    ++resolve_state.draw_bracket.material_texture_binds[(replaced ? static_cast<std::size_t>(MaterialPixelSet::BIASED) : 3u)];
-  }
-#endif
   if (!replaced) return;
   reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->PSSetSamplers(first_slot, update.count, bound.data());
   for (ID3D11SamplerState* twin_sampler : referenced_twins) {

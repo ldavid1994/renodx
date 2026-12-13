@@ -65,9 +65,6 @@ static std::uintptr_t MorphBufferKey(const void* mesh_object, std::int32_t lod) 
 }
 
 static void __fastcall OnUpdateSkinnedMesh(void* mesh_object, void*, void* dynamic_data) {
-#ifndef NDEBUG
-  ++resolve_state.skinned_mesh_updates;
-#endif
   RunAtBoundary("out of memory in the skinned mesh update hook", [&]() {
     // Before the engine's first update of the mesh object this frame, the pose it showed until now.
     if (aa_resolving.load()) {
@@ -197,15 +194,6 @@ static void __fastcall OnWriteApexBones(void* bone_buffer, void*, std::uint32_t 
       if (render_thread) {
         KeepReplacedPalette(static_cast<const std::byte*>(bone_buffer) + APEX_BONE_BUFFER_ARRAY_FIELD);
       }
-#ifndef NDEBUG
-      if (!render_thread) {
-        const std::unique_lock lock(apex_off_thread_writes.mutex);
-        ++apex_off_thread_writes.writes[reinterpret_cast<std::uintptr_t>(bone_buffer) + APEX_BONE_BUFFER_ARRAY_FIELD];
-        ++apex_off_thread_writes.window_writes;
-        apex_off_thread_writes.last_first = first;
-        apex_off_thread_writes.last_count = count;
-      }
-#endif
     }
   });
   write_apex_bones_trampoline(bone_buffer, semantic, source, stride, first, count);
