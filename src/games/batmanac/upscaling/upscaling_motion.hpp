@@ -755,33 +755,6 @@ struct RecordedMotion {
     context->SOGetTargets(D3D11_SO_BUFFER_SLOT_COUNT, saved_stream_out.data());
     constexpr UINT STREAM_OUT_OFFSET = 0u;
     context->GSSetShader(marked.stream_out_shader, nullptr, 0u);
-    // Streams out last frame's shape from engine data into target: last frame's view at b1, the rebuilt material
-    // constants, last frame's palette (b3) or object constants (b7), over the replayed streams.
-    auto replay_previous = [&](ID3D11Buffer* const* target) {
-      std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS> previous_constants = bindings->current_constants;
-      for (UINT slot = 0u; slot < VERTEX_CONSTANT_SLOTS; ++slot) {
-        previous_constants[slot] = (bindings->replayed_material_constants[slot] != nullptr ? bindings->replayed_material_constants[slot] : previous_constants[slot]);
-      }
-      previous_constants[1] = bindings->previous_view->view;
-      if (marked.skinned) {
-        previous_constants[3] = resolve_state.previous_palette;
-      } else if (marked.reads_object_transform) {
-        previous_constants[7] = resolve_state.previous_object_transform;
-      }
-      context->VSSetConstantBuffers(0u, VERTEX_CONSTANT_SLOTS, previous_constants.data());
-      auto bind_streams = [&](const std::array<ID3D11Buffer*, CAPTURED_VERTEX_BUFFER_SLOTS>& streams) {
-        for (UINT slot = 0u; slot < CAPTURED_VERTEX_BUFFER_SLOTS; ++slot) {
-          if (bindings->replayed_streams[slot] != bindings->current_vertex_buffers[slot]) {
-            context->IASetVertexBuffers(slot, 1u, &streams[slot], &bindings->vertex_strides[slot], &bindings->vertex_offsets[slot]);
-          }
-        }
-      };
-      bind_streams(bindings->replayed_streams);
-      context->SOSetTargets(1u, target, &STREAM_OUT_OFFSET);
-      IssueDraw(context, draw);
-      bind_streams(bindings->current_vertex_buffers);
-      context->VSSetConstantBuffers(0u, VERTEX_CONSTANT_SLOTS, bindings->current_constants.data());
-    };
     if (bindings->replays_previous) {
       // Into the buffer that becomes last frame's once this frame's positions are in.
       ID3D11Buffer** replayed_positions = &bindings->captured->positions[bindings->captured->latest_positions];
@@ -801,7 +774,31 @@ struct RecordedMotion {
         }
       }
       if (*replayed_positions != nullptr) {
-        replay_previous(replayed_positions);
+        // Streams out last frame's shape from engine data into the kept buffer: last frame's view at b1, the rebuilt
+        // material constants, last frame's palette (b3) or object constants (b7), over the replayed streams.
+        std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS> previous_constants = bindings->current_constants;
+        for (UINT slot = 0u; slot < VERTEX_CONSTANT_SLOTS; ++slot) {
+          previous_constants[slot] = (bindings->replayed_material_constants[slot] != nullptr ? bindings->replayed_material_constants[slot] : previous_constants[slot]);
+        }
+        previous_constants[1] = bindings->previous_view->view;
+        if (marked.skinned) {
+          previous_constants[3] = resolve_state.previous_palette;
+        } else if (marked.reads_object_transform) {
+          previous_constants[7] = resolve_state.previous_object_transform;
+        }
+        context->VSSetConstantBuffers(0u, VERTEX_CONSTANT_SLOTS, previous_constants.data());
+        auto bind_streams = [&](const std::array<ID3D11Buffer*, CAPTURED_VERTEX_BUFFER_SLOTS>& streams) {
+          for (UINT slot = 0u; slot < CAPTURED_VERTEX_BUFFER_SLOTS; ++slot) {
+            if (bindings->replayed_streams[slot] != bindings->current_vertex_buffers[slot]) {
+              context->IASetVertexBuffers(slot, 1u, &streams[slot], &bindings->vertex_strides[slot], &bindings->vertex_offsets[slot]);
+            }
+          }
+        };
+        bind_streams(bindings->replayed_streams);
+        context->SOSetTargets(1u, replayed_positions, &STREAM_OUT_OFFSET);
+        IssueDraw(context, draw);
+        bind_streams(bindings->current_vertex_buffers);
+        context->VSSetConstantBuffers(0u, VERTEX_CONSTANT_SLOTS, bindings->current_constants.data());
         bindings->has_previous = true;
       }
     }
@@ -919,8 +916,11 @@ struct RecordedMotion {
   }
   // A mesh particle's LocalToWorld as the engine's vertex factory uploaded it, in the view whose records the replays read
   // (the player's family's, with its PreViewTranslation).
-  if (SetUpForDrawnMesh(next_mesh_transform.mesh) && next_scene_info.scene_info != 0u && IsPlayerViewDraw() && HasFamilyTranslation()) {
-    if (marked.particle_setup) {
+  if (SetUpForDrawnMesh(next_mesh_transform.mesh) && next_scene_info.scene_info != 0u && IsPlayerViewDraw()) {
+    // Only when the draw's view also has its family's recorded PreViewTranslation: its view buffers are then the ones a
+    // rebuild pairs with the family's recorded views and translation.
+    const std::array<FamilyView, 2>* const view_state_records = DrawViewStateViews();
+    if (view_state_records != nullptr && engine_view.translation == (*view_state_records)[resolve_state.player_render & 1u].translation && marked.particle_setup) {
       const auto [drawn_entry, drawn_added] = resolve_state.particle_transforms.try_emplace(marked.particle_slot);
       auto& [slot_key, drawn] = *drawn_entry;
       if (drawn_added) {
@@ -1337,7 +1337,10 @@ struct RecordedMotion {
                                     static_cast<std::uint64_t>(EngineField<std::uint32_t>(element, MESH_ELEMENT_FIRST_INDEX_FIELD)), static_cast<std::uint64_t>(EngineField<std::uint32_t>(element, MESH_ELEMENT_PRIMITIVE_COUNT_FIELD)),
                                     static_cast<std::uint64_t>(*mesh_bracket.pass), static_cast<std::uint64_t>(*mesh_bracket.back_face),
                                     ((marked.pool_instanced || marked.sprite_quads) ? 0u : vertex_factory)};
-    const std::uint64_t draw_key = BuildDrawKey(key_parts);
+    std::uint64_t draw_key = FNV1A_OFFSET_BASIS;
+    for (std::uint64_t value : key_parts) {
+      draw_key = Fnv1a(draw_key, value);
+    }
     if (!marked.draws_depth) {
       release_draw_state();
       CountSkip(Skip::NO_DEPTH_WRITES, marked.vertex_shader);
@@ -1557,9 +1560,9 @@ struct RecordedMotion {
       *fold = multiply(*current_inverse, affine_of(*previous_local_to_world));
       return std::nullopt;
     };
-    // The draw's object constants (VS b7) as the game uploaded them whole into the bound buffer, with last frame's
-    // LocalToWorld rows (0-3) in place of this frame's, into rows; why there are none, else none.
-    auto previous_object_rows = [&](std::vector<float>* rows) -> std::optional<PreviousMiss> {
+    // Uploads the draw's object constants (VS b7) as the game uploaded them whole into the bound buffer, with last frame's
+    // LocalToWorld rows (0-3) in place of this frame's, into the add-on's object constants; why it could not, else none.
+    auto upload_previous_object_transform = [&]() -> std::optional<PreviousMiss> {
       ID3D11Buffer* const object_constants = bindings.current_constants[7];
       const std::optional<std::array<float, 16>> previous_local_to_world = previous_uploaded_local_to_world();
       if (!previous_local_to_world.has_value()) return (previous_translation == nullptr ? PreviousMiss::NO_VIEW_TRANSLATION : PreviousMiss::NO_LAST_TRANSFORM);
@@ -1571,51 +1574,46 @@ struct RecordedMotion {
       object_constants->GetDesc(&object_desc);
       // Only an upload of the whole buffer holds every value the shader reads.
       if (uploaded_rows.values.size() * sizeof(float) != object_desc.ByteWidth || uploaded_rows.values.size() % 4u != 0u) return PreviousMiss::NO_OBJECT_TRANSFORM;
-      *rows = uploaded_rows.values;
-      std::copy(previous_local_to_world->begin(), previous_local_to_world->end(), rows->begin());
+      std::vector<float> rows = uploaded_rows.values;
+      std::copy(previous_local_to_world->begin(), previous_local_to_world->end(), rows.begin());
       // The local vertex factory's determinant sign and WorldToLocal, from last frame's LocalToWorld as the engine computes
       // them; the other factories' draws keep this frame's rows.
-      if (marked.particle_setup || !marked.mesh_transform_setup || next_mesh_transform.local_parameters == nullptr) return std::nullopt;
-      const std::optional<std::array<float, 16>> previous_mesh = PreviousMeshLocalToWorld(marked);
-      if (!previous_mesh.has_value()) return PreviousMiss::NO_LAST_TRANSFORM;
-      const auto* local_parameters = static_cast<const std::byte*>(next_mesh_transform.local_parameters);
-      // A bound parameter's first float and float count in the object constants, at most max_bytes; none when unbound.
-      auto object_parameter = [&](std::size_t field, std::uint16_t max_bytes) -> std::optional<std::pair<std::size_t, std::size_t>> {
-        const std::byte* const record = local_parameters + field;
-        const std::uint16_t bytes = std::min(EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_COUNT_FIELD), max_bytes);
-        if (bytes == 0u) return std::nullopt;
-        return std::pair<std::size_t, std::size_t>{EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_OFFSET_FIELD) / sizeof(float), bytes / sizeof(float)};
-      };
-      auto in_object_constants = [&](std::size_t field, std::size_t first, std::size_t count) {
-        return EngineField<std::uint16_t>(local_parameters + field, SHADER_PARAMETER_BUFFER_INDEX_FIELD) == 7u && first + count <= rows->size();
-      };
-      if (const auto sign = object_parameter(LOCAL_DETERMINANT_SIGN_PARAMETER_FIELD, sizeof(float)); sign.has_value()) {
-        const auto& [first, count] = *sign;
-        if (!in_object_constants(LOCAL_DETERMINANT_SIGN_PARAMETER_FIELD, first, count)) return PreviousMiss::NO_OBJECT_TRANSFORM;
-        // The engine's determinant down the first column, one binary32 operation per statement in its order, so that a
-        // nearly singular matrix gets the engine's sign.
-        const std::array<float, 16>& m = *previous_mesh;
-        const std::array<float, 6> column_products = {m[5] * m[10], m[6] * m[9], m[1] * m[10], m[2] * m[9], m[1] * m[6], m[2] * m[5]};
-        const std::array<float, 3> minors = {column_products[0] - column_products[1], column_products[2] - column_products[3], column_products[4] - column_products[5]};
-        const std::array<float, 3> terms = {minors[0] * m[0], minors[1] * m[4], minors[2] * m[8]};
-        const float leading = terms[0] - terms[1];
-        const float determinant = leading + terms[2];
-        (*rows)[first] = (determinant >= 0.f ? 1.f : -1.f);
+      if (!marked.particle_setup && marked.mesh_transform_setup && next_mesh_transform.local_parameters != nullptr) {
+        const std::optional<std::array<float, 16>> previous_mesh = PreviousMeshLocalToWorld(marked);
+        if (!previous_mesh.has_value()) return PreviousMiss::NO_LAST_TRANSFORM;
+        const auto* local_parameters = static_cast<const std::byte*>(next_mesh_transform.local_parameters);
+        // A bound parameter's first float and float count in the object constants, at most max_bytes; none when unbound.
+        auto object_parameter = [&](std::size_t field, std::uint16_t max_bytes) -> std::optional<std::pair<std::size_t, std::size_t>> {
+          const std::byte* const record = local_parameters + field;
+          const std::uint16_t bytes = std::min(EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_COUNT_FIELD), max_bytes);
+          if (bytes == 0u) return std::nullopt;
+          return std::pair<std::size_t, std::size_t>{EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_OFFSET_FIELD) / sizeof(float), bytes / sizeof(float)};
+        };
+        auto in_object_constants = [&](std::size_t field, std::size_t first, std::size_t count) {
+          return EngineField<std::uint16_t>(local_parameters + field, SHADER_PARAMETER_BUFFER_INDEX_FIELD) == 7u && first + count <= rows.size();
+        };
+        if (const auto sign = object_parameter(LOCAL_DETERMINANT_SIGN_PARAMETER_FIELD, sizeof(float)); sign.has_value()) {
+          const auto& [first, count] = *sign;
+          if (!in_object_constants(LOCAL_DETERMINANT_SIGN_PARAMETER_FIELD, first, count)) return PreviousMiss::NO_OBJECT_TRANSFORM;
+          // The engine's determinant down the first column, one binary32 operation per statement in its order, so that a
+          // nearly singular matrix gets the engine's sign.
+          const std::array<float, 16>& m = *previous_mesh;
+          const std::array<float, 6> column_products = {m[5] * m[10], m[6] * m[9], m[1] * m[10], m[2] * m[9], m[1] * m[6], m[2] * m[5]};
+          const std::array<float, 3> minors = {column_products[0] - column_products[1], column_products[2] - column_products[3], column_products[4] - column_products[5]};
+          const std::array<float, 3> terms = {minors[0] * m[0], minors[1] * m[4], minors[2] * m[8]};
+          const float leading = terms[0] - terms[1];
+          const float determinant = leading + terms[2];
+          rows[first] = (determinant >= 0.f ? 1.f : -1.f);
+        }
+        if (const auto inverse_rows = object_parameter(LOCAL_WORLD_TO_LOCAL_PARAMETER_FIELD, sizeof(float) * 16u); inverse_rows.has_value()) {
+          const auto& [first, count] = *inverse_rows;
+          if (!in_object_constants(LOCAL_WORLD_TO_LOCAL_PARAMETER_FIELD, first, count)) return PreviousMiss::NO_OBJECT_TRANSFORM;
+          assert(matrix_inverse != nullptr && "the local vertex factory's SetMesh is hooked without the engine's matrix inverse");
+          std::array<float, 16> world_to_local = {};
+          if (matrix_inverse(world_to_local.data(), nullptr, previous_mesh->data()) == nullptr) return PreviousMiss::SINGULAR_TRANSFORM;
+          std::copy_n(world_to_local.begin(), count, rows.begin() + static_cast<std::ptrdiff_t>(first));
+        }
       }
-      if (const auto inverse_rows = object_parameter(LOCAL_WORLD_TO_LOCAL_PARAMETER_FIELD, sizeof(float) * 16u); inverse_rows.has_value()) {
-        const auto& [first, count] = *inverse_rows;
-        if (!in_object_constants(LOCAL_WORLD_TO_LOCAL_PARAMETER_FIELD, first, count)) return PreviousMiss::NO_OBJECT_TRANSFORM;
-        assert(matrix_inverse != nullptr && "the local vertex factory's SetMesh is hooked without the engine's matrix inverse");
-        std::array<float, 16> world_to_local = {};
-        if (matrix_inverse(world_to_local.data(), nullptr, previous_mesh->data()) == nullptr) return PreviousMiss::SINGULAR_TRANSFORM;
-        std::copy_n(world_to_local.begin(), count, rows->begin() + static_cast<std::ptrdiff_t>(first));
-      }
-      return std::nullopt;
-    };
-    // Uploads previous_object_rows into the add-on's object constants; why it could not, else none.
-    auto upload_previous_object_transform = [&]() -> std::optional<PreviousMiss> {
-      std::vector<float> rows;
-      if (const std::optional<PreviousMiss> miss = previous_object_rows(&rows); miss.has_value()) return miss;
       if (!UploadConstants(context, rows, &resolve_state.previous_object_transform,
                            "cannot create the previous object constants buffer; moved static meshes and tessellated draws without their own last frame keep their mask")) {
         return PreviousMiss::NO_UPLOAD;
@@ -1847,20 +1845,17 @@ struct RecordedMotion {
     std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS> rebuilt_hull_constants = {};
     std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS> rebuilt_domain_constants = {};
     const std::uint64_t primitive_key = PrimitiveKey(marked.scene_info, marked.vertex_shader, marked.hull_shader_hash, marked.domain_shader_hash, index_buffer, index_offset, draw);
-    // The slot 10 constants (vertex and domain stages) as last render's fill of the depth priority group whose fill the draw
-    // reads: this thread's last base pass group, filled in this player render. None without both.
-    auto last_group_fill_constants = [&]() -> const GroupConstants* {
-      if (!last_group_fill.player || last_group_fill.frame != frame || LastRenderHistoryLost()) return nullptr;
-      const auto group = resolve_state.group_constants.find(last_group_fill.group);
-      if (group == resolve_state.group_constants.end()) return nullptr;
-      const auto& [group_key, fills] = *group;
-      return (fills[previous_parity].frame + 1u == frame && !fills[previous_parity].ambiguous ? &fills[previous_parity] : nullptr);
-    };
-    // Uploads that fill into the add-on's slot 10 buffer; why it could not, else none.
+    // Uploads the slot 10 constants (vertex and domain stages) as last render's fill of the depth priority group whose
+    // fill the draw reads (this thread's last base pass group, filled in this player render) into the add-on's slot 10
+    // buffer; why it could not, else none.
     auto upload_previous_group_constants = [&]() -> std::optional<PreviousMiss> {
-      const GroupConstants* const last_fill = last_group_fill_constants();
-      if (last_fill == nullptr) return PreviousMiss::NO_GROUP_CONSTANTS;
-      if (!UploadConstants(context, last_fill->values, &resolve_state.previous_group_constants,
+      if (!last_group_fill.player || last_group_fill.frame != frame || LastRenderHistoryLost()) return PreviousMiss::NO_GROUP_CONSTANTS;
+      const auto group = resolve_state.group_constants.find(last_group_fill.group);
+      if (group == resolve_state.group_constants.end()) return PreviousMiss::NO_GROUP_CONSTANTS;
+      const auto& [group_key, fills] = *group;
+      const GroupConstants& last_fill = fills[previous_parity];
+      if (last_fill.frame + 1u != frame || last_fill.ambiguous) return PreviousMiss::NO_GROUP_CONSTANTS;
+      if (!UploadConstants(context, last_fill.values, &resolve_state.previous_group_constants,
                            "cannot create a buffer for last frame's slot 10 constants; draws without their own last frame keep their mask")) {
         return PreviousMiss::NO_UPLOAD;
       }
@@ -1875,11 +1870,114 @@ struct RecordedMotion {
         if (!MaterialHistorySlot(stage, slot) || !reads(slot)) continue;
         const std::span<const float> current = RhiConstants(stage, slot, bound[slot]);
         if (current.empty()) continue;
-        // A shadow replay tests the material's history, as the rebuild check does, and counts nothing.
-        const std::optional<std::vector<float>> rows = RebuildLastFrameConstants(marked, primitive_key, index_write.lifetime, stage, slot, current, !bindings.has_previous);
+        // Last frame's values of the slot: the primitive section's own rows of last frame when it was drawn with the same
+        // shaders; otherwise this frame's RHI copy with the rows the stage's material binding entries upload set to last
+        // render's values of the draw's material proxy.
+        const auto stage_slot = static_cast<std::uint32_t>(stage * 16u + slot);
+        std::optional<std::vector<float>> rows = [&]() -> std::optional<std::vector<float>> {
+          if (const auto own = resolve_state.primitive_constants.find(primitive_key); marked.material_setup && marked.scene_info != 0u && !marked.added_since_last_render && own != resolve_state.primitive_constants.end()) {
+            const auto& [own_key, own_history] = *own;
+            if (const auto last = own_history.rows[previous_parity].find(stage_slot);
+                own_history.frames[previous_parity] + 1u == frame && own_history.index_lifetimes[previous_parity] == index_write.lifetime && last != own_history.rows[previous_parity].end()) {
+              const auto& [last_key, last_rows] = *last;
+              std::vector<float> rebuilt(current.begin(), current.end());
+              std::copy_n(last_rows.begin(), std::min(last_rows.size(), rebuilt.size()), rebuilt.begin());
+              return rebuilt;
+            }
+          }
+          // The stage's last material Set on this thread is the draw's: the engine sets a material's parameters before its
+          // DrawMesh. Its binding entries in the slot take the values last render's draw of the scene info read; a stage
+          // that binds none in the slot needs none.
+          const MaterialSetCall& set_call = material_set_calls[stage];
+          if (marked.material == 0u || set_call.proxy != marked.material || set_call.frame != frame) return std::nullopt;
+          std::vector<float> rebuilt(current.begin(), current.end());
+          const MaterialValues* last_values = nullptr;
+          for (const auto& [entries_field, scalars] : {std::pair{MATERIAL_SCALAR_ENTRIES_FIELD, true}, std::pair{MATERIAL_VECTOR_ENTRIES_FIELD, false}}) {
+            const auto* entries = EngineField<const std::byte*>(set_call.parameters, entries_field);
+            const auto count = static_cast<std::size_t>(std::max(EngineField<std::int32_t>(set_call.parameters, entries_field + ENGINE_ARRAY_COUNT_FIELD), 0));
+            for (std::size_t entry = 0u; entry < count; ++entry) {
+              const std::byte* binding = entries + (entry * MATERIAL_ENTRY_BYTES);
+              if (EngineField<std::uint16_t>(binding, MATERIAL_ENTRY_PARAMETER_FIELD + SHADER_PARAMETER_BUFFER_INDEX_FIELD) != slot) continue;
+              // A Set that evaluated into a temporary this render leaves nothing to compare: the draw takes the mask.
+              if (last_values == nullptr) {
+                last_values = (set_call.values != nullptr ? LastDrawnMaterialValues(marked.scene_info, marked.material, stage, mesh_bracket.pass, set_call) : nullptr);
+                if (last_values == nullptr) return std::nullopt;
+              }
+              const std::span<const float> last_elements = (scalars ? std::span<const float>(last_values->scalars) : std::span<const float>(last_values->vectors));
+              const std::size_t element_float = static_cast<std::size_t>(EngineField<std::uint32_t>(binding, MATERIAL_ENTRY_ELEMENT_FIELD)) * 4u;
+              const std::size_t first_float = EngineField<std::uint16_t>(binding, MATERIAL_ENTRY_PARAMETER_FIELD + SHADER_PARAMETER_BYTE_OFFSET_FIELD) / sizeof(float);
+              const std::size_t floats = std::min<std::size_t>(EngineField<std::uint16_t>(binding, MATERIAL_ENTRY_PARAMETER_FIELD + SHADER_PARAMETER_BYTE_COUNT_FIELD), 16u) / sizeof(float);
+              if (element_float + floats > last_elements.size() || first_float + floats > rebuilt.size()) return std::nullopt;
+              std::copy_n(last_elements.begin() + static_cast<std::ptrdiff_t>(element_float), floats, rebuilt.begin() + static_cast<std::ptrdiff_t>(first_float));
+            }
+          }
+          // The material SetMesh parameters the stage reads in the slot: last render's values of the draw's scene info,
+          // whichever stage's SetMesh wrote them. The domain stage's parameter from the mesh element's LocalToWorld keeps
+          // this render's bytes, which are last render's while the LocalToWorld is.
+          if (marked.scene_info != 0u) {
+            const MeshParameterCall& mesh_call = mesh_parameter_calls[stage];
+            if (mesh_call.scene_info != marked.scene_info || mesh_call.frame != frame) return std::nullopt;
+            for (std::size_t parameter = 0u; parameter < MESH_PARAMETER_BYTES.size(); ++parameter) {
+              const std::byte* const record = static_cast<const std::byte*>(mesh_call.parameters) + MESH_PARAMETERS_FIELD + (parameter * SHADER_PARAMETER_BYTES);
+              const std::uint16_t bytes = std::min(EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_COUNT_FIELD), MESH_PARAMETER_BYTES[parameter]);
+              if (bytes == 0u || EngineField<std::uint16_t>(record, SHADER_PARAMETER_BUFFER_INDEX_FIELD) != slot) continue;
+              const auto value = resolve_state.mesh_parameter_values.find((static_cast<std::uint64_t>(marked.scene_info) * 8u) + parameter);
+              if (value == resolve_state.mesh_parameter_values.end()) return std::nullopt;
+              const auto& [value_key, values_by_parity] = *value;
+              const MeshParameterValue& last_value = values_by_parity[previous_parity];
+              const float* last_values = last_value.values.data();
+              // An orientation is the mesh element's: last render's record is taken only for the same static draw-list element.
+              const std::uintptr_t drawn_mesh = (SetUpForDrawnMesh(next_scene_info.mesh) ? next_scene_info.mesh : 0u);
+              if (last_value.frame + 1u == frame
+                  && (parameter != OBJECT_ORIENTATION_PARAMETER || (mesh_bracket.static_element && drawn_mesh != 0u && last_value.mesh == drawn_mesh))) {
+                if (LastRenderHistoryLost() || last_value.agreed_bytes < bytes) return std::nullopt;
+              } else {
+                const UnrecordedSetMeshValue unrecorded =
+                    UnrecordedSetMeshParameter(marked.scene_info, (SetUpForDrawnMesh(next_scene_info.mesh) && mesh_bracket.static_element ? next_scene_info.mesh : 0u), parameter,
+                                               values_by_parity[frame & 1u], bytes, frame);
+                if (unrecorded.values == nullptr) return std::nullopt;
+                last_values = unrecorded.values;
+              }
+              const std::size_t first_float = EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_OFFSET_FIELD) / sizeof(float);
+              const std::size_t floats = bytes / sizeof(float);
+              if (first_float + floats > rebuilt.size()) return std::nullopt;
+              std::copy_n(last_values, floats, rebuilt.begin() + static_cast<std::ptrdiff_t>(first_float));
+            }
+            if (stage == 2u) {
+              const std::byte* const record = static_cast<const std::byte*>(mesh_call.shader) + DOMAIN_LOCAL_TO_WORLD_PARAMETER_FIELD;
+              if (EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_COUNT_FIELD) != 0u && EngineField<std::uint16_t>(record, SHADER_PARAMETER_BUFFER_INDEX_FIELD) == slot) {
+                const std::optional<std::array<float, 16>> previous_mesh = PreviousMeshLocalToWorld(marked);
+                if (!previous_mesh.has_value() || *previous_mesh != next_mesh_transform.local_to_world) return std::nullopt;
+              }
+            }
+            // The vertex stage's own parameter after the SetMesh body: the mesh LocalToWorld with its rows 0-2 normalized
+            // by the engine's function, from last render's LocalToWorld.
+            if (stage == 0u) {
+              const std::byte* const record = static_cast<const std::byte*>(mesh_call.parameters) + VERTEX_NORMALIZED_LOCAL_TO_WORLD_PARAMETER_FIELD;
+              if (const std::uint16_t bytes = std::min<std::uint16_t>(EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_COUNT_FIELD), sizeof(float) * 16u);
+                  bytes != 0u && EngineField<std::uint16_t>(record, SHADER_PARAMETER_BUFFER_INDEX_FIELD) == slot) {
+                std::optional<std::array<float, 16>> previous_mesh = PreviousMeshLocalToWorld(marked);
+                if (!previous_mesh.has_value()) return std::nullopt;
+                normalize_matrix_rows(previous_mesh->data(), *reinterpret_cast<const float*>(game_image + NORMALIZED_LOCAL_TO_WORLD_TOLERANCE_OFFSET));
+                const std::size_t first_float = EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_OFFSET_FIELD) / sizeof(float);
+                if (first_float + (bytes / sizeof(float)) > rebuilt.size()) return std::nullopt;
+                std::copy_n(previous_mesh->begin(), bytes / sizeof(float), rebuilt.begin() + static_cast<std::ptrdiff_t>(first_float));
+              }
+            }
+          }
+          return rebuilt;
+        }();
         if (!rows.has_value()) return PreviousMiss::NO_MATERIAL_COPY;
+        // A skinned draw's LocalToWorld keeps this frame's: its palette carries the move.
+        if (marked.skinned && stage == 0u && slot == next_skinned_draw.transform_slot) {
+          const std::size_t first = next_skinned_draw.transform_offset / sizeof(float);
+          const std::size_t last = std::min(rows->size(), first + next_skinned_draw.transform_bytes / sizeof(float));
+          for (std::size_t value = first; value < last; ++value) {
+            (*rows)[value] = current[value];
+          }
+        }
         // Into the add-on's buffer for the stage's slot.
-        ID3D11Buffer*& previous_slot = resolve_state.previous_slot_constants[static_cast<std::uint32_t>(stage * 16u + slot)];
+        ID3D11Buffer*& previous_slot = resolve_state.previous_slot_constants[stage_slot];
         if (!UploadConstants(context, *rows, &previous_slot,
                              "cannot create a buffer for last frame's material constants; draws without their own last frame keep their mask")) {
           return PreviousMiss::NO_UPLOAD;
@@ -2151,10 +2249,8 @@ struct RecordedMotion {
       // frame hold this frame's shape, so each needs its copy from before the write (the engine writes a skinned mesh's
       // morph deltas only when it updates the mesh object).
       const bool replays_engine_data = marked.skinned || marked.cpu_built || (marked.mesh_route == MeshRoute::WITH_OBJECT_ROWS && marked.reads_object_transform);
-      // A sampled draw with its own last frame runs the chain too, for the shadow replay.
-      bool shadowed = false;
       std::optional<PreviousMiss> miss;
-      if ((!bindings.has_previous || shadowed) && replays_engine_data) {
+      if (!bindings.has_previous && replays_engine_data) {
         if (marked.apex_chunks) {
           miss = PreviousMiss::APEX_CHUNKS;
         } else if (!IsPlayerViewDraw()) {

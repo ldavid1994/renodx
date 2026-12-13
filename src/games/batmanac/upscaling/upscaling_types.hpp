@@ -879,14 +879,6 @@ using MeshRenderStateFunction = std::uintptr_t(__thiscall*)(void*, void*, void*,
 // The parts of a moving draw's key, in the order the key mixes them.
 using DrawKeyParts = std::array<std::uint64_t, 19>;
 
-[[nodiscard]] constexpr std::uint64_t BuildDrawKey(const DrawKeyParts& parts) {
-  std::uint64_t key = FNV1A_OFFSET_BASIS;
-  for (std::uint64_t value : parts) {
-    key = Fnv1a(key, value);
-  }
-  return key;
-}
-
 // Which scene render a FSceneRenderer::Render call is: the player's view family, the extra family the viewport client
 // draws before it, or one the engine builds elsewhere (scene captures).
 enum class SceneRender : std::uint8_t {
@@ -938,7 +930,7 @@ struct MarkedDraw {
   bool instanced_emitter = false;
   bool reads_object_transform = false;
   std::uint16_t vertex_constant_slots = 0u;
-  // The rows each stage's shader declares per slot, for the Debug rebuild check.
+  // The rows each stage's shader declares per slot.
   std::array<std::array<std::uint16_t, VERTEX_CONSTANT_SLOTS>, 3> declared_rows = {};
   ID3D11GeometryShader* stream_out_shader = nullptr;
   std::uint32_t position_register = UINT32_MAX;

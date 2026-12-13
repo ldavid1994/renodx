@@ -786,13 +786,6 @@ static bool IsPlayerViewDraw() {
   return SetUpForDrawnMesh(next_scene_info.mesh) && views != nullptr && (*views)[frame & 1u].frame == frame;
 }
 
-// Whether the draw's view also has its family's recorded PreViewTranslation: its view buffers are then the ones a
-// rebuild pairs with the family's recorded views and translation.
-static bool HasFamilyTranslation() {
-  const std::array<FamilyView, 2>* const views = DrawViewStateViews();
-  return views != nullptr && engine_view.translation == (*views)[resolve_state.player_render & 1u].translation;
-}
-
 // A primitive's section: its scene info, the shaders, the bound index buffer and its offset (zero for a draw without
 // indices), and the draw's index or vertex range.
 // Where a draw's mesh lies: its index buffer, the offset into it, its first index and base vertex. The engine's draw from

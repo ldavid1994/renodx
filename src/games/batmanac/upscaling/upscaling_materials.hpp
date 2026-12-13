@@ -577,110 +577,6 @@ static std::array<std::uint32_t, 4> UnselectedMaterialColor() {
   return EngineField<std::array<std::uint32_t, 4>>(engine, UNSELECTED_MATERIAL_COLOR_FIELD);
 }
 
-// Whether every input of the proxy's values in the stage held between last player render and this one, or every input
-// but the render context's times: the stage reads no flipbook; no writer of what the proxy resolves to is running, and
-// along GetMaterial's own chain (each link's FMaterial while it has no shader map, then its fallback's render proxy) no
-// MaterialInstance, FMaterial or shader map it reads carries a writer stamp of this render or last render; and along the
-// chain the engine's Get*Value calls follow (a MaterialInstance resource, then its parent's render proxy, up to a UMaterial
-// default instance) no MaterialInstance resource took a parameter or parent command. A stage reading Time or RealTime, or
-// a MaterialInstanceTimeVarying resource of the chain holding an over-time curve, changed in its times only. The caller
-// holds material_writers.mutex shared.
-[[nodiscard]] static UnchangedMaterial MaterialInputsSinceLastRender(std::uintptr_t proxy, std::size_t stage) {
-  if (material_writers.in_flight != 0u) return UnchangedMaterial::RESOLUTION_WRITTEN;
-  const std::uint64_t frame = resolve_state.player_render;
-  const auto* proxy_object = reinterpret_cast<const void*>(proxy);
-  const auto get_material = EngineField<GetMaterialFunction>(EngineField<const void*>(proxy_object, VTABLE_FIELD), MATERIAL_PROXY_GET_MATERIAL_SLOT);
-  const void* material = get_material(proxy_object);
-  const auto time_reads = resolve_state.material_time_reads.find(reinterpret_cast<std::uintptr_t>(material));
-  if (time_reads == resolve_state.material_time_reads.end()) return UnchangedMaterial::TIME_READS_UNREAD;
-  const auto& [read_material, reads] = *time_reads;
-  if (reads.frame != frame || reads.shader_map != EngineField<const void*>(material, MATERIAL_SHADER_MAP_FIELD)) return UnchangedMaterial::TIME_READS_UNREAD;
-  if (reads.reads_flip_book[stage]) return UnchangedMaterial::READS_FLIP_BOOK;
-  if (!RenderingThreadedThroughLastRender(frame)) return UnchangedMaterial::RENDERING_NOT_THREADED;
-  // A MaterialInstanceTimeVarying over-time map (TMap) with an allocated entry whose curve has points: elements at +0x0,
-  // allocation bits inline at +0xC or at +0x1C when set, their count at +0x20, each entry's data at +0x8.
-  auto holds_curve = [](const std::byte* map, std::size_t entry_bytes, std::size_t point_count_field) {
-    const auto* elements = EngineField<const std::byte*>(map, OVER_TIME_MAP_ELEMENTS_FIELD);
-    const auto* heap_bits = EngineField<const std::uint32_t*>(map, OVER_TIME_MAP_HEAP_BITS_FIELD);
-    const auto* bits = (heap_bits != nullptr ? heap_bits : reinterpret_cast<const std::uint32_t*>(map + OVER_TIME_MAP_INLINE_BITS_FIELD));
-    const auto count = static_cast<std::size_t>(std::max(EngineField<std::int32_t>(map, OVER_TIME_MAP_COUNT_FIELD), 0));
-    for (std::size_t element = 0u; element < count; ++element) {
-      if ((bits[element / 32u] & (1u << (element % 32u))) == 0u) continue;
-      if (EngineField<std::int32_t>(elements + (element * entry_bytes) + OVER_TIME_MAP_ENTRY_DATA_FIELD, point_count_field) > 0) return true;
-    }
-    return false;
-  };
-  auto render_proxy = [](const void* material_interface, std::uint32_t selected, std::uint32_t hovered) {
-    const auto get_render_proxy = EngineField<GetRenderProxyFunction>(EngineField<const void*>(material_interface, VTABLE_FIELD), GET_RENDER_PROXY_SLOT);
-    return get_render_proxy(material_interface, selected, hovered);
-  };
-  const auto* engine = EngineField<const void*>(reinterpret_cast<const void*>(game_image), ENGINE_OFFSET);
-  const auto platform = EngineField<std::uint32_t>(reinterpret_cast<const void*>(game_image), MATERIAL_PLATFORM_OFFSET);
-  const std::shared_lock lock(proxy_material_records.mutex);
-  auto stamped_recently = [&](const void* object) {
-    const std::uint64_t stamp = ResolutionStamp(object);
-    return stamp != UINT64_MAX && stamp + 1u >= frame;
-  };
-  for (const void* link = proxy_object;;) {
-    const auto vtable = EngineField<std::uintptr_t>(link, VTABLE_FIELD);
-    const bool default_instance = vtable == kept_proxy_vtables[2];
-    if (!default_instance && vtable != kept_proxy_vtables[0] && vtable != kept_proxy_vtables[1]) return UnchangedMaterial::OTHER_PROXY_KIND;
-    const void* instance = nullptr;
-    const void* link_material = nullptr;
-    if (default_instance) {
-      const auto* default_material = EngineField<const void*>(link, MATERIAL_PROXY_MATERIAL_FIELD);
-      const auto get_material_resource = EngineField<GetMaterialResourceFunction>(EngineField<const void*>(default_material, VTABLE_FIELD), GET_MATERIAL_RESOURCE_SLOT);
-      link_material = get_material_resource(default_material, platform);
-    } else {
-      instance = EngineField<const void*>(link, INSTANCE_PROXY_INSTANCE_FIELD);
-      link_material = EngineField<const void*>(instance, INSTANCE_STATIC_PERMUTATION_FIELD + (platform * sizeof(std::uintptr_t)));
-    }
-    const void* link_shader_map = (link_material != nullptr ? EngineField<const void*>(link_material, MATERIAL_SHADER_MAP_FIELD) : nullptr);
-    if (stamped_recently(instance) || stamped_recently(link_material) || stamped_recently(link_shader_map)) return UnchangedMaterial::RESOLUTION_WRITTEN;
-    if (link_shader_map != nullptr) break;
-    if (default_instance) {
-      std::size_t fallback_field = ENGINE_DEFAULT_MATERIAL_FIELD;
-      if (link_material != nullptr) {
-        const auto used_with_decals = EngineField<UsedWithDecalsFunction>(EngineField<const void*>(link_material, VTABLE_FIELD), MATERIAL_USED_WITH_DECALS_SLOT);
-        if (used_with_decals(link_material) != 0u) {
-          fallback_field = ENGINE_DEFAULT_DECAL_MATERIAL_FIELD;
-        }
-      }
-      link = render_proxy(EngineField<const void*>(engine, fallback_field), EngineField<std::uint32_t>(link, DEFAULT_INSTANCE_SELECTED_FIELD),
-                          EngineField<std::uint32_t>(link, DEFAULT_INSTANCE_HOVERED_FIELD));
-    } else {
-      const bool static_permutation = (EngineField<std::uint32_t>(instance, INSTANCE_STATIC_PERMUTATION_FLAGS_FIELD) & 1u) != 0u;
-      const void* fallback = (static_permutation ? EngineField<const void*>(engine, ENGINE_DEFAULT_MATERIAL_FIELD) : EngineField<const void*>(link, MATERIAL_INSTANCE_PARENT_FIELD));
-      link = render_proxy(fallback, EngineField<std::uint32_t>(link, MATERIAL_INSTANCE_SELECTED_FIELD), EngineField<std::uint32_t>(link, MATERIAL_INSTANCE_HOVERED_FIELD));
-    }
-  }
-  bool curve_over_time = false;
-  auto inputs_held = [&]() { return (reads.reads_time[stage] || curve_over_time ? UnchangedMaterial::TIME_ONLY : UnchangedMaterial::UNCHANGED); };
-  for (const void* link = proxy_object; link != nullptr;) {
-    const auto vtable = EngineField<std::uintptr_t>(link, VTABLE_FIELD);
-    if (vtable == kept_proxy_vtables[2]) {
-      const bool selection_colors = EngineField<std::uint32_t>(reinterpret_cast<const void*>(game_image), SELECTION_COLORS_OFFSET) != 0u;
-      const ColorAtPlayerRender& last_color = resolve_state.unselected_material_colors[(frame & 1u) ^ 1u];
-      const bool color_changed = last_color.frame + 1u != frame || last_color.color != UnselectedMaterialColor();
-      return (selection_colors || color_changed ? UnchangedMaterial::SELECTION_COLORS : inputs_held());
-    }
-    if (vtable != kept_proxy_vtables[0] && vtable != kept_proxy_vtables[1]) return UnchangedMaterial::OTHER_PROXY_KIND;
-    if (const auto written = proxy_material_records.written_renders.find(reinterpret_cast<std::uintptr_t>(link)); written != proxy_material_records.written_renders.end()) {
-      const auto& [resource, written_render] = *written;
-      if (written_render == frame) return UnchangedMaterial::INSTANCE_WRITTEN;
-    }
-    const auto* resource_bytes = static_cast<const std::byte*>(link);
-    if (vtable == kept_proxy_vtables[1] && (holds_curve(resource_bytes + TIME_VARYING_SCALAR_MAP_FIELD, TIME_VARYING_SCALAR_ENTRY_BYTES, TIME_VARYING_SCALAR_POINT_COUNT_FIELD) || holds_curve(resource_bytes + TIME_VARYING_VECTOR_MAP_FIELD, TIME_VARYING_VECTOR_ENTRY_BYTES, TIME_VARYING_VECTOR_POINT_COUNT_FIELD))) {
-      curve_over_time = true;
-    }
-    const auto* parent = EngineField<const void*>(link, MATERIAL_INSTANCE_PARENT_FIELD);
-    if (parent == nullptr) return inputs_held();
-    link = render_proxy(parent, EngineField<std::uint32_t>(link, MATERIAL_INSTANCE_SELECTED_FIELD), EngineField<std::uint32_t>(link, MATERIAL_INSTANCE_HOVERED_FIELD));
-  }
-  return UnchangedMaterial::OTHER_PROXY_KIND;
-}
-
-
 // Last render's values of a material Set that a draw of the scene info with the proxy read in the stage and pass. Where
 // the scene info has none from last render (not recorded, not drawn then, or drawn without running the stage), the
 // values a draw of any scene info with the proxy read in the stage and pass last render; where no such draw ran, this
@@ -696,7 +592,7 @@ static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, 
   // The engine's evaluation of the stage into a temporary cache, as a SetShader does for a context without its cache
   // flag, with the Set's context at last render's times; only for a Set at this render's times, once per render for the
   // proxy and stage. The temporary's arrays are freed as the SetShader frees them. The caller holds
-  // material_writers.mutex shared since MaterialInputsSinceLastRender found every input but the times unchanged.
+  // material_writers.mutex shared since the input check found every input but the times unchanged.
   auto at_last_times = [&]() -> std::pair<const MaterialValues*, UnchangedMaterial> {
     const TimesAtPlayerRender& current_times = resolve_state.render_times[frame & 1u];
     const TimesAtPlayerRender& last_times = resolve_state.render_times[(frame & 1u) ^ 1u];
@@ -757,7 +653,108 @@ static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, 
       return recorded;
     }
     const std::shared_lock writers_lock(material_writers.mutex);
-    UnchangedMaterial unchanged = MaterialInputsSinceLastRender(proxy, stage);
+    // Whether every input of the proxy's values in the stage held between last player render and this one, or every
+    // input but the render context's times: the stage reads no flipbook; no writer of what the proxy resolves to is
+    // running, and along GetMaterial's own chain (each link's FMaterial while it has no shader map, then its
+    // fallback's render proxy) no MaterialInstance, FMaterial or shader map it reads carries a writer stamp of this
+    // render or last render; and along the chain the engine's Get*Value calls follow (a MaterialInstance resource,
+    // then its parent's render proxy, up to a UMaterial default instance) no MaterialInstance resource took a
+    // parameter or parent command. A stage reading Time or RealTime, or a MaterialInstanceTimeVarying resource of
+    // the chain holding an over-time curve, changed in its times only.
+    UnchangedMaterial unchanged = [&]() -> UnchangedMaterial {
+      if (material_writers.in_flight != 0u) return UnchangedMaterial::RESOLUTION_WRITTEN;
+      const std::uint64_t frame = resolve_state.player_render;
+      const auto* proxy_object = reinterpret_cast<const void*>(proxy);
+      const auto get_material = EngineField<GetMaterialFunction>(EngineField<const void*>(proxy_object, VTABLE_FIELD), MATERIAL_PROXY_GET_MATERIAL_SLOT);
+      const void* material = get_material(proxy_object);
+      const auto time_reads = resolve_state.material_time_reads.find(reinterpret_cast<std::uintptr_t>(material));
+      if (time_reads == resolve_state.material_time_reads.end()) return UnchangedMaterial::TIME_READS_UNREAD;
+      const auto& [read_material, reads] = *time_reads;
+      if (reads.frame != frame || reads.shader_map != EngineField<const void*>(material, MATERIAL_SHADER_MAP_FIELD)) return UnchangedMaterial::TIME_READS_UNREAD;
+      if (reads.reads_flip_book[stage]) return UnchangedMaterial::READS_FLIP_BOOK;
+      if (!RenderingThreadedThroughLastRender(frame)) return UnchangedMaterial::RENDERING_NOT_THREADED;
+      // A MaterialInstanceTimeVarying over-time map (TMap) with an allocated entry whose curve has points: elements at +0x0,
+      // allocation bits inline at +0xC or at +0x1C when set, their count at +0x20, each entry's data at +0x8.
+      auto holds_curve = [](const std::byte* map, std::size_t entry_bytes, std::size_t point_count_field) {
+        const auto* elements = EngineField<const std::byte*>(map, OVER_TIME_MAP_ELEMENTS_FIELD);
+        const auto* heap_bits = EngineField<const std::uint32_t*>(map, OVER_TIME_MAP_HEAP_BITS_FIELD);
+        const auto* bits = (heap_bits != nullptr ? heap_bits : reinterpret_cast<const std::uint32_t*>(map + OVER_TIME_MAP_INLINE_BITS_FIELD));
+        const auto count = static_cast<std::size_t>(std::max(EngineField<std::int32_t>(map, OVER_TIME_MAP_COUNT_FIELD), 0));
+        for (std::size_t element = 0u; element < count; ++element) {
+          if ((bits[element / 32u] & (1u << (element % 32u))) == 0u) continue;
+          if (EngineField<std::int32_t>(elements + (element * entry_bytes) + OVER_TIME_MAP_ENTRY_DATA_FIELD, point_count_field) > 0) return true;
+        }
+        return false;
+      };
+      auto render_proxy = [](const void* material_interface, std::uint32_t selected, std::uint32_t hovered) {
+        const auto get_render_proxy = EngineField<GetRenderProxyFunction>(EngineField<const void*>(material_interface, VTABLE_FIELD), GET_RENDER_PROXY_SLOT);
+        return get_render_proxy(material_interface, selected, hovered);
+      };
+      const auto* engine = EngineField<const void*>(reinterpret_cast<const void*>(game_image), ENGINE_OFFSET);
+      const auto platform = EngineField<std::uint32_t>(reinterpret_cast<const void*>(game_image), MATERIAL_PLATFORM_OFFSET);
+      const std::shared_lock lock(proxy_material_records.mutex);
+      auto stamped_recently = [&](const void* object) {
+        const std::uint64_t stamp = ResolutionStamp(object);
+        return stamp != UINT64_MAX && stamp + 1u >= frame;
+      };
+      for (const void* link = proxy_object;;) {
+        const auto vtable = EngineField<std::uintptr_t>(link, VTABLE_FIELD);
+        const bool default_instance = vtable == kept_proxy_vtables[2];
+        if (!default_instance && vtable != kept_proxy_vtables[0] && vtable != kept_proxy_vtables[1]) return UnchangedMaterial::OTHER_PROXY_KIND;
+        const void* instance = nullptr;
+        const void* link_material = nullptr;
+        if (default_instance) {
+          const auto* default_material = EngineField<const void*>(link, MATERIAL_PROXY_MATERIAL_FIELD);
+          const auto get_material_resource = EngineField<GetMaterialResourceFunction>(EngineField<const void*>(default_material, VTABLE_FIELD), GET_MATERIAL_RESOURCE_SLOT);
+          link_material = get_material_resource(default_material, platform);
+        } else {
+          instance = EngineField<const void*>(link, INSTANCE_PROXY_INSTANCE_FIELD);
+          link_material = EngineField<const void*>(instance, INSTANCE_STATIC_PERMUTATION_FIELD + (platform * sizeof(std::uintptr_t)));
+        }
+        const void* link_shader_map = (link_material != nullptr ? EngineField<const void*>(link_material, MATERIAL_SHADER_MAP_FIELD) : nullptr);
+        if (stamped_recently(instance) || stamped_recently(link_material) || stamped_recently(link_shader_map)) return UnchangedMaterial::RESOLUTION_WRITTEN;
+        if (link_shader_map != nullptr) break;
+        if (default_instance) {
+          std::size_t fallback_field = ENGINE_DEFAULT_MATERIAL_FIELD;
+          if (link_material != nullptr) {
+            const auto used_with_decals = EngineField<UsedWithDecalsFunction>(EngineField<const void*>(link_material, VTABLE_FIELD), MATERIAL_USED_WITH_DECALS_SLOT);
+            if (used_with_decals(link_material) != 0u) {
+              fallback_field = ENGINE_DEFAULT_DECAL_MATERIAL_FIELD;
+            }
+          }
+          link = render_proxy(EngineField<const void*>(engine, fallback_field), EngineField<std::uint32_t>(link, DEFAULT_INSTANCE_SELECTED_FIELD),
+                              EngineField<std::uint32_t>(link, DEFAULT_INSTANCE_HOVERED_FIELD));
+        } else {
+          const bool static_permutation = (EngineField<std::uint32_t>(instance, INSTANCE_STATIC_PERMUTATION_FLAGS_FIELD) & 1u) != 0u;
+          const void* fallback = (static_permutation ? EngineField<const void*>(engine, ENGINE_DEFAULT_MATERIAL_FIELD) : EngineField<const void*>(link, MATERIAL_INSTANCE_PARENT_FIELD));
+          link = render_proxy(fallback, EngineField<std::uint32_t>(link, MATERIAL_INSTANCE_SELECTED_FIELD), EngineField<std::uint32_t>(link, MATERIAL_INSTANCE_HOVERED_FIELD));
+        }
+      }
+      bool curve_over_time = false;
+      auto inputs_held = [&]() { return (reads.reads_time[stage] || curve_over_time ? UnchangedMaterial::TIME_ONLY : UnchangedMaterial::UNCHANGED); };
+      for (const void* link = proxy_object; link != nullptr;) {
+        const auto vtable = EngineField<std::uintptr_t>(link, VTABLE_FIELD);
+        if (vtable == kept_proxy_vtables[2]) {
+          const bool selection_colors = EngineField<std::uint32_t>(reinterpret_cast<const void*>(game_image), SELECTION_COLORS_OFFSET) != 0u;
+          const ColorAtPlayerRender& last_color = resolve_state.unselected_material_colors[(frame & 1u) ^ 1u];
+          const bool color_changed = last_color.frame + 1u != frame || last_color.color != UnselectedMaterialColor();
+          return (selection_colors || color_changed ? UnchangedMaterial::SELECTION_COLORS : inputs_held());
+        }
+        if (vtable != kept_proxy_vtables[0] && vtable != kept_proxy_vtables[1]) return UnchangedMaterial::OTHER_PROXY_KIND;
+        if (const auto written = proxy_material_records.written_renders.find(reinterpret_cast<std::uintptr_t>(link)); written != proxy_material_records.written_renders.end()) {
+          const auto& [resource, written_render] = *written;
+          if (written_render == frame) return UnchangedMaterial::INSTANCE_WRITTEN;
+        }
+        const auto* resource_bytes = static_cast<const std::byte*>(link);
+        if (vtable == kept_proxy_vtables[1] && (holds_curve(resource_bytes + TIME_VARYING_SCALAR_MAP_FIELD, TIME_VARYING_SCALAR_ENTRY_BYTES, TIME_VARYING_SCALAR_POINT_COUNT_FIELD) || holds_curve(resource_bytes + TIME_VARYING_VECTOR_MAP_FIELD, TIME_VARYING_VECTOR_ENTRY_BYTES, TIME_VARYING_VECTOR_POINT_COUNT_FIELD))) {
+          curve_over_time = true;
+        }
+        const auto* parent = EngineField<const void*>(link, MATERIAL_INSTANCE_PARENT_FIELD);
+        if (parent == nullptr) return inputs_held();
+        link = render_proxy(parent, EngineField<std::uint32_t>(link, MATERIAL_INSTANCE_SELECTED_FIELD), EngineField<std::uint32_t>(link, MATERIAL_INSTANCE_HOVERED_FIELD));
+      }
+      return UnchangedMaterial::OTHER_PROXY_KIND;
+    }();
     const MaterialValues* values = (unchanged == UnchangedMaterial::UNCHANGED ? set_call.values.get() : nullptr);
     if (unchanged == UnchangedMaterial::TIME_ONLY) {
       std::tie(values, unchanged) = at_last_times();
@@ -910,119 +907,6 @@ static bool MaterialHistorySlot(std::size_t stage, UINT slot) {
     local_to_world = *marked.moved_transform->before;
   }
   return local_to_world;
-}
-
-// Last frame's values of a slot the engine sets parameters in (MaterialHistorySlot): the primitive section's own rows
-// of last frame when it was drawn with the same shaders; otherwise this frame's RHI copy with the rows the stage's
-// material binding entries upload set to last render's values of the draw's material proxy. A skinned draw's
-// LocalToWorld keeps this frame's: its palette carries the move. for_draw is false for the Debug rebuild check, which
-// tests the material's values and counts nothing.
-[[nodiscard]] static std::optional<std::vector<float>> RebuildLastFrameConstants(const MarkedDraw& marked, std::uint64_t primitive_key, std::uint64_t index_lifetime,
-                                                                                 std::size_t stage, UINT slot, std::span<const float> current, bool for_draw) {
-  const std::uint64_t frame = resolve_state.player_render;
-  const std::uint32_t previous_parity = static_cast<std::uint32_t>((frame - 1u) & 1u);
-  const auto stage_slot = static_cast<std::uint32_t>(stage * 16u + slot);
-  const std::optional<std::vector<float>> rebuilt_rows = [&]() -> std::optional<std::vector<float>> {
-    if (const auto own = resolve_state.primitive_constants.find(primitive_key); for_draw && marked.material_setup && marked.scene_info != 0u && !marked.added_since_last_render && own != resolve_state.primitive_constants.end()) {
-      const auto& [own_key, own_history] = *own;
-      if (const auto last = own_history.rows[previous_parity].find(stage_slot);
-          own_history.frames[previous_parity] + 1u == frame && own_history.index_lifetimes[previous_parity] == index_lifetime && last != own_history.rows[previous_parity].end()) {
-        const auto& [last_key, last_rows] = *last;
-        std::vector<float> rebuilt(current.begin(), current.end());
-        std::copy_n(last_rows.begin(), std::min(last_rows.size(), rebuilt.size()), rebuilt.begin());
-        return rebuilt;
-      }
-    }
-    // The stage's last material Set on this thread is the draw's: the engine sets a material's parameters before its
-    // DrawMesh. Its binding entries in the slot take the values last render's draw of the scene info read; a stage
-    // that binds none in the slot needs none.
-    const MaterialSetCall& set_call = material_set_calls[stage];
-    if (marked.material == 0u || set_call.proxy != marked.material || set_call.frame != frame) return std::nullopt;
-    std::vector<float> rebuilt(current.begin(), current.end());
-    const MaterialValues* last_values = nullptr;
-    for (const auto& [entries_field, scalars] : {std::pair{MATERIAL_SCALAR_ENTRIES_FIELD, true}, std::pair{MATERIAL_VECTOR_ENTRIES_FIELD, false}}) {
-      const auto* entries = EngineField<const std::byte*>(set_call.parameters, entries_field);
-      const auto count = static_cast<std::size_t>(std::max(EngineField<std::int32_t>(set_call.parameters, entries_field + ENGINE_ARRAY_COUNT_FIELD), 0));
-      for (std::size_t entry = 0u; entry < count; ++entry) {
-        const std::byte* binding = entries + (entry * MATERIAL_ENTRY_BYTES);
-        if (EngineField<std::uint16_t>(binding, MATERIAL_ENTRY_PARAMETER_FIELD + SHADER_PARAMETER_BUFFER_INDEX_FIELD) != slot) continue;
-        // A Set that evaluated into a temporary this render leaves nothing to compare: the draw takes the mask.
-        if (last_values == nullptr) {
-          last_values = (set_call.values != nullptr ? LastDrawnMaterialValues(marked.scene_info, marked.material, stage, mesh_bracket.pass, set_call) : nullptr);
-          if (last_values == nullptr) return std::nullopt;
-        }
-        const std::span<const float> last_elements = (scalars ? std::span<const float>(last_values->scalars) : std::span<const float>(last_values->vectors));
-        const std::size_t element_float = static_cast<std::size_t>(EngineField<std::uint32_t>(binding, MATERIAL_ENTRY_ELEMENT_FIELD)) * 4u;
-        const std::size_t first_float = EngineField<std::uint16_t>(binding, MATERIAL_ENTRY_PARAMETER_FIELD + SHADER_PARAMETER_BYTE_OFFSET_FIELD) / sizeof(float);
-        const std::size_t floats = std::min<std::size_t>(EngineField<std::uint16_t>(binding, MATERIAL_ENTRY_PARAMETER_FIELD + SHADER_PARAMETER_BYTE_COUNT_FIELD), 16u) / sizeof(float);
-        if (element_float + floats > last_elements.size() || first_float + floats > rebuilt.size()) return std::nullopt;
-        std::copy_n(last_elements.begin() + static_cast<std::ptrdiff_t>(element_float), floats, rebuilt.begin() + static_cast<std::ptrdiff_t>(first_float));
-      }
-    }
-    // The material SetMesh parameters the stage reads in the slot: last render's values of the draw's scene info,
-    // whichever stage's SetMesh wrote them. The domain stage's parameter from the mesh element's LocalToWorld keeps
-    // this render's bytes, which are last render's while the LocalToWorld is.
-    if (marked.scene_info != 0u) {
-      const MeshParameterCall& mesh_call = mesh_parameter_calls[stage];
-      if (mesh_call.scene_info != marked.scene_info || mesh_call.frame != frame) return std::nullopt;
-      for (std::size_t parameter = 0u; parameter < MESH_PARAMETER_BYTES.size(); ++parameter) {
-        const std::byte* const record = static_cast<const std::byte*>(mesh_call.parameters) + MESH_PARAMETERS_FIELD + (parameter * SHADER_PARAMETER_BYTES);
-        const std::uint16_t bytes = std::min(EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_COUNT_FIELD), MESH_PARAMETER_BYTES[parameter]);
-        if (bytes == 0u || EngineField<std::uint16_t>(record, SHADER_PARAMETER_BUFFER_INDEX_FIELD) != slot) continue;
-        const auto value = resolve_state.mesh_parameter_values.find((static_cast<std::uint64_t>(marked.scene_info) * 8u) + parameter);
-        if (value == resolve_state.mesh_parameter_values.end()) return std::nullopt;
-        const auto& [value_key, values_by_parity] = *value;
-        const MeshParameterValue& last_value = values_by_parity[previous_parity];
-        const float* last_values = last_value.values.data();
-        // An orientation is the mesh element's: last render's record is taken only for the same static draw-list element.
-        const std::uintptr_t drawn_mesh = (SetUpForDrawnMesh(next_scene_info.mesh) ? next_scene_info.mesh : 0u);
-        if (last_value.frame + 1u == frame
-            && (parameter != OBJECT_ORIENTATION_PARAMETER || (mesh_bracket.static_element && drawn_mesh != 0u && last_value.mesh == drawn_mesh))) {
-          if (LastRenderHistoryLost() || last_value.agreed_bytes < bytes) return std::nullopt;
-        } else {
-          const UnrecordedSetMeshValue unrecorded =
-              UnrecordedSetMeshParameter(marked.scene_info, (SetUpForDrawnMesh(next_scene_info.mesh) && mesh_bracket.static_element ? next_scene_info.mesh : 0u), parameter,
-                                         values_by_parity[frame & 1u], bytes, frame);
-          if (unrecorded.values == nullptr) return std::nullopt;
-          last_values = unrecorded.values;
-        }
-        const std::size_t first_float = EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_OFFSET_FIELD) / sizeof(float);
-        const std::size_t floats = bytes / sizeof(float);
-        if (first_float + floats > rebuilt.size()) return std::nullopt;
-        std::copy_n(last_values, floats, rebuilt.begin() + static_cast<std::ptrdiff_t>(first_float));
-      }
-      if (stage == 2u) {
-        const std::byte* const record = static_cast<const std::byte*>(mesh_call.shader) + DOMAIN_LOCAL_TO_WORLD_PARAMETER_FIELD;
-        if (EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_COUNT_FIELD) != 0u && EngineField<std::uint16_t>(record, SHADER_PARAMETER_BUFFER_INDEX_FIELD) == slot) {
-          const std::optional<std::array<float, 16>> previous_mesh = PreviousMeshLocalToWorld(marked);
-          if (!previous_mesh.has_value() || *previous_mesh != next_mesh_transform.local_to_world) return std::nullopt;
-        }
-      }
-      // The vertex stage's own parameter after the SetMesh body: the mesh LocalToWorld with its rows 0-2 normalized
-      // by the engine's function, from last render's LocalToWorld.
-      if (stage == 0u) {
-        const std::byte* const record = static_cast<const std::byte*>(mesh_call.parameters) + VERTEX_NORMALIZED_LOCAL_TO_WORLD_PARAMETER_FIELD;
-        if (const std::uint16_t bytes = std::min<std::uint16_t>(EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_COUNT_FIELD), sizeof(float) * 16u);
-            bytes != 0u && EngineField<std::uint16_t>(record, SHADER_PARAMETER_BUFFER_INDEX_FIELD) == slot) {
-          std::optional<std::array<float, 16>> previous_mesh = PreviousMeshLocalToWorld(marked);
-          if (!previous_mesh.has_value()) return std::nullopt;
-          normalize_matrix_rows(previous_mesh->data(), *reinterpret_cast<const float*>(game_image + NORMALIZED_LOCAL_TO_WORLD_TOLERANCE_OFFSET));
-          const std::size_t first_float = EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_OFFSET_FIELD) / sizeof(float);
-          if (first_float + (bytes / sizeof(float)) > rebuilt.size()) return std::nullopt;
-          std::copy_n(previous_mesh->begin(), bytes / sizeof(float), rebuilt.begin() + static_cast<std::ptrdiff_t>(first_float));
-        }
-      }
-    }
-    return rebuilt;
-  }();
-  if (!rebuilt_rows.has_value() || !marked.skinned || stage != 0u || slot != next_skinned_draw.transform_slot) return rebuilt_rows;
-  std::vector<float> rows = *rebuilt_rows;
-  const std::size_t first = next_skinned_draw.transform_offset / sizeof(float);
-  const std::size_t last = std::min(rows.size(), first + next_skinned_draw.transform_bytes / sizeof(float));
-  for (std::size_t value = first; value < last; ++value) {
-    rows[value] = current[value];
-  }
-  return rows;
 }
 
 }  // namespace batmanac::upscaling
