@@ -5,7 +5,8 @@
 
 // 64-bit helper that runs NVIDIA DLAA, or AMD FSR at native resolution, for the 32-bit Batman: Arkham City add-on. The
 // add-on starts it with its process id, shares the inputs and the output as textures on the same adapter, ordered by a
-// shared fence, and signals one event per frame.
+// shared fence, and signals one event per frame. Started with "physx" after the process id, it runs PhysXCore's CUDA work
+// for the add-on instead (physx_bridge_host.hpp).
 
 #include <d3d11_4.h>
 #include <d3d12.h>
@@ -27,8 +28,10 @@
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers.h>
 
+#include "../physx_bridge/bridge_protocol.h"
 #include "../upscaling/host_protocol.h"
 #include "./fsr_d3d12.hpp"
+#include "./physx_bridge_host.hpp"
 
 namespace {
 
@@ -65,7 +68,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
   std::array<wchar_t, MAX_PATH> executable_path = {};
   GetModuleFileNameW(nullptr, executable_path.data(), static_cast<DWORD>(executable_path.size()));
   const std::filesystem::path host_folder = std::filesystem::path(executable_path.data()).parent_path();
-  const DWORD game_process_id = std::wcstoul(command_line, nullptr, 10);
+  wchar_t* mode = nullptr;
+  const DWORD game_process_id = std::wcstoul(command_line, &mode, 10);
+  // "<process id> physx" runs the PhysX bridge in place of the upscaler.
+  if (std::wstring_view(mode).find(batmanac::physx_bridge::HOST_MODE_ARGUMENT) != std::wstring_view::npos) {
+    return batmanac::physx_bridge::RunHost(game_process_id, host_folder, find_adapter);
+  }
   log_file.open(host_folder / L"renodx-batmanac-dlaa-host64.log", std::ios::trunc);
   Log(std::format("Upscaler host for process {}", game_process_id));
 

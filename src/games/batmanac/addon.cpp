@@ -29,6 +29,7 @@
 #include "../../utils/settings.hpp"
 #include "../../utils/swapchain.hpp"
 #include "./engine_cpu/engine_cpu.hpp"
+#include "./physx_bridge/physx_bridge.hpp"
 #include "./shared.h"
 #include "./upscaling/upscaling.hpp"
 
@@ -88,6 +89,19 @@ auto* prevent_full_screen_setting = new renodx::utils::settings::Setting{
     .tooltip = "Prevent exclusive fullscreen for proper HDR",
     .labels = {"Disabled", "Enabled"},
     .on_change_value = [](float previous, float current) { renodx::mods::swapchain::prevent_full_screen = (current == 1.f); },
+    .is_global = true,
+    .is_visible = []() { return current_settings_mode >= 1; },
+};
+
+// Read in DllMain: the bridge hooks PhysXCore.dll as it loads, so a change applies at the next game start.
+auto* physx_bridge_setting = new renodx::utils::settings::Setting{
+    .key = "PhysXBridge",
+    .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+    .default_value = 1.f,
+    .label = "64-bit PhysX Bridge",
+    .section = "PhysX",
+    .tooltip = "Runs GPU PhysX through the 64-bit helper on D3D12 instead of CUDA. Restart the game to apply.",
+    .labels = {"Disabled", "Enabled"},
     .is_global = true,
     .is_visible = []() { return current_settings_mode >= 1; },
 };
@@ -287,6 +301,7 @@ renodx::utils::settings::Settings settings = {
     },
     force_borderless_setting,
     prevent_full_screen_setting,
+    physx_bridge_setting,
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::BUTTON,
         .label = "Reset All",
@@ -509,6 +524,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
         renodx::mods::swapchain::force_borderless = (force_borderless_setting->GetValue() == 1.f);
         prevent_full_screen_setting->ReadFromConfig(renodx::utils::settings::global_name);
         renodx::mods::swapchain::prevent_full_screen = (prevent_full_screen_setting->GetValue() == 1.f);
+        physx_bridge_setting->ReadFromConfig(renodx::utils::settings::global_name);
+        batmanac::physx_bridge::enabled = (physx_bridge_setting->GetValue() == 1.f);
 
         settings.push_back(new renodx::utils::settings::Setting{
             .value_type = renodx::utils::settings::SettingValueType::TEXT,
@@ -758,6 +775,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
   batmanac::upscaling::Use(fdw_reason, &shader_injection);
   batmanac::engine_cpu::Use(fdw_reason);
+  batmanac::physx_bridge::Use(fdw_reason);
 
   return TRUE;
 }
