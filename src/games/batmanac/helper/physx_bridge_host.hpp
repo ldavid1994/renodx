@@ -23,6 +23,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -225,15 +226,18 @@ template <typename FindAdapter>
   };
   log(std::format("PhysX bridge host for process {}", game_process_id));
 
-  HANDLE game_process = OpenProcess(SYNCHRONIZE, FALSE, game_process_id);
-  HANDLE mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, std::format(L"{}{}", MAPPING_NAME, game_process_id).c_str());
-  HANDLE kick_event = OpenEventW(SYNCHRONIZE, FALSE, std::format(L"{}{}", KICK_EVENT_NAME, game_process_id).c_str());
-  HANDLE done_event = OpenEventW(EVENT_MODIFY_STATE, FALSE, std::format(L"{}{}", DONE_EVENT_NAME, game_process_id).c_str());
+  using UniqueHandle = std::unique_ptr<void, decltype([](HANDLE handle) { CloseHandle(handle); })>;
+  const UniqueHandle game_process(OpenProcess(SYNCHRONIZE, FALSE, game_process_id));
+  const UniqueHandle mapping(OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, std::format(L"{}{}", MAPPING_NAME, game_process_id).c_str()));
+  const UniqueHandle kick_event(OpenEventW(SYNCHRONIZE, FALSE, std::format(L"{}{}", KICK_EVENT_NAME, game_process_id).c_str()));
+  const UniqueHandle done_event(OpenEventW(EVENT_MODIFY_STATE, FALSE, std::format(L"{}{}", DONE_EVENT_NAME, game_process_id).c_str()));
   if (game_process == nullptr || mapping == nullptr || kick_event == nullptr || done_event == nullptr) {
     log(std::format("cannot open the game's objects (error {})", GetLastError()));
     return 1;
   }
-  auto* shared = static_cast<std::byte*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0u, 0u, MAPPING_BYTES));
+  const std::unique_ptr<std::byte, decltype([](std::byte* view) { UnmapViewOfFile(view); })> shared_view(
+      static_cast<std::byte*>(MapViewOfFile(mapping.get(), FILE_MAP_ALL_ACCESS, 0u, 0u, MAPPING_BYTES)));
+  std::byte* shared = shared_view.get();
   auto* header = reinterpret_cast<SharedHeader*>(shared);
   if (shared == nullptr || header->protocol_version != PROTOCOL_VERSION) {
     log("shared block missing or from another version");
@@ -253,7 +257,7 @@ template <typename FindAdapter>
     header->host_status[length] = '\0';
     header->host_error = error;
     host_state.store(HostState::FAILED, std::memory_order_release);
-    SetEvent(done_event);
+    SetEvent(done_event.get());
     return 1;
   };
 
@@ -533,6 +537,9 @@ template <typename FindAdapter>
     if (status != 0) return fail(std::format("cannot create {}: {}", nv::TRANSFER_KERNEL_NAMES[kernel], nv_text(status)), status);
   }
 
+  // Declared before the fence, which may hold it for a pending SetEventOnCompletion until the fence is released.
+  const UniqueHandle fence_event(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+  if (fence_event == nullptr) return fail("cannot create the queues", HRESULT_FROM_WIN32(GetLastError()));
   ComPtr<ID3D12CommandQueue> compute_queue;
   ComPtr<ID3D12CommandQueue> copy_queue;
   ComPtr<ID3D12CommandAllocator> compute_allocator;
@@ -572,8 +579,7 @@ template <typename FindAdapter>
   if (SUCCEEDED(queue_result)) {
     queue_result = copy_list->Close();
   }
-  HANDLE fence_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  if (FAILED(queue_result) || fence_event == nullptr) return fail("cannot create the queues", (FAILED(queue_result) ? queue_result : HRESULT_FROM_WIN32(GetLastError())));
+  if (FAILED(queue_result)) return fail("cannot create the queues", queue_result);
   std::uint64_t fence_value = 0u;
 
 
@@ -589,7 +595,7 @@ template <typename FindAdapter>
   // Waits on the CPU until the fence reaches `value`.
   auto wait_for_gpu = [&](std::uint64_t value) {
     if (fence->GetCompletedValue() < value
-        && (FAILED(fence->SetEventOnCompletion(value, fence_event)) || WaitForSingleObject(fence_event, nv::GPU_WAIT_MILLISECONDS) != WAIT_OBJECT_0)) {
+        && (FAILED(fence->SetEventOnCompletion(value, fence_event.get())) || WaitForSingleObject(fence_event.get(), nv::GPU_WAIT_MILLISECONDS) != WAIT_OBJECT_0)) {
       return false;
     }
     // A removed device reports every fence value as reached.
@@ -757,7 +763,7 @@ template <typename FindAdapter>
   int exit_code = 0;
 
   for (bool running = true; running;) {
-    const std::array<HANDLE, 2> waits = {game_process, kick_event};
+    const std::array<HANDLE, 2> waits = {game_process.get(), kick_event.get()};
     const DWORD woken = WaitForMultipleObjects(static_cast<DWORD>(waits.size()), waits.data(), FALSE, INFINITE);
     if (woken == WAIT_FAILED) {
       exit_code = fail(std::format("waiting for the game's batches failed (error {})", GetLastError()), 0);
@@ -1008,7 +1014,7 @@ template <typename FindAdapter>
         std::memcpy(download_arena + batch.download_begin, readback_mapped + batch.download_begin, batch.download_end - batch.download_begin);
       }
       completed_batches.store(number, std::memory_order_release);
-      SetEvent(done_event);
+      SetEvent(done_event.get());
       ++batches;
       if (const std::uint64_t now = GetTickCount64(); now - last_report >= 10000u) {
         log(std::format("{} batches, {} launches, {} kernel shaders", batches, launches, kernel_shaders.size()));
@@ -1025,12 +1031,6 @@ template <typename FindAdapter>
   for (nv::NvShader shader : transfer_shaders) {
     destroy_cubin(device.Get(), shader);
   }
-  CloseHandle(fence_event);
-  UnmapViewOfFile(shared);
-  CloseHandle(kick_event);
-  CloseHandle(done_event);
-  CloseHandle(mapping);
-  CloseHandle(game_process);
   log(exit_code == 0 ? "PhysX bridge host stopped" : "PhysX bridge host failed");
   return exit_code;
 }
