@@ -23,7 +23,8 @@
 //  - ld/st/atom/red .global and generic: the address register or immediate is zero-extended and moved by base_delta.
 //  - .const symbols live in the mirror at their 32-bit device address: ld.const becomes ld.global there, and mov.u32
 //    of a symbol becomes its address.
-//  - cvta.to.global.u32 is the identity on a 32-bit global address and becomes mov.b32.
+//  - cvta.to.global.u32 is the identity on a 32-bit global address and becomes mov.b32. A cvta to or from a shared or
+//    local address is a lift error: generic accesses are lifted as global ones.
 //  - tex.1d on a texture reference reads the mirror through its TextureSlot {address, count, channels, 0} at a fixed
 //    64-bit GPU address; an index outside [0, count) reads zeros.
 //  - .func definitions and declarations are dropped: the modules make no calls.
@@ -49,6 +50,7 @@ struct LiftResult {
 [[nodiscard]] static LiftResult LiftPtx(std::string_view source, const LiftInputs& inputs) {
   static const std::regex MEMORY(R"(^(\s*)(@!?%\w+\s+)?(ld|st|atom|red|ldu)((?:\.[a-z0-9_]+)*)(\s+)([^\[]*)\[([^\]]+)\](.*)$)");
   static const std::regex CVTA(R"(^(\s*)(@!?%\w+\s+)?cvta\.to\.global\.u32\s+(%\w+),\s*(%\w+);(.*)$)");
+  static const std::regex CVTA_SHARED_OR_LOCAL(R"(\bcvta\.(?:to\.)?(?:shared|local)\b)");
   static const std::regex MOV_SYMBOL(R"(^(\s*)(@!?%\w+\s+)?mov\.u32\s+(%\w+),\s*(\w+)(?:\+(-?\d+))?;(.*)$)");
   static const std::regex TEX(
       R"(^(\s*)(@(!?)(%\w+)\s+)?tex\.1d\.v4\.(f32|u32|s32)\.s32\s+\{\s*(%\w+),\s*(%\w+),\s*(%\w+),\s*(%\w+)\s*\},\s*\[(\w+),\s*\{\s*(%\w+)\s*\}\];(.*)$)");
@@ -171,6 +173,10 @@ struct LiftResult {
     if (depth == 0) {
       out += line + "\n";
       state = State::TOP;
+      continue;
+    }
+    if (const std::string_view code = std::string_view(line).substr(0u, line.find("//")); std::regex_search(code.begin(), code.end(), CVTA_SHARED_OR_LOCAL)) {
+      result.errors.push_back(std::format("shared or local cvta: {}", line));
       continue;
     }
     if (std::regex_match(line, match, TEX)) {
