@@ -7,7 +7,7 @@ HDR10 and native-resolution DLAA / FSR anti-aliasing for the **Steam GOTY** rele
 
 ## Installation
 
-1. Extract `renodx-batmanac.addon32` and `renodx-batmanac-dlaa-host64.exe` from `renodx-batmanac.zip` (it holds the add-on and helper only) into `Binaries\Win32\` next to `BatmanAC.exe`. **For AMD FSR:** grab `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from AMD's FidelityFX SDK v2.4.0 (not bundled, just like `nvngx_dlss.dll` for DLAA) and place them in `Binaries\Win32\` too.
+1. Extract `renodx-batmanac.addon32`, `renodx-batmanac-dlaa-host64.exe` and `renodx-batmanac-physx-host64.cache` from `renodx-batmanac.zip` into `Binaries\Win32\` next to `BatmanAC.exe`. **For AMD FSR:** grab `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from AMD's FidelityFX SDK v2.4.0 (not bundled, just like `nvngx_dlss.dll` for DLAA) and place them in `Binaries\Win32\` too.
 2. **For NVIDIA DLAA (optional):** Place `nvngx_dlss.dll` (DLSS 310 or newer, not bundled due to NVIDIA's license) into `Binaries\Win32\`. Without it, or on non-RTX GPUs, the mod automatically falls back to FSR.
 3. **Recommended launcher settings:**
    - **DirectX 11 Features:** On (DX9 is unsupported).
@@ -34,8 +34,16 @@ Because DLSS and FSR 3.1/4 only ship as 64-bit DLLs while `BatmanAC.exe` is 32-b
 - **Engine-driven per-object motion vectors:** Covers skinned characters, CPU cloth/capes, rigid movers and PhysX debris, DX11 tessellated meshes (dual-frame Hull + Domain evaluation), shader-animated foliage/vines/LOD fades, ropes and chains, ocean waves, and depth-writing particles/snow, with lifetimes tied to engine destructors.
 - **Masks & overlays:** Feeds translucent effects into DLSS's bias-current-color mask and AMD-spec FSR Transparency & Composition / reactive masks; holds back falling rain and front-end menu dirt until after the upscaler; writes closest-pane depth/motion on museum wire-mesh display glass so the grid stays straight.
 
-### CPU Performance Fix
+### 64-bit PhysX Bridge (NVIDIA)
+With PhysX on High, the game runs PhysXCore's CUDA kernels through the 32-bit CUDA runtime. The bridge records PhysXCore's CUDA work in the add-on and runs it in the 64-bit helper on D3D12 instead, with the kernels' own PTX compiled through NVAPI:
+- **Setting:** **64-bit PhysX Bridge** (PhysX section, Advanced), default `Enabled`. Read at game start: restart the game after changing it.
+- **Shader cache:** `renodx-batmanac-physx-host64.cache` beside `renodx-batmanac-dlaa-host64.exe` lists the kernel shapes already seen; the helper builds them at launch, before PhysX switches over, so play does not stop to compile them. New shapes are appended as they appear. The bundled file covers the Courthouse, the open world, Wonder City and challenge maps.
+- **Fallback:** Without a CUDA device, without NVAPI, or on a driver without D3D12 cubin shaders, the add-on logs the reason in `ReShade.log` and PhysX keeps running as it does without the mod.
+
+### CPU Performance Fixes
 - Deduplicates UE3's per-frame vertex declarations and holds bound shader states until their vertex shader ends, eliminating `~2.65 ms/frame` of redundant DX11 `CreateInputLayout` rebuilds (active whether DLAA/FSR is on or off).
+- **`_CIfmod` x87 fast path:** particle rotation wraps call msvcr90's `fmod` about 370 000 times a second at the Courthouse; the common case is answered on the x87 registers, bit-identical to msvcr90, and every other input goes to msvcr90 itself.
+- **Particle sort:** the sprite particle sort (`Sort<FParticleOrder>`) uses a stable radix sort above 64 entries, in the engine's order (largest key first); smaller sorts and NaN keys stay on the engine's own sort.
 
 ## Key Settings
 
@@ -49,6 +57,31 @@ Because DLSS and FSR 3.1/4 only ship as 64-bit DLLs while `BatmanAC.exe` is 32-b
 - **Motion Blur** (with Anti-Aliasing on): `Off` (default), `Object Only` (moving objects such as characters, capes and combat, without camera blur), or `Camera + Object`. Jimenez 2014 reconstruction (foreground/background split, directional neighbor dilation) on the anti-aliased HDR image, from the same motion vectors and depth the upscaler gets. **Strength** is the shutter angle (`50` = 180°), **Quality** the taps per pixel (`Low (9)`, `Medium (15)` default, `High (21)`). Requires the launcher's Motion Blur off.
 - **Ambient Occlusion:** `Game Default` (the game's HBAO), `CORTAO` (Circular Occluder Ray-Traced AO) or `GT-VBAO` (ground-truth AO with a visibility bitmask), each replacing HBAO and requiring MSAA off (with MSAA on, the game's HBAO is used). **Quality** picks the depth samples per pixel (`Low`, `Medium` default, `High`: CORTAO 4 / 8 / 16, GT-VBAO 12 / 24 / 48), **Strength** is the power its occlusion is raised to, times 50 (`50` = base occlusion, `100` default = squared, `200` = fourth power, `0` = off). Filtered over time by DLAA/FSR when they are on; without them CORTAO uses its 13-tap filter and GT-VBAO three denoise passes.
 - **Upscaler Status:** Displays the active upscaler and DLL version, or explains why anti-aliasing was disabled.
+- **64-bit PhysX Bridge** (PhysX section, Advanced): `Enabled` (default) or `Disabled`; applies at the next game start.
+
+## Optional: `BmEngine.ini` Texture Streaming Tweak
+
+Optional and applied by you, not by the mod. It cuts UE3's DX11 `CreateTexture2D` mip churn while gliding through the open world. Back up `Documents\WB Games\Batman Arkham City GOTY\BmGame\Config\BmEngine.ini` first, then set:
+
+```ini
+[TextureStreaming]
+PoolSize=4096
+MemoryMargin=64
+HysteresisLimit=60
+DropMipLevelsLimit=48
+StopIncreasingLimit=48
+StopStreamingLimit=24
+MinTimeToGuaranteeMinMipCount=10
+MaxTimeToGuaranteeMinMipCount=60
+
+[SystemSettings]
+OnlyStreamInTextures=True
+```
+
+- In testing it cut open-world hitches of 30 ms or more by 83% and lifted 1% lows from 36.6 to 54.7 FPS.
+- With 4K/8K texture packs (such as Redux), watch the 32-bit game's memory on very long sessions.
+- The game or launcher can reset `PoolSize`; making `BmEngine.ini` read-only keeps it.
+- Excluding the game folder from Windows Defender real-time scanning avoids scan spikes on `.upk` / `.tfc` streaming reads.
 
 ## Known Limitations
 
