@@ -16,15 +16,15 @@
 
 namespace batmanac::engine_cpu {
 
-// One entry of the engine's sprite particle sort: a particle index and its float sort key.
+// One entry of the UE3 sprite particle sort: a particle index and its float sort key.
 struct ParticleOrder {
   std::int32_t particle_index;
   float key;
 };
 
-// Sorts the entries by key, largest first, like the engine's comparison. Equal keys, including -0.0 and +0.0, keep
-// their input order. Returns false and leaves the entries unchanged when a key is NaN. Grows the scratch buffer to the
-// entry count.
+// Sorts the entries by key, largest first, like the stock comparison. Equal keys, including -0.0 and +0.0, keep their
+// input order. Returns false and leaves the entries unchanged when a key is NaN. Grows the scratch buffer to the entry
+// count.
 [[nodiscard]] inline bool SortByKeyDescending(std::span<ParticleOrder> entries, std::vector<ParticleOrder>* scratch) {
   constexpr std::uint32_t SIGN_BIT = 0x80000000u;
   constexpr std::uint32_t INFINITY_BITS = 0x7F800000u;

@@ -1,6 +1,6 @@
-// The Ocean Waves' motion. Evaluates the position from the game's Waves vertex shader at this render and at last
-// render, for the grid point that held the same world point then. That point's rim fade is computed the same way as in
-// the game's vertex buffer.
+// The Ocean Waves' motion. Evaluates the position from the stock Waves vertex shader at this render and at last render,
+// for the grid point that held the same world point then. That point's rim fade is computed the same way as in the
+// stock vertex buffer.
 
 #include "./upscaling_ocean_motion.hlsli"
 
@@ -11,7 +11,7 @@ void AddWave(float4 ripple, float4 sample_position, float4 direction, float4 fre
   horizontal += dot(abs(frac(phase + 0.25f) * 2.f - 1.f) - 0.5f, frequencies) * direction.xy;
 }
 
-// Returns the displaced, translated world position of a grid point with its rim fade, computed like the game's shader.
+// Returns the displaced, translated world position of a grid point with its rim fade, computed like the stock shader.
 float4 WavesWorld(float4 constants[29], float2 grid, float rim) {
   float4 world = GridWorld(constants, grid);
   // World point where the waves are sampled (with the camera position added back).
@@ -24,7 +24,7 @@ float4 WavesWorld(float4 constants[29], float2 grid, float rim) {
   ripple = abs(frac(ripple) - 0.5f) - 0.25f;
   float height = 0.f;
   float2 horizontal = 0.f;
-  // Sum the waves in the game's order.
+  // Sum the waves in the same order as the stock shader.
   AddWave(ripple, sample_position, constants[26], constants[18], constants[22], height, horizontal);
   AddWave(ripple, sample_position, constants[25], constants[17], constants[21], height, horizontal);
   AddWave(ripple, sample_position, constants[27], constants[19], constants[23], height, horizontal);

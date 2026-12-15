@@ -340,7 +340,7 @@ static void* __fastcall OnConstructViewInfo(void* view_info, void*, void* scene_
       return true;
     });
     if (jitter.has_value()) {
-      // The renderer draws from its own copy. The HUD's Canvas keeps using the FSceneView, whose Project places
+      // The renderer draws from a separate copy. The HUD's Canvas keeps using the FSceneView, whose Project places
       // world-anchored HUD markers. Remove the jitter from its view-projection by subtracting ViewMatrix column 2 times
       // the offset.
       const Matrix4 view_matrix = EngineField<Matrix4>(scene_view, VIEW_MATRIX_FIELD);
@@ -357,7 +357,7 @@ static void* __fastcall OnConstructViewInfo(void* view_info, void*, void* scene_
 }
 
 // BatmanAC.exe's InitViews, __thiscall on the renderer with no stack arguments. When it returns in a player render,
-// record the player's view per view state: its matrices without the jitter, its PreViewTranslation, and the engine's
+// record the player's view per view state: its matrices without the jitter, its PreViewTranslation, and the engine
 // history reset. Exclude the instant-switch term when the camera's ViewTarget is the view state's previous one.
 static void __fastcall OnInitViews(void* renderer, void*) {
   const std::uintptr_t return_offset = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - game_image;
@@ -738,7 +738,7 @@ static void __fastcall OnRenderScene(void* renderer, void*) {
   render_bracket = {.render = render, .engine_frame = engine_frame};
   render_scene_trampoline(renderer);
   render_bracket = outer_bracket;
-  // A capture or extra-family render can bind twins before the player render's upscale attempt. Restore the game's
+  // A capture or extra-family render can bind twins before the player render's upscale attempt. Restore the game
   // samplers after it too.
   if (!BindsBiasedSamplers()) {
     RestoreGameSamplers(reinterpret_cast<ID3D11DeviceContext*>(game_queue.load()->get_immediate_command_list()->get_native()));
@@ -817,7 +817,7 @@ static std::uintptr_t __fastcall OnGroupBegin(void* renderer, void*, std::uint32
     if (group == 3u && player_render && resolve_state.group_three_upscale_render == resolve_state.player_render) {
       OnUpscalerEntry(renderer, UpscalePlace::GROUP_THREE_BEGIN);
     }
-    // Without the engine's depth texture and its view, the upscale turns anti-aliasing off and logs the reason.
+    // Without the engine depth texture and its view, the upscale turns anti-aliasing off and logs the reason.
     const SceneDepthTexture scene_depth = ReadSceneDepthTexture();
     const bool copies_group_one = (group == 2u && player_render && particle_recorder.count != 0u && scene_depth.texture != nullptr);
     // A render upscaled at the group-6 call reads the scene depth as groups 1-2 left it.

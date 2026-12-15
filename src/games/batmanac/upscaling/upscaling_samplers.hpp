@@ -33,8 +33,7 @@ namespace batmanac::upscaling {
 
 // The tracked device's immediate context as a queue, from its init_command_queue.
 static std::atomic<reshade::api::command_queue*> game_queue = nullptr;
-// The game's device, which is the one held by the engine's RHI when ReShade reports it. The upscaler ignores other
-// devices.
+// The game device, which is the one held by the engine RHI when ReShade reports it. The upscaler ignores other devices.
 static std::atomic<reshade::api::device*> game_device = nullptr;
 
 static void ReleaseTwinBindings() {
@@ -62,7 +61,7 @@ static void ReleaseTwinBindings() {
 }
 
 // Twins are bound only while the upscaler accumulates: anti-aliasing is on, a scene render is running and the frame has
-// not attempted its upscale yet. Draws after the attempt, successful or not, keep the game's LOD. So do the HUD and
+// not attempted its upscale yet. Draws after the attempt, successful or not, keep the stock LOD. So do the HUD and
 // other draws outside FSceneRenderer::Render.
 [[nodiscard]] static bool BindsBiasedSamplers() {
   if (aa_enabled == 0.f || !aa_resolving.load() || render_bracket.render == SceneRender::NONE
@@ -70,7 +69,7 @@ static void ReleaseTwinBindings() {
   return true;
 }
 
-// Restores the game's samplers in slots that the engine does not set again after the twins are no longer needed.
+// Restores the game samplers in slots that the engine does not set again after the twins are no longer needed.
 static void RestoreGameSamplers(ID3D11DeviceContext* context) {
   if (std::ranges::all_of(twin_bindings, [](const TwinBinding& binding) { return binding.game_sampler == nullptr; })) return;
   std::array<ID3D11SamplerState*, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT> bound = {};
@@ -169,7 +168,7 @@ static void OnInitSampler(reshade::api::device* device, const reshade::api::samp
   game_sampler->GetDesc(&sampler_desc);
   D3D11_SAMPLER_DESC twin_desc = sampler_desc;
   // D3D11 rejects a bias below D3D11_MIP_LOD_BIAS_MIN. A sampler already at that limit has no biased twin, because
-  // D3D11 would return the game's own sampler for the same description.
+  // D3D11 would return the original sampler for the same description.
   twin_desc.MipLODBias = std::max(sampler_desc.MipLODBias - 1.f, D3D11_MIP_LOD_BIAS_MIN);
   if (twin_desc.MipLODBias == sampler_desc.MipLODBias) return;
   ID3D11Device* native_device = nullptr;
@@ -183,7 +182,7 @@ static void OnInitSampler(reshade::api::device* device, const reshade::api::samp
   }
   // D3D11 returns the same object for identical descriptions, so the same game sampler can arrive again. Release the
   // reference to its earlier twin in that case.
-  // Release outside the lock. A twin can also be another game sampler, and its last release runs this add-on's destroy
+  // Release outside the lock. A twin can also be another game sampler, and its last release runs the sampler destroy
   // callback.
   ID3D11SamplerState* replaced_twin = nullptr;
   RunAtBoundary("out of memory at sampler creation", [&]() {
@@ -240,7 +239,7 @@ static void OnPushDescriptors(
       }
     }
   }
-  // Every push to the immediate context updates its slots' record. The upscaler uses that record to restore the game's
+  // Every push to the immediate context updates its slots' record. The upscaler uses that record to restore the game
   // samplers.
   if (reshade::api::command_queue* queue = game_queue.load(); queue != nullptr && cmd_list == queue->get_immediate_command_list()) {
     for (std::uint32_t i = 0u; i < update.count; ++i) {

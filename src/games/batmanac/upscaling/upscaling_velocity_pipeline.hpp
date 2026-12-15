@@ -59,7 +59,7 @@ namespace batmanac::upscaling {
   }
   // Build the copies. Each program's body (and each hull shader phase's) runs a second time for last frame, with these
   // changes:
-  // - Its temps are placed after the game's.
+  // - Its temps are placed after the original ones.
   // - Its constant buffers are read from free slots, where last frame's copies are bound.
   // - The registers that carry last frame's shape to the position (traced back from the domain shader's SV_Position)
   //   move to registers that neither side of each interface uses.
@@ -503,7 +503,7 @@ namespace batmanac::upscaling {
   };
 
   // Builds the copy of a program. For each section it emits the declarations, with those for last frame's registers
-  // added after the last of their kind, then the game's body (outputs redirected in the domain shader), then last
+  // added after the last of their kind, then the original body (outputs redirected in the domain shader), then last
   // frame's body.
   auto build = [&](std::size_t stage, const std::array<Maps, 3>& section_maps, const std::array<RegisterMap, 3>& signature_maps) {
     const Program& program = programs[stage];
@@ -619,7 +619,7 @@ namespace batmanac::upscaling {
         const Instruction& instruction = program.instructions[i];
         const int kind = kind_of_declaration(instruction.opcode);
         if (instruction.opcode == dxbc::DCL_TEMPS_OPCODE && copies_body) {
-          // Declares the game's temps, last frame's temps and the unused one.
+          // Declares the original temps, last frame's temps and the unused one.
           emit(std::array<std::uint32_t, 2>{program.code[instruction.start], 2u * temps + 1u});
         } else if (domain_stage && kind == 3) {
           // dcl_output_siv o0.xyzw, position; dcl_output o1.xyzw; dcl_output o2.xyzw.

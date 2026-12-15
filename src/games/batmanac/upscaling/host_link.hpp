@@ -34,8 +34,8 @@
 namespace batmanac::upscaling {
 
 // DLSS ships only for x64, so the upscaler (DLSS or FSR) runs in a 64-bit host process. The add-on writes the inputs
-// into shared textures, signals the host, and composites the host's output over the scene once the GPU has it. The CPU
-// normally finds the host's answer to the previous frame already there.
+// into shared textures, signals the host, and composites the host output over the scene once the GPU has it. The CPU
+// normally finds the answer to the previous frame already there.
 // Any failure turns anti-aliasing off until the device is recreated, and the scene then stays as the game drew it. A
 // failed evaluation may be detected one frame late, so that frame can still show the previous output.
 struct HostLink {
@@ -45,7 +45,7 @@ struct HostLink {
   HANDLE host_process = nullptr;
   // When the host was started. It must report ready within HOST_READY_MILLISECONDS.
   std::uint64_t host_started_tick = 0u;
-  // Set at device creation: the path of the host next to this add-on, and the game's GPU.
+  // Set at device creation: the path of the host next to this add-on, and the game GPU.
   std::wstring host_path;
   LUID adapter_luid = {};
   SharedBlock* block = nullptr;
@@ -58,8 +58,8 @@ struct HostLink {
   std::uint64_t done_value = 0u;
   // Whether a request's answer is still unread. It is read at the next request and has normally arrived long before.
   bool pending = false;
-  // Whether the last answer was a frame evaluated with the requested preset. The host's feature is then ready, so the
-  // next request does not need to wait for its answer.
+  // Whether the last answer was a frame evaluated with the requested preset. The upscaler is then ready, so the next
+  // request does not need to wait for its answer.
   bool steady = false;
   float steady_preset = 0.f;
   ID3D11UnorderedAccessView* depth_uav = nullptr;
@@ -104,9 +104,9 @@ static void TurnOffAntiAliasing(std::string_view reason) {
 // stores the operation here, and the next present turns anti-aliasing off.
 static std::atomic<const char*> out_of_memory_operation = nullptr;
 
-// Runs the add-on's work in an engine detour or ReShade callback. If it runs out of memory, the records may be half
-// written, so resolving stops immediately and the next present turns anti-aliasing off for the session. The caller
-// still makes the game's call exactly once.
+// Runs add-on work in an engine detour or ReShade callback. If it runs out of memory, the records may be half written,
+// so resolving stops immediately and the next present turns anti-aliasing off for the session. The caller still makes
+// the original call exactly once.
 template <typename Work>
 static void RunAtBoundary(const char* operation, Work&& work) noexcept {
   try {
@@ -184,19 +184,19 @@ static HRESULT WaitForFenceValue(std::uint64_t value, DWORD timeout) {
   return result;
 }
 
-// Returns the host's status: the running upscaler and its version, or why it failed.
+// Returns the host status: the running upscaler and its version, or why it failed.
 static std::string_view HostStatusText() {
   return {host_link.block->upscaler_status, strnlen(host_link.block->upscaler_status, sizeof(host_link.block->upscaler_status))};
 }
 
-// Returns the host's failure and its reason when it wrote one, else `otherwise`.
+// Returns the host failure and its reason when it wrote one, else `otherwise`.
 static std::string HostFailure(std::string_view otherwise) {
   if (host_link.block->host_state != HostState::FAILED) return std::string(otherwise);
   return std::format("the host stopped: {} (0x{:08X})", HostStatusText(), static_cast<std::uint32_t>(host_link.block->host_error));
 }
 
-// Reads the host's answer to the pending request, waiting at most `timeout` ms. Returns false when the host did not
-// answer or did not evaluate the frame. Anti-aliasing is then off, and a host that did not answer is terminated.
+// Reads the answer to the pending request, waiting at most `timeout` ms. Returns false when the host did not answer or
+// did not evaluate the frame. Anti-aliasing is then off, and a host that did not answer is terminated.
 [[nodiscard]] static bool ReadHostAnswer(DWORD timeout) {
   if (!host_link.pending) return true;
   host_link.pending = false;
@@ -337,7 +337,8 @@ static std::string HostFailure(std::string_view otherwise) {
                                                            &host_link.transparency_composition_uav))
             && SUCCEEDED(device->CreateShaderResourceView(host_link.textures[static_cast<std::uint32_t>(SharedTexture::MOTION_VECTORS)], nullptr, &host_link.motion_vector_srv))
             && SUCCEEDED(device->CreateShaderResourceView(host_link.textures[static_cast<std::uint32_t>(SharedTexture::DEPTH)], nullptr, &host_link.depth_srv));
-  // Create the fence. It is shared by name, which the host's FSR device uses to open it, and duplicated into the host.
+  // Create the fence. It is shared by name, which the FSR device in the host uses to open it, and duplicated into the
+  // host.
   ID3D11Device5* device5 = nullptr;
   HANDLE host_fence_handle = nullptr;
   created = created && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&device5)))

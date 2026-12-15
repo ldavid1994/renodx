@@ -145,7 +145,7 @@ static bool WrittenSinceDrawn(const EngineWrittenBuffer& record, std::uint64_t f
 
 // Queues an engine object's destruction so the render thread can erase its records. Call with the queue's lock held.
 // Stores the last player render that can still draw what the engine passed to the render thread before the destruction.
-// That is the next one, because the engine's frame-end wait keeps the render thread at most one frame behind.
+// That is the next one, because the engine frame-end wait keeps the render thread at most one frame behind.
 static void QueueEnd(std::vector<EndedObject>* ended, const void* object) {
   const std::shared_lock render_lock(shared_player_render.mutex);
   ended->push_back({.address = reinterpret_cast<std::uintptr_t>(object), .render = shared_player_render.value + 1u});

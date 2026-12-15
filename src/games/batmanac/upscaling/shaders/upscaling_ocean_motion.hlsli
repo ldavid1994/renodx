@@ -1,6 +1,6 @@
-// Shared by the Ocean motion vertex shaders. Evaluates the position from the game's Waves or Skirt vertex shader twice:
+// Shared by the Ocean motion vertex shaders. Evaluates the position from the stock Waves or Skirt vertex shader twice:
 // with this render's buffers, and with last render's buffers at the grid point that held the same world point then.
-// b0 and b1 are the game's buffers at the draw. b2 and b11 are last render's copies. b3 is the map from this render's
+// b0 and b1 are the game buffers at the draw. b2 and b11 are last render's copies. b3 is the map from this render's
 // grid to last render's.
 
 #include "./upscaling_motion.hlsli"

@@ -21,7 +21,7 @@ enum class HostState : std::uint32_t {
   FAILED = 2u,
 };
 
-// The upscaler that evaluates the frame: NVIDIA DLAA on the host's D3D11 device, or AMD FSR on a D3D12 device that the
+// The upscaler that evaluates the frame: NVIDIA DLAA on the host D3D11 device, or AMD FSR on a D3D12 device that the
 // host creates on demand.
 enum class Upscaler : std::uint32_t {
   DLSS = 0u,
@@ -41,8 +41,8 @@ inline constexpr std::uint32_t SHARED_TEXTURE_COUNT = 6u;
 inline constexpr const wchar_t* SHARED_TEXTURE_NAMES[SHARED_TEXTURE_COUNT] = {L"color", L"depth", L"motion", L"bias", L"output", L"composition"};
 
 // A shared fence orders access to the textures. The add-on signals a request's value (odd) once its inputs are written.
-// The host waits for it on its GPU, evaluates, and signals the next value (even). The add-on's GPU waits for that value
-// before reading the output.
+// The host waits for it on its GPU, evaluates, and signals the next value (even). The GPU queue of the add-on waits for
+// that value before reading the output.
 struct SharedBlock {
   std::uint32_t protocol_version;
   // Written by the add-on.
@@ -70,7 +70,7 @@ struct SharedBlock {
   // FSR's RCAS sharpening pass (1 for on, 0 for off) and its strength, from 0 (lightest) to 1.
   std::uint32_t sharpening;
   float sharpness;
-  // The fence's handle in the host's process, duplicated there with each texture generation.
+  // Fence handle in the host process, duplicated there with each texture generation.
   std::uint64_t fence_handle;
   // The value that the add-on signaled for this frame.
   std::uint64_t request_value;
@@ -83,14 +83,13 @@ struct SharedBlock {
   std::uint32_t dlss_available;
   // The value that the host signaled after this frame's work, whether or not it succeeded.
   std::uint64_t done_value;
-  // The upscaler and version used for the current texture generation, null-terminated. Set before the host's first
-  // answer.
+  // The upscaler and version used for the current texture generation, null-terminated. Set before the first answer.
   char upscaler_status[64];
 };
 static_assert(sizeof(SharedBlock) == 176u && offsetof(SharedBlock, fence_handle) == 72u && offsetof(SharedBlock, done_value) == 104u,
               "the add-on and the 64-bit host must see the same SharedBlock layout");
 
-// Prefixes of kernel object names. The game's process id is appended, and for textures also the generation.
+// Prefixes of kernel object names. The game process id is appended, and for textures also the generation.
 inline constexpr const wchar_t* SHARED_BLOCK_NAME = L"Local\\batmanac_upscaling_block_";
 inline constexpr const wchar_t* REQUEST_EVENT_NAME = L"Local\\batmanac_upscaling_request_";
 inline constexpr const wchar_t* DONE_EVENT_NAME = L"Local\\batmanac_upscaling_done_";

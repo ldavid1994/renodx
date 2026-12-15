@@ -26,15 +26,15 @@
 // Faster paths for engine CPU work: a bit-identical replacement for the fmod import, and the sprite particle sort.
 namespace batmanac::engine_cpu {
 
-// The exe's IAT slot for msvcr90's _CIfmod (4-byte aligned). It is checked against the export before it is swapped.
+// IAT slot for msvcr90!_CIfmod (4-byte aligned). It is checked against the export before it is swapped.
 constexpr std::uintptr_t FMOD_IMPORT_SLOT_OFFSET = 0xE054DCu;
 
-// The exe's Sort<FParticleOrder>, called by the sprite particle sort, and its first bytes, which are checked before it
-// is hooked.
+// UE3 Sort<FParticleOrder>, called by the sprite particle sort, and its first bytes, which are checked before it is
+// hooked.
 constexpr std::uintptr_t PARTICLE_SORT_OFFSET = 0x65B310u;
 constexpr std::array<std::uint8_t, 16> PARTICLE_SORT_BYTES = {
     0x8B, 0x4C, 0x24, 0x08, 0x81, 0xEC, 0x04, 0x01, 0x00, 0x00, 0x83, 0xF9, 0x02, 0x0F, 0x8C, 0x82};
-// Up to this count, use the engine's sort, since the setup of the radix passes costs more than it saves.
+// Up to this count, use the stock sort, since the setup of the radix passes costs more than it saves.
 constexpr std::int32_t ENGINE_SORT_MAX_COUNT = 64;
 
 static void* crt_fmod = nullptr;
@@ -44,7 +44,7 @@ static void** fmod_import_slot = nullptr;
 using ParticleSortFunction = void(__cdecl*)(ParticleOrder*, std::int32_t);
 static ParticleSortFunction particle_sort_trampoline = nullptr;
 
-// Called through the exe's _CIfmod import with y in st0 and x in st1. Pops both and leaves fmod(x, y) in st0.
+// Called through the _CIfmod import with y in st0 and x in st1. Pops both and leaves fmod(x, y) in st0.
 // msvcr90 classifies both with fxam. For a positive normal y, a normal x reaches fprem, which returns x when |x| < y,
 // and a zero or denormal x returns +0.0. This function handles those cases without another x87 register.
 // Every other input jumps to msvcr90 with the x87 stack unchanged. eax and the flags are restored on every path.

@@ -136,7 +136,7 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
     return false;
   }
   // Scene depth written by the base passes. Use the copy made when group 3 began in a render where group 3 cleared the
-  // depth, otherwise the engine's depth.
+  // depth, otherwise the engine depth.
   const bool reads_group_three_depth = (resolve_state.group_three_depth_render == resolve_state.player_render);
   ID3D11ShaderResourceView* const scene_depth_srv = (reads_group_three_depth ? resolve_state.group_three_depth_srv : ReadSceneDepthTexture().srv);
   if (scene_depth_srv == nullptr) {
@@ -435,8 +435,8 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
       },
       [&]() {
         ID3D11ShaderResourceView* const composite_input = MotionBlurredOutput(cmd_list, constants, history_valid);
-        // Save and restore the engine's state. Binding the scene as a render target unbinds it everywhere it is bound
-        // as an input, so restore the render targets before the shader inputs.
+        // Save and restore the engine state. Binding the scene as a render target unbinds it everywhere it is bound as
+        // an input, so restore the render targets before the shader inputs.
         std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> saved_render_targets = {};
         ID3D11DepthStencilView* saved_depth_view = nullptr;
         context->OMGetRenderTargets(static_cast<UINT>(saved_render_targets.size()), saved_render_targets.data(), &saved_depth_view);
@@ -609,7 +609,7 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
       resolved = Resolve(cmd_list, surface);
     }
   }
-  // Restore the game's samplers once the upscale has been attempted.
+  // Restore the game samplers once the upscale has been attempted.
   if (!BindsBiasedSamplers()) {
     RestoreGameSamplers(reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()));
   }
@@ -620,7 +620,7 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
     return;
   }
 
-  // Replays the held-back particle draws into the scene, then restores the engine's state.
+  // Replays the held-back particle draws into the scene, then restores the engine state.
   // Soft particles read the upscaler's composite in place of either scene texture. It is the same scene whether or not
   // a debug view was shown. Its alpha is group 1's when that was copied as group 2 began, otherwise the accumulated
   // alpha.
@@ -729,7 +729,7 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
       offsets[0] = 0u;
       arguments.first = 0u;
     }
-    // A draw that depth-tested against the engine's depth texture uses group 1's copy of it.
+    // A draw that depth-tested against the engine depth texture uses group 1's copy of it.
     ID3D11DepthStencilView* depth_view = draw.depth_view;
     if (group_one_copied && depth_view != nullptr) {
       ID3D11Resource* depth_resource = nullptr;

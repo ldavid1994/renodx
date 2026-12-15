@@ -355,7 +355,7 @@ static void NoteMeshParameters(std::size_t stage, const void* parameters, const 
 
 // Last render's value of a scene info's material SetMesh parameter (MESH_PARAMETER_BYTES order), for when no draw
 // recorded it last render. The engine keeps no older copy of these values. The sources are:
-// - This render's value, when none of the engine's inputs changed since.
+// - This render's value, when no engine input changed since.
 // - The bounds from before the scene info's first transform update since then.
 // - The interactive foliage values from before their first update since then.
 // - The LOD fade computed from last render's view origin and bounds, cached for the render.
@@ -597,8 +597,7 @@ static std::array<std::uint32_t, 4> UnselectedMaterialColor() {
 // - The values that a draw of any scene info with the proxy read in the stage and pass last render.
 // - If no such draw ran, this render's values of the stage's Set (set_call, the draw's), when none of their inputs
 //   changed between the two renders.
-// - If only the times changed, the engine's evaluation of the stage with the Set's render context at last render's
-//   times.
+// - If only the times changed, the engine evaluation of the stage with the Set render context at last render's times.
 // Returns null when none applies, when that Set evaluated into a temporary, or when last render's draws read different
 // values.
 static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, std::uintptr_t proxy, std::size_t stage, std::optional<MeshPass> pass,
@@ -606,9 +605,9 @@ static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, 
   if (LastRenderHistoryLost()) return nullptr;
   const std::uint64_t frame = resolve_state.player_render;
   const auto previous_parity = static_cast<std::size_t>((frame - 1u) & 1u);
-  // Runs the engine's evaluation of the stage into a temporary cache, as a SetShader does for a context without its
-  // cache flag. It uses the Set's context at last render's times. Runs only for a Set at this render's times, once per
-  // render for the proxy and stage.
+  // Runs the engine evaluation of the stage into a temporary cache, as a SetShader does for a context without its cache
+  // flag. It uses the Set's context at last render's times. Runs only for a Set at this render's times, once per render
+  // for the proxy and stage.
   // The temporary's arrays are freed the same way the SetShader frees them. The caller has held material_writers.mutex
   // shared since the input check found that only the times changed.
   auto at_last_times = [&]() -> std::pair<const MaterialValues*, UnchangedMaterial> {
@@ -677,9 +676,9 @@ static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, 
     // - No function that changes what the proxy resolves to is running. No MaterialInstance, FMaterial or shader map
     //   read along GetMaterial's chain has a stamp from this render or last render. That chain is each link's FMaterial
     //   while it has no shader map, then its fallback's render proxy.
-    // - No MaterialInstance resource received a parameter or parent command along the chain that the engine's Get*Value
-    //   calls follow. That chain is a MaterialInstance resource, then its parent's render proxy, up to a UMaterial
-    //   default instance.
+    // - No MaterialInstance resource received a parameter or parent command along the chain that the Get*Value calls
+    //   follow. That chain is a MaterialInstance resource, then its parent's render proxy, up to a UMaterial default
+    //   instance.
     // Only the times count as changed when the stage reads Time or RealTime, or a MaterialInstanceTimeVarying resource
     // of the chain has an over-time curve.
     UnchangedMaterial unchanged = [&]() -> UnchangedMaterial {
@@ -801,7 +800,7 @@ static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, 
 
 // Returns whether the engine animates a material draw's vertices in its shaders. The material must modify mesh
 // positions, and one of these must apply to a stage that the draw runs (vertex, plus hull and domain when tessellated):
-// - An expression reads the engine's time or a flipbook.
+// - An expression reads engine time or a flipbook.
 // - A value uploaded by the stage's binding entries this render differs from what last render's draw of the scene info
 //   in the pass read.
 // - A value that the stage's material SetMesh writes for the scene info differs from last render's.
@@ -911,7 +910,7 @@ static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, 
   return decided(AnimatedReason::HOLDS_STILL, 3u, false);
 }
 
-// Returns whether a draw's last-frame rebuild takes the slot from its material's history. These slots have their own
+// Returns whether a draw's last-frame rebuild takes the slot from its material's history. These slots have separate
 // sources instead: the per-view buffers (VS b1, PER_VIEW_STAGE_SLOTS), the object constants (VS b7), the bones (VS b3)
 // and the slot 10 buffer (its depth priority group's fill).
 static bool MaterialHistorySlot(std::size_t stage, UINT slot) {

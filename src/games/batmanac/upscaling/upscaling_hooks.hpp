@@ -494,7 +494,7 @@ static void UninstallEngineHooks() {
   const auto* dos_header = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
   const auto* nt_headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos_header->e_lfanew);
   const IMAGE_SECTION_HEADER* sections = IMAGE_FIRST_SECTION(nt_headers);
-  // Counts the rel32 calls to each target in the exe's executable sections.
+  // Counts the rel32 calls to each target in the executable sections of the exe.
   auto exe_callers_of = [&]<std::size_t TARGET_COUNT>(const std::array<const std::byte*, TARGET_COUNT>& targets) {
     std::array<std::size_t, TARGET_COUNT> callers = {};
     for (WORD section_index = 0; section_index < nt_headers->FileHeader.NumberOfSections; ++section_index) {
@@ -1018,7 +1018,7 @@ static void UninstallEngineHooks() {
     TurnOffAntiAliasing(std::format("Ocean SetParameters pattern found {} times; no motion or mask for moving meshes", ocean_parameters_count));
     return false;
   }
-  // The engine's D3DXMatrixInverse import thunk: jmp dword ptr [import slot].
+  // D3DXMatrixInverse import thunk: jmp dword ptr [import slot].
   if (MATRIX_INVERSE_THUNK_OFFSET + 6u > nt_headers->OptionalHeader.SizeOfImage || image[MATRIX_INVERSE_THUNK_OFFSET] != std::byte{0xFF}
       || image[MATRIX_INVERSE_THUNK_OFFSET + 1u] != std::byte{0x25}) {
     TurnOffAntiAliasing(std::format("no D3DXMatrixInverse import thunk at offset 0x{:X}; no motion or mask for moving meshes", MATRIX_INVERSE_THUNK_OFFSET));

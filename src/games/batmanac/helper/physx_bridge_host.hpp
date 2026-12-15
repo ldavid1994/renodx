@@ -37,7 +37,7 @@
 // device.
 // The kernels are PhysXCore's own PTX, lifted to 64-bit addressing and created through NVAPI's cubin shader extension.
 // One buffer mirrors PhysX's device memory.
-// Each batch is one COPY-queue upload, one compute list with every step in the add-on's call order, and one COPY-queue
+// Each batch is one COPY-queue upload, one compute list with every step in add-on call order, and one COPY-queue
 // readback. The list has a UAV barrier before and after each launch, and between transfers whose byte ranges conflict.
 // Texture slots are stored on the CPU. The slot table is written in one copy before launching a kernel that reads it.
 namespace batmanac::physx_bridge {
@@ -251,8 +251,8 @@ template <typename FindAdapter>
   std::atomic_ref<std::uint32_t> kicked_batches(header->kicked_batches);
   std::atomic_ref<std::uint32_t> completed_batches(header->completed_batches);
   std::atomic_ref<HostState> host_state(header->host_state);
-  // Wakes the add-on with the failure reason. Its next wait ends the game, because the add-on's memory is stale after
-  // the cutover.
+  // Wakes the add-on with the failure reason. Its next wait ends the game, because add-on memory is stale after the
+  // cutover.
   auto fail = [&](const std::string& reason, std::int32_t error) {
     log(std::format("{} (0x{:08X})", reason, static_cast<std::uint32_t>(error)));
     const std::size_t length = (std::min)(reason.size(), sizeof(header->host_status) - 1u);
@@ -553,7 +553,7 @@ template <typename FindAdapter>
   ComPtr<ID3D12CommandAllocator> compute_allocator;
   ComPtr<ID3D12CommandAllocator> copy_allocator;
   // A batch's readback is recorded while its upload, from copy_allocator, may still be running on the copy queue. It
-  // therefore needs its own allocator.
+  // therefore needs a separate allocator.
   ComPtr<ID3D12CommandAllocator> download_allocator;
   ComPtr<ID3D12GraphicsCommandList> compute_list;
   ComPtr<ID3D12GraphicsCommandList> copy_list;

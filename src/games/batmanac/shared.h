@@ -32,7 +32,7 @@ struct ShaderInjectData {
 };
 
 #define CUSTOM_TONE_MAP_TYPE_PRISM 4.f
-// Debug view that passes the upscaler motion without the camera's motion, for the upscaler's own debug overlay.
+// Debug view that passes the upscaler motion without the camera's motion, for the upscaler debug overlay.
 #define CUSTOM_DLAA_DEBUG_VIEW_UPSCALER_TRACKED_MOTION 7.f
 // Motion Blur setting that blurs only the motion of draws that move independently of the camera.
 #define CUSTOM_MOTION_BLUR_OBJECT_ONLY 1.f

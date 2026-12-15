@@ -1,7 +1,7 @@
 // Writes the upscaler's inputs from the jittered scene: color, device depth, motion in pixels (current to previous),
 // and the masks that favor the current frame.
 // - Static surfaces, and museum glass in front of them, get the camera's motion.
-// - Characters get their own motion where it was captured. Otherwise they get the camera's motion plus the bias or
+// - Characters get per-object motion where it was captured. Otherwise they get the camera's motion plus the bias or
 //   reactive mask.
 // - Effects get DLSS's bias mask by their share of the light, or FSR's transparency & composition mask by AMD's
 //   automatic-mask test.
@@ -75,7 +75,7 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
 
   // Where the mask marks a moving draw, use the depth that the motion pass wrote with the mask. A museum glass pane in
   // front of that surface (a smaller device depth) replaces it and uses the camera's motion. At equal depth the surface
-  // keeps its own motion.
+  // keeps its captured motion.
   // Device depth reaches P[2][2] at infinity, and the clear value beyond it also counts as infinity. Divide by P[2][2]
   // so that infinity is 1, as DLSS and FSR expect.
   const float infinite_depth = 1.f - projection_terms.z;
@@ -194,7 +194,7 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
     output_color = float3(max(handed_motion, 0.f), 0.f);
   } else if (CUSTOM_DLAA_DEBUG_VIEW == 4.f && depth_history_valid != 0.f) {
     // Warp error: the difference between this frame's input and the previous input at the position that the motion
-    // gives for this pixel's surface. Each image is shifted by its own jitter.
+    // gives for this pixel's surface. Each image is shifted by the jitter it was rendered with.
     // Black where the motion is correct, blue when the position is off screen. The screen spans texel indices [-0.5,
     // size - 0.5].
     const float2 previous_pixel = float2(pixel) + handed_motion - jitter_pixels + previous_jitter_pixels;

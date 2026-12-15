@@ -24,7 +24,7 @@
 #include <utility>
 
 // AMD's FSR SDK (MIT). The headers are used at build time. The signed amd_fidelityfx_loader_dx12.dll and
-// amd_fidelityfx_upscaler_dx12.dll are loaded from the helper's folder at run time.
+// amd_fidelityfx_upscaler_dx12.dll are loaded from the helper folder at run time.
 #if __has_include(<ffx_api.h>)
 #include <dx12/ffx_api_dx12.h>
 #include <ffx_api_loader.h>
@@ -36,8 +36,8 @@
 
 namespace batmanac::upscaling {
 
-// Runs AMD FSR at native resolution on its own D3D12 device, using the add-on's shared textures and fence. Its queue
-// waits for the request's fence value, runs FSR and signals the next value, even when FSR could not be recorded.
+// Runs AMD FSR at native resolution on a dedicated D3D12 device, using the textures and fence shared by the add-on. Its
+// queue waits for the request's fence value, runs FSR and signals the next value, even when FSR could not be recorded.
 // A failure sets `failure` and `failure_code`, and the caller then stops.
 struct FsrUpscaler {
   struct Slot {
@@ -94,10 +94,10 @@ struct FsrUpscaler {
     return true;
   }
 
-  // Creates the device on the game's adapter and loads the FSR loader from `folder`.
+  // Creates the device on the game adapter and loads the FSR loader from `folder`.
   [[nodiscard]] bool Start(IDXGIAdapter1* adapter, const std::filesystem::path& folder) {
 #if defined(BATMANAC_FSR_SDK)
-    // Loaded once per process and reused when FSR restarts. Search only System32, because the game's folder may contain
+    // Loaded once per process and reused when FSR restarts. Search only System32, because the game folder may contain
     // another d3d12.dll.
     static HMODULE d3d12 = LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     auto* create_device = (d3d12 != nullptr ? reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(GetProcAddress(d3d12, "D3D12CreateDevice")) : nullptr);
@@ -209,7 +209,7 @@ struct FsrUpscaler {
 #endif
   }
 
-  // Processes one request. `evaluated` reports whether FSR ran. Returns false (no answer) when waiting for the add-on's
+  // Processes one request. `evaluated` reports whether FSR ran. Returns false (no answer) when waiting for the request
   // value or signaling failed. Otherwise the answer is signaled, even when FSR did not run.
   [[nodiscard]] bool Evaluate(const SharedBlock& block, bool* evaluated) {
     *evaluated = false;
@@ -289,8 +289,8 @@ struct FsrUpscaler {
     if (SUCCEEDED(result) && recorded) {
       ID3D12CommandList* list = slot.list;
       queue->ExecuteCommandLists(1u, &list);
-      // Signal this before the add-on's fence, so the command list's completion is tracked even if that signal fails.
-      // If this signal fails, the slot never becomes idle, and the helper exits without cleanup.
+      // Signal this before the shared fence, so command list completion is tracked even if that signal fails. If this
+      // signal fails, the slot never becomes idle, and the helper exits without cleanup.
       slot.done_value = ++own_value;
       result = queue->Signal(own_fence, own_value);
     }

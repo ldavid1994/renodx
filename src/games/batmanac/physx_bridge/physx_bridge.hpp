@@ -38,7 +38,7 @@
 // kernels, texture references and constant variables while it loads. The bridge records these on their way to CUDA and
 // passes them to the 64-bit host.
 // Until the host is ready, every call goes to CUDA, and the bridge only records device ranges and texture binds. The
-// next cudaThreadSynchronize then copies PhysX's device memory to the host's mirror ("cutover").
+// next cudaThreadSynchronize then copies PhysX device memory to the host mirror ("cutover").
 // From then on, device work is recorded into shared memory and the host runs it in call order. It is submitted at
 // cudaEventRecord. cudaEventQuery, cudaEventSynchronize, cudaThreadSynchronize and synchronous copies wait for it.
 // Allocation, events, host memory and registrations stay with CUDA.
@@ -1140,7 +1140,7 @@ static VOID CALLBACK OnDllNotification(ULONG reason, const DllNotificationData* 
 
 }  // namespace internal
 
-// Whether the bridge runs. Set from the add-on's settings before DLL_PROCESS_ATTACH reaches Use.
+// Whether the bridge runs. Set from the add-on settings before DLL_PROCESS_ATTACH reaches Use.
 static bool enabled = true;
 
 static void Use(DWORD fdw_reason) {
@@ -1163,8 +1163,8 @@ static void Use(DWORD fdw_reason) {
         bridge_internal::Log(reshade::log::level::warning, "LdrRegisterDllNotification failed; PhysX stays on CUDA");
         break;
       }
-      // ReShade unloads the add-on after the game's first, short-lived devices. PhysXCore.dll loads and registers its
-      // kernels before the game's device loads the add-on again.
+      // ReShade unloads the add-on after the first, short-lived game devices. PhysXCore.dll loads and registers its
+      // kernels before the next game device loads the add-on again.
       // Take one more reference to keep the add-on, and this notification, in the process until it ends. ReShade then
       // treats the add-on as an external one and does not run DllMain again.
       HMODULE addon = nullptr;

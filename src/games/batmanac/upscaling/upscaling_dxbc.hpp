@@ -14,7 +14,7 @@
 #include <span>
 #include <vector>
 
-// Reads the game's shader bytecode: DXBC containers and their programs' instructions and operands.
+// Reads game shader bytecode: DXBC containers and their programs' instructions and operands.
 namespace batmanac::upscaling::dxbc {
 
 constexpr std::uint32_t DXBC_MAGIC = 0x43425844u;
@@ -248,9 +248,9 @@ inline std::vector<std::uint8_t> BuildContainer(const std::vector<std::span<cons
   const auto* bytes = reinterpret_cast<const std::uint8_t*>(container.data());
   return std::vector<std::uint8_t>(bytes, bytes + container.size() * sizeof(std::uint32_t));
 }
-// Returns an add-on pixel shader that reads SV_Position from v0, changed to read it from the register where the game's
-// last vertex processing stage writes SV_Position. The input signature element, the declaration and all reads are
-// moved.
+// Returns an add-on pixel shader that reads SV_Position from v0, changed to read it from the register where the last
+// vertex processing stage of the game writes SV_Position. The input signature element, the declaration and all reads
+// are moved.
 inline std::vector<std::uint8_t> MovePositionInput(std::span<const std::uint8_t> code, std::uint32_t position_register) {
   std::vector<std::uint32_t> tokens(code.size() / sizeof(std::uint32_t));
   std::memcpy(tokens.data(), code.data(), tokens.size() * sizeof(std::uint32_t));

@@ -25,7 +25,7 @@ inline constexpr std::uint32_t UPLOAD_ARENA_BYTES = 32u << 20u;
 inline constexpr std::uint32_t DOWNLOAD_ARENA_BYTES = 16u << 20u;
 inline constexpr std::uint32_t REGISTRATION_ARENA_BYTES = 16u << 20u;
 inline constexpr std::uint32_t BATCH_RING_SIZE = 8u;
-// CUDA's limit for a kernel's parameters.
+// CUDA limit for kernel parameters.
 inline constexpr std::uint32_t MAX_PARAMETER_BYTES = 4096u;
 // Maximum size of the device range that the host mirrors.
 inline constexpr std::uint32_t MAX_SPAN_BYTES = 512u << 20u;
@@ -75,7 +75,7 @@ enum class RegistrationKind : std::uint32_t {
 // `registration` is that number.
 struct Registration {
   RegistrationKind kind;
-  // The module's number among the MODULE records. For a MODULE record, its own number.
+  // The module's number among the MODULE records. For a MODULE record, the number of that record.
   std::uint32_t module;
   std::uint32_t data_offset;
   std::uint32_t data_bytes;
@@ -145,11 +145,11 @@ inline constexpr std::uint32_t DOWNLOAD_ARENA_OFFSET = UPLOAD_ARENA_OFFSET + UPL
 inline constexpr std::uint32_t REGISTRATION_ARENA_OFFSET = DOWNLOAD_ARENA_OFFSET + DOWNLOAD_ARENA_BYTES;
 inline constexpr std::uint32_t MAPPING_BYTES = REGISTRATION_ARENA_OFFSET + REGISTRATION_ARENA_BYTES;
 
-// Prefixes of kernel object names. The game's process id is appended.
+// Prefixes of kernel object names. The game process id is appended.
 inline constexpr const wchar_t* MAPPING_NAME = L"Local\\batmanac_physx_bridge_";
 inline constexpr const wchar_t* KICK_EVENT_NAME = L"Local\\batmanac_physx_kick_";
 inline constexpr const wchar_t* DONE_EVENT_NAME = L"Local\\batmanac_physx_done_";
-// The host's second command-line argument, after the game's process id.
+// Second command-line argument of the host, after the game process id.
 inline constexpr const wchar_t* HOST_MODE_ARGUMENT = L"physx";
 
 }  // namespace batmanac::physx_bridge

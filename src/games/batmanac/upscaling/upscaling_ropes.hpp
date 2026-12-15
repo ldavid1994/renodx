@@ -113,8 +113,8 @@ static SplitRopeFunction split_rope_trampoline = nullptr;
 // AddTransformRope and AddTransformChain(rotation, position, V, wire flag), __thiscall on the rope renderer, ret 10h.
 using RopeAddTransformFunction = std::uintptr_t(__thiscall*)(void*, const float*, const float*, std::uint32_t, std::uint32_t);
 static std::array<RopeAddTransformFunction, 2> rope_add_transform_trampolines = {};
-// The engine's SlerpQuat(out, a, b, t), __cdecl, and the FQuatRotationTranslationMatrix constructor(rotation,
-// position), __thiscall on the matrix, ret 8.
+// UE3 SlerpQuat(out, a, b, t), __cdecl, and the FQuatRotationTranslationMatrix constructor(rotation, position),
+// __thiscall on the matrix, ret 8.
 using SlerpQuatFunction = float*(__cdecl*)(float*, const float*, const float*, float);
 static SlerpQuatFunction slerp_quat = nullptr;
 using QuatRotationTranslationMatrixFunction = float*(__thiscall*)(float*, const float*, const float*);

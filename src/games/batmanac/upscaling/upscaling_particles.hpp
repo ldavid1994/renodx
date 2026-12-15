@@ -41,8 +41,7 @@
 
 // Translucent effects (glows, light volumes, haze, fog, smoke, fire and similar) use the motion of the surface behind
 // them. They are drawn normally, and drawn again into the effect color, which biases the upscaler toward the current
-// frame. In the later post-process groups (the vision modes' overlays), only draws animated by the engine's time go
-// into it.
+// frame. In the later post-process groups (the vision modes' overlays), only draws animated by engine time go into it.
 // The rain function and a few materials that change in place faster than the upscaler can follow are held back and
 // replayed when the upscaler next runs.
 namespace batmanac::upscaling {
@@ -266,11 +265,11 @@ static void __fastcall OnUpdateMeshPool(void* pool, void*, float delta_time, std
     if (entry == mesh_particles.emitter_datas.end()) return;
     auto& [listed_data, record] = *entry;
     if (record.pool != 0u) return;
-    // Data without an update (the engine's records were not allocated) still belongs to the pool. Its instanced draw
+    // Data without an update (the engine did not allocate the records) still belongs to the pool. Its instanced draw
     // takes the mask.
     record.pool = reinterpret_cast<std::uintptr_t>(pool);
     const auto* written_records = EngineField<const std::byte*>(emitter_data, MESH_DATA_INSTANCE_RECORDS_FIELD);
-    // The engine's allocation of the records can fail. The update then exits before writing any.
+    // The engine can fail to allocate the records. The update then exits before writing any.
     if (written_records == nullptr) return;
     auto update = std::make_shared<PoolUpdate>(PoolUpdate{.serial = ++mesh_particles.serial, .records = {written_records, written_records + count * POOL_INSTANCE_BYTES}});
     update->ids.reserve(count);
@@ -435,8 +434,8 @@ constexpr UINT RECORDED_SAMPLER_SLOTS = D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
 // Constants are recorded for a held-back draw's vertex and pixel stages.
 constexpr std::size_t RECORDED_CONSTANT_STAGES = 2u;
 
-// The game's state at a held-back draw. Its streams are the engine's buffers, checked against engine writes at the
-// replay, or DrawPrimitiveUP's vertices as passed by the CPU. Its constants are the engine RHI's CPU copies.
+// The game state at a held-back draw. Its streams are the engine buffers, checked against engine writes at the replay,
+// or DrawPrimitiveUP's vertices as passed by the CPU. Its constants are the engine RHI's CPU copies.
 struct RecordedDraw {
   // Buffers owned by the slot and reused from frame to frame. They receive the CPU values at the draw.
   std::array<std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>, RECORDED_CONSTANT_STAGES> constant_uploads = {};
@@ -454,7 +453,7 @@ struct RecordedDraw {
   ID3D11Buffer* index_buffer = nullptr;
   DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
   UINT index_offset = 0u;
-  // The engine's write version of each vertex buffer that the input layout reads, then of the index buffer, at the draw
+  // The engine write version of each vertex buffer that the input layout reads, then of the index buffer, at the draw
   // (0 for a record without a write yet). Empty for a slot that is not compared: unbound, not read, or
   // DrawPrimitiveUP's vertices.
   std::array<std::optional<std::uint64_t>, RECORDED_VERTEX_BUFFER_SLOTS + 1u> buffer_versions = {};
@@ -481,8 +480,8 @@ struct RecordedDraw {
 };
 
 // Draws held back until the upscaler runs. They are then replayed into the scene color surface with their recorded
-// viewports, and the engine's copy of the surface follows. World-space draws replayed after the upscale are shifted by
-// the jitter. Render thread only.
+// viewports, and the engine then copies the surface. World-space draws replayed after the upscale are shifted by the
+// jitter. Render thread only.
 struct ParticleRecorder {
   std::vector<RecordedDraw> draws;
   std::size_t count = 0u;
@@ -553,8 +552,8 @@ static void ClearRecordedDraws(bool release_uploads) {
 // Returns true when the draw was recorded, so the original is skipped.
 // - A held-back draw is recorded and replayed when the upscaler next runs: over its output, into the scene after a
 //   failed upscale, or before the upscale at group 1's effect call.
-// - An effect that renders to the engine's scene color surface is drawn again into the effect color.
-// - In the later groups, any draw whose material pixel constants follow the engine's time counts as an effect.
+// - An effect that renders to the engine scene color surface is drawn again into the effect color.
+// - In the later groups, any draw whose material pixel constants follow engine time counts as an effect.
 [[nodiscard]] static bool RecordParticleDraw(ID3D11DeviceContext* context, const DrawArguments& draw, std::uint32_t vertex_shader_hash, std::uint32_t pixel_shader_hash, EffectDraw effect_draw,
                                              bool in_later_group, bool time_driven) {
   const bool held_back = (effect_draw == EffectDraw::HELD_BACK_WORLD || effect_draw == EffectDraw::HELD_BACK_SCREEN);
@@ -578,8 +577,8 @@ static void ClearRecordedDraws(bool release_uploads) {
     ReleaseRecordedReferences(&recorded);
     return CountSkip(Skip::PARTICLE_NOT_QUALIFYING, pixel_shader_hash);
   }
-  // Draw again over black into the effect color with the game's blend and depth states, so that it holds what the
-  // effects add to each pixel. The game then draws it normally.
+  // Draw again over black into the effect color with the game blend and depth states, so that it holds what the effects
+  // add to each pixel. The game then draws it normally.
   if (masked) {
     // The upscaler creates the effect color at the size of the scene color. After a resize, skip the redraw until it
     // has been recreated.
@@ -591,8 +590,8 @@ static void ClearRecordedDraws(bool release_uploads) {
     }
     if (const ComputeTarget& effect_color = resolve_state.outputs[2]; effect_color.rtv.handle != 0u) {
       auto* effect_rtv = reinterpret_cast<ID3D11RenderTargetView*>(effect_color.rtv.handle);
-      // Redraw without depth or stencil writes. The game's draw follows and must still pass its depth and stencil tests
-      // against the values it is about to overwrite.
+      // Redraw without depth or stencil writes. The original draw follows and must still pass its depth and stencil
+      // tests against the values it is about to overwrite.
       CD3D11_DEPTH_STENCIL_DESC no_write_desc{CD3D11_DEFAULT{}};
       if (recorded.depth_state != nullptr) {
         recorded.depth_state->GetDesc(&no_write_desc);
@@ -638,10 +637,10 @@ static void ClearRecordedDraws(bool release_uploads) {
         context->OMSetDepthStencilState(redraw_depth_state, recorded.stencil_ref);
       }
       IssueDraw(context, draw);
-      // A museum glass draw also writes its device depth where it passes the game's depth test. The target's MIN blend
+      // A museum glass draw also writes its device depth where it passes the stock depth test. The target's MIN blend
       // keeps the nearest pane (a smaller device depth is nearer), and the prepare pass gives that pane the camera's
       // motion.
-      // The shader reads SV_Position from the register that the game's vertex shader writes.
+      // The shader reads SV_Position from the register that the game vertex shader writes.
       if (const ComputeTarget& glass_depth = resolve_state.outputs[3]; translucency_bracket.museum_glass && glass_depth.rtv.handle != 0u) {
         ID3D11GeometryShader* geometry_shader = nullptr;
         context->GSGetShader(&geometry_shader, nullptr, nullptr);
@@ -732,7 +731,7 @@ static void ClearRecordedDraws(bool release_uploads) {
   context->PSGetShader(&recorded.pixel_shader, nullptr, nullptr);
   context->PSGetShaderResources(0u, RECORDED_RESOURCE_SLOTS, recorded.pixel_resources.data());
   context->PSGetSamplers(0u, RECORDED_SAMPLER_SLOTS, recorded.pixel_samplers.data());
-  // Record the game's samplers. While BindsBiasedSamplers() is true (before the upscale, LOD bias on), a replay binds
+  // Record the game samplers. While BindsBiasedSamplers() is true (before the upscale, LOD bias on), a replay binds
   // their twins at the slots that held twins. Otherwise it binds these.
   recorded.twinned_sampler_slots = SwapTwinsForGameSamplers(recorded.pixel_samplers);
   context->RSGetState(&recorded.rasterizer_state);
@@ -743,7 +742,7 @@ static void ClearRecordedDraws(bool release_uploads) {
   recorded.arguments = draw;
   recorded.world_space = effect_draw == EffectDraw::HELD_BACK_WORLD;
 
-  // Returns the engine's write version of a buffer that the draw binds. A buffer without a lock record gets one at
+  // Returns the engine write version of a buffer that the draw binds. A buffer without a lock record gets one at
   // version 0, so a first engine lock before the replay counts as a rewrite. Empty for an RHI ring buffer (DYNAMIC
   // without a record).
   auto engine_version = [](ID3D11Buffer* buffer) {
@@ -879,9 +878,9 @@ static void ClearRecordedDraws(bool release_uploads) {
 }
 
 // Finds what is needed to replay an instanced draw of a pool or CPU-instanced emitter from last frame's records.
-// - The slot bound with the engine's instance buffer, which Render creates on its first draw of the emitter data.
+// - The slot bound with the engine instance buffer, which Render creates on its first draw of the emitter data.
 // - Whether the engine draws as many instances as its emitter data counts (one per record).
-// - The instanced translation parameter that the engine's Set recorded for the draw's vertex shader.
+// - The instanced translation parameter that Set recorded for the vertex shader of the draw.
 // - For a CPU-instanced emitter, its instances paired with last frame's.
 static void PairPoolInstances(reshade::api::command_list* cmd_list, const DrawArguments& draw,
                               const std::array<ID3D11Buffer*, CAPTURED_VERTEX_BUFFER_SLOTS>& current_vertex_buffers, MarkedDraw* marked) {

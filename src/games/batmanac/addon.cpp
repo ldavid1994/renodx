@@ -448,7 +448,7 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
 }
 
 // UE3 creates the game window with WS_EX_TOOLWINDOW and clears the style only after CreateSwapChain, so mods::swapchain
-// would skip the game's only swap chain as a tool window. Clear it here first, as the game does moments later.
+// would skip the only swap chain as a tool window. Clear it here first, as the game does moments later.
 // Registered before mods::swapchain so it runs first. Remove when mods::swapchain stops rejecting this window.
 bool OnCreateSwapchain(reshade::api::device_api api, reshade::api::swapchain_desc& desc, void* hwnd) {
   auto* window = static_cast<HWND>(hwnd);
@@ -626,7 +626,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             // Also visible after a failure, which turns anti-aliasing off and shows the reason.
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f || batmanac::upscaling::host_link.failed; },
         });
-        // Grayed out while the game's motion blur is on, or after creating the passes or textures failed until the game
+        // Grayed out while the stock motion blur is on, or after creating the passes or textures failed until the game
         // restarts its renderer. The saved values do not change.
         const auto motion_blur_editable = []() { return !batmanac::upscaling::motion_blur.failed && !batmanac::upscaling::GameMotionBlurOn(); };
         settings.push_back(new renodx::utils::settings::Setting{
@@ -682,8 +682,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .parse = [](float value) { return 9.f + value * 6.f; },
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f && shader_injection.custom_motion_blur != 0.f; },
         });
-        // Grayed out without the engine hooks, with MSAA, or after a failure until the game restarts its renderer. The
-        // game's ambient occlusion is used, and the saved values do not change.
+        // Grayed out without the engine hooks, with MSAA, or after a failure until the game restarts its renderer.
+        // Vanilla ambient occlusion is used, and the saved values do not change.
         const auto ambient_occlusion_editable = []() {
           return batmanac::upscaling::hbao_compute_trampoline != nullptr && !batmanac::upscaling::ambient_occlusion.failed && !batmanac::upscaling::scene_multisampled.load();
         };

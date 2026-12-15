@@ -51,7 +51,7 @@
 #include "./upscaling_velocity_pipeline.hpp"
 
 // Per-object motion. Moving draws stream out their positions, and one pass per frame renders the batched motion before
-// the upscaler reads it. Tessellated draws render their own motion directly.
+// the upscaler reads it. Tessellated draws render motion directly.
 namespace batmanac::upscaling {
 
 // Release the batched motion, either after it was drawn or when the frame never reached the upscaler.
@@ -122,7 +122,7 @@ static ID3D11DepthStencilView* ReadOnlyDepthView(ID3D11DeviceContext* context, I
 
 // Clears immediate masks and motion where a later draw hid them, then renders the frame's batched motion and masks into
 // the mask, motion and depth targets. Streamed-out triangles are written only where they match the scene depth.
-// Running last lets later draws in front of a moving one hide its motion or mask. Restores the game's state.
+// Running last lets later draws in front of a moving one hide its motion or mask. Restores the game state.
 static void DrawBatchedMotion(ID3D11DeviceContext* context) {
   if (resolve_state.motion_batches.empty() && resolve_state.checked_depth_view == nullptr) return;
   std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> saved_render_targets = {};
@@ -507,8 +507,8 @@ struct CaptureBindings {
   bool keeps_data = false;
   UINT required_bytes = 0u;
   bool has_previous = false;
-  // Set when a skinned draw has no cached last frame. It streams out last frame's shape from the engine's bones before
-  // its current one.
+  // Set when a skinned draw has no cached last frame. It streams out last frame's shape from engine bones before its
+  // current one.
   bool replays_previous = false;
   const FamilyView* current_view = nullptr;
   const FamilyView* previous_view = nullptr;
@@ -551,15 +551,15 @@ struct RecordedMotion {
   motion_rasterizer_desc.ScissorEnable = FALSE;
 
   // Render a tessellated draw's motion now with its velocity copies, against the depth it just wrote. Their SV_Position
-  // matches the game's because they use the same tessellation. Last frame's shape comes from last frame's constants and
-  // streams, bound where the copies read them. Without those, write only the mask.
+  // matches the game draw because the tessellation is the same. Last frame's shape comes from last frame's constants
+  // and streams, bound where the copies read them. Without those, write only the mask.
   // The check before the upscaler clears the result where a later draw hid it. It needs the read-only view created
   // here, so draw nothing without one.
   ID3D11DepthStencilView* const read_only_depth_view = (marked.tessellated && (bindings->has_previous || bindings->takes_mask) ? ReadOnlyDepthView(context, bindings->depth_view) : nullptr);
   if (read_only_depth_view != nullptr && resolve_state.composite_vertex_shader != nullptr) {
     ID3D11InputLayout* game_layout = nullptr;
     context->IAGetInputLayout(&game_layout);
-    // Velocity input layouts are keyed by the game's elements and the vertex shader copy.
+    // Velocity input layouts are keyed by the game elements and the vertex shader copy.
     std::uint64_t layout_key = FNV1A_OFFSET_BASIS;
     layout_key = Fnv1a(layout_key, reinterpret_cast<std::uintptr_t>(marked.velocity_pipeline->vertex_shader));
     bool known_layout = false;
@@ -815,7 +815,7 @@ struct RecordedMotion {
       ID3D11Buffer* const previous_positions = bindings->captured->positions[bindings->captured->latest_positions];
       const UINT unit_vertices = (marked.sprite_quads ? SPRITE_QUAD_STREAMED_VERTICES : bindings->instance_vertices);
       const UINT unit_bytes = unit_vertices * static_cast<UINT>(sizeof(float) * 4u);
-      // The replay drew the engine's instance count, which matches this draw's, or this draw's quad count.
+      // The replay drew the engine instance count, which matches this draw's, or this draw's quad count.
       const std::vector<bool>& unpaired = (marked.sprite_quads ? marked.sprite_unpaired : (*bindings->instanced_last_frame)->unpaired);
       const auto units = static_cast<UINT>(unpaired.size());
       assert(bindings->replays_previous && units == (marked.sprite_quads ? draw.count / SPRITE_QUAD_STREAMED_VERTICES : draw.instance_count)
@@ -901,8 +901,8 @@ struct RecordedMotion {
 [[nodiscard]] static bool MarkCharacter(reshade::api::command_list* cmd_list, const DrawArguments& draw, std::uint32_t vertex_shader, const DrawnStreams& drawn_streams,
                                         renodx::utils::state::CommandListStateCache* state_cache) {
   MarkedDraw marked = {.vertex_shader = vertex_shader};
-  // Only the engine's mesh draw identifies the mesh of a draw. A mesh element draw whose material setup did not reach
-  // its DrawMesh gets no motion.
+  // Only the engine mesh draw identifies the mesh of a draw. A mesh element draw whose material setup did not reach its
+  // DrawMesh gets no motion.
   if (mesh_bracket.mesh == 0u) return CountSkip(Skip::OUTSIDE_MESH_DRAW, marked.vertex_shader);
   if (!InReplayedPass()) return CountSkip(Skip::OTHER_PASS, marked.vertex_shader);
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
@@ -924,8 +924,8 @@ struct RecordedMotion {
     }
     marked.particle_element = Fnv1a(marked.particle_slot, next_mesh_transform.particle_spawn);
   }
-  // Record the mesh particle's LocalToWorld as the engine's vertex factory uploaded it. It includes the
-  // PreViewTranslation of the player's view family, whose view records the replays read.
+  // Record the mesh particle's LocalToWorld as the UE3 vertex factory uploaded it. It includes the PreViewTranslation
+  // of the player's view family, whose view records the replays read.
   if (SetUpForDrawnMesh(next_mesh_transform.mesh) && next_scene_info.scene_info != 0u && IsPlayerViewDraw()) {
     // Record only when the draw's view has the PreViewTranslation recorded for its family. Its view buffers are then
     // the ones that a rebuild pairs with the family's recorded views and translation.
@@ -1018,7 +1018,7 @@ struct RecordedMotion {
   // A re-attached component that was removed before the last player render was not visible last frame. Its draws take
   // the mask without a replay.
   marked.shown_nowhere_last_frame = (marked.moved_transform != nullptr && !marked.moved_transform->before.has_value());
-  // An APEX scene proxy's draw uses its own cached last frame. Without one it takes the mask, with no rebuild.
+  // An APEX scene proxy's draw uses its cached last frame. Without one it takes the mask, with no rebuild.
   marked.apex_chunks = SetUpForDrawnMesh(next_scene_info.mesh) && next_scene_info.scene_info != 0u
                        && EngineField<std::uintptr_t>(EngineField<const void*>(reinterpret_cast<const void*>(next_scene_info.scene_info), SCENE_INFO_PROXY_FIELD), VTABLE_FIELD)
                               == apex_scene_proxy_vtable;
@@ -1262,7 +1262,7 @@ struct RecordedMotion {
     constexpr std::uint64_t MAX_STREAMED_VERTICES = std::uint64_t{D3D11_REQ_RESOURCE_SIZE_IN_MEGABYTES_EXPRESSION_A_TERM} * 1024u * 1024u / (sizeof(float) * 4u);
     streamed_vertices = (pool_vertices <= MAX_STREAMED_VERTICES ? static_cast<UINT>(pool_vertices) : 0u);
   }
-  // On the engine's instanced path, only a pool or CPU-instanced emitter draw is replayed, from its paired records.
+  // On the instanced engine path, only a pool or CPU-instanced emitter draw is replayed, from its paired records.
   // Non-mesh particle vertex factories (sprites, beams, trails, lens flares) draw the mask immediately without a
   // stream-out capture. Sprite fill quads with identified particles instead replay last render's quads.
   marked.captures = (!marked.particle_sprites || (marked.sprite_quads && marked.draws_depth)) && (marked.tessellated ? marked.draws_velocity && triangle_patches : marked.stream_out_shader != nullptr)
@@ -1272,12 +1272,12 @@ struct RecordedMotion {
   if (!marked.draws_depth && !marked.captures) {
     release_draw_state();
     CountSkip(Skip::NO_DEPTH_WRITES, marked.vertex_shader);
-    // The game's draw was issued above.
+    // The original draw was issued above.
     return true;
   }
   if (marked.captures) {
     const std::uint64_t frame = resolve_state.player_render;
-    // The draw's scene info, material and view, from the engine's setup of its mesh element's material parameters.
+    // The draw's scene info, material and view, from the engine setup of the mesh element material parameters.
     marked.material_setup = SetUpForDrawnMesh(next_scene_info.mesh);
     // The draw's mesh LocalToWorld, from its vertex factory's setup of its mesh element.
     marked.mesh_transform_setup = SetUpForDrawnMesh(next_mesh_transform.mesh);
@@ -1285,7 +1285,7 @@ struct RecordedMotion {
     marked.material = (marked.material_setup ? mesh_bracket.material : 0u);
     // For a skinned draw that the engine set up for its mesh element, find the mesh object (+0x8C of the scene info's
     // proxy) and the chunk whose vertex factory it draws at the mesh object's current LOD. They provide last frame's
-    // palette for a draw without its own cached last frame, after an LOD change or on the first visible frame.
+    // palette for a draw with no cached last frame, after an LOD change or on the first visible frame.
     // Other proxies that draw skinned factories (the explosive gel, APEX actors) have no mesh object, so the factory's
     // palette is used.
     const bool skinned_setup = marked.skinned && SetUpForDrawnMesh(next_skinned_draw.mesh);
@@ -1322,7 +1322,7 @@ struct RecordedMotion {
     // - To distinguish the draws of one mesh in a render: the mesh element's +0x80, +0xA0 and +0xA4, the pass of its
     //   DrawMesh, its back-face index and its vertex factory (+0x84).
     // - The index buffer, unless the engine wrote it this frame. A stable one distinguishes identical CPU cloth and
-    //   debris. The engine's draw from CPU data is identified by its indices and vertex count instead (MeshPlacement).
+    //   debris. The engine draw from CPU data is identified by its indices and vertex count instead (MeshPlacement).
     // - A mesh particle's element, which is rebuilt at another address every frame.
     // - A pool's instanced draw adds its pool, which owns the slots of its instances, so pools of one emitter never
     //   pair. It leaves out the vertex factory, which belongs to the emitter data and is rebuilt every frame.
@@ -1397,8 +1397,8 @@ struct RecordedMotion {
     const bool seen_last_frame = bindings.captured->frame != UINT64_MAX && bindings.captured->frame + 1u == resolve_state.player_render;
     // A draw whose key was already used in this player render caches nothing and gets no last frame, rebuild or replay.
     // It would overwrite buffers that the earlier draw's queued motion reads.
-    // The same applies to a routed draw without a scene info and a mesh particle without its spawn serial. Without the
-    // engine's identity, the key may match a different draw of last frame, so it is left to that draw.
+    // The same applies to a routed draw without a scene info and a mesh particle without its spawn serial. Without an
+    // engine identity, the key may match a different draw of last frame, so it is left to that draw.
     const bool without_identity = (marked.scene_info == 0u && marked.mesh_route != MeshRoute::NONE) || (marked.mesh_particle && !marked.particle_setup);
     const bool keeps_no_history = bindings.captured->frame == resolve_state.player_render || without_identity;
     bindings.keeps_data = !keeps_no_history
@@ -1434,7 +1434,7 @@ struct RecordedMotion {
         factory_palette = rows.subspan(palette.first, palette.count);
       }
     }
-    // Three rows of an affine transform acting on column vectors, the engine's layout for a palette bone.
+    // Three rows of an affine transform acting on column vectors, which is the UE3 layout for a palette bone.
     using Affine = std::array<double, 12>;
     auto multiply = [](const Affine& left, const Affine& right) {
       Affine product = {};
@@ -1479,7 +1479,7 @@ struct RecordedMotion {
       }
       return affine;
     };
-    // Converts the engine's quaternion, translation and scale to palette rows, using the engine's arithmetic.
+    // Converts a UE3 quaternion, translation and scale to palette rows, using the same arithmetic as UE3.
     auto bone_rows = [](const BoneTransform& bone) {
       const auto [x, y, z, w] = bone.rotation;
       const auto [tx, ty, tz, scale] = bone.translation_scale;
@@ -1512,7 +1512,7 @@ struct RecordedMotion {
       if (!std::ranges::all_of(bone_map, [&](std::uint16_t bone) { return bone < replaced_pose->lod_bones.size() && replaced_pose->lod_bones[bone]; })) return PreviousMiss::NO_BONES;
       return std::nullopt;
     };
-    // Uploads last frame's palette of the draw's chunk into a buffer the size of the game's bone buffer, with fold
+    // Uploads last frame's palette of the draw's chunk into a buffer the size of the game bone buffer, with fold
     // applied after each bone when given. Returns the miss reason on failure.
     auto upload_previous_palette = [&](const Affine* fold) -> std::optional<PreviousMiss> {
       if (const std::optional<PreviousMiss> unknown = palette_unknown(); unknown.has_value()) return unknown;
@@ -1556,8 +1556,8 @@ struct RecordedMotion {
     //   LocalToWorld.
     // - Otherwise it is the proxy's LocalToWorld before the update or re-attach, provided the proxy's current one
     //   (+0x10) is this frame's mesh LocalToWorld.
-    // - It is empty without a saved one, for a primitive not visible last frame, and for a mesh particle, which has its
-    //   own LocalToWorld.
+    // - It is empty without a saved one, for a primitive not visible last frame, and for a mesh particle, which has a
+    //   separate LocalToWorld.
     // - A rope draw replaying a build uses this frame's, since the engine draws every rope build with the identity
     //   matrix regardless of the proxy's transform.
     auto previous_mesh_local_to_world = [&]() -> std::optional<std::array<float, 16>> {
@@ -1595,8 +1595,8 @@ struct RecordedMotion {
       *fold = multiply(*current_inverse, affine_of(*previous_local_to_world));
       return std::nullopt;
     };
-    // Uploads the draw's object constants (VS b7) into the add-on's buffer, with last frame's LocalToWorld in rows 0-3.
-    // The other values come from the game's last full upload of the bound buffer. Returns the miss reason on failure.
+    // Uploads the draw's object constants (VS b7) into the add-on buffer, with last frame's LocalToWorld in rows 0-3.
+    // The other values come from the last full game upload of the bound buffer. Returns the miss reason on failure.
     auto upload_previous_object_transform = [&]() -> std::optional<PreviousMiss> {
       ID3D11Buffer* const object_constants = bindings.current_constants[7];
       const std::optional<std::array<float, 16>> previous_local_to_world = previous_uploaded_local_to_world();
@@ -1631,8 +1631,8 @@ struct RecordedMotion {
         if (const auto sign = object_parameter(LOCAL_DETERMINANT_SIGN_PARAMETER_FIELD, sizeof(float)); sign.has_value()) {
           const auto& [first, count] = *sign;
           if (!in_object_constants(LOCAL_DETERMINANT_SIGN_PARAMETER_FIELD, first, count)) return PreviousMiss::NO_OBJECT_TRANSFORM;
-          // The engine's determinant, expanded down the first column. Each binary32 operation is a separate statement
-          // in the engine's order, so a nearly singular matrix gets the same sign.
+          // The UE3 determinant, expanded down the first column. Each binary32 operation is a separate statement in the
+          // UE3 order, so a nearly singular matrix gets the same sign.
           const std::array<float, 16>& m = *previous_mesh;
           const std::array<float, 6> column_products = {m[5] * m[10], m[6] * m[9], m[1] * m[10], m[2] * m[9], m[1] * m[6], m[2] * m[5]};
           const std::array<float, 3> minors = {column_products[0] - column_products[1], column_products[2] - column_products[3], column_products[4] - column_products[5]};
@@ -1674,7 +1674,7 @@ struct RecordedMotion {
     if (marked.sprite_quads && IsPlayerViewDraw()) {
       PairSpriteQuads(bindings.current_constants, &marked);
     }
-    // Morph delta buffer of the draw's chunk at this frame's LOD. Its last-frame contents are rebuilt from the engine's
+    // Morph delta buffer of the draw's chunk at this frame's LOD. Its last-frame contents are rebuilt from engine
     // inputs. The last frame cannot be replayed without those inputs, or when the buffer was written this frame but is
     // not bound.
     std::uintptr_t morph_buffer = 0u;
@@ -1718,9 +1718,8 @@ struct RecordedMotion {
       const StreamWrite& stream_write = stream_writes[slot];
       // A rope draw of last render's build replays this render's buffer, which holds that build's vertices.
       if (buffer == nullptr || !stream_write.written || marked.cached_rope_build) continue;
-      // A rope draw rebuilt from its proxy's previous build replays the add-on's upload of the mesh builder's vertices
-      // at last frame's positions. They use the layout in which the engine copied the builder's vertices into this
-      // buffer.
+      // A rope draw rebuilt from its proxy's previous build replays the add-on upload of the mesh builder vertices at
+      // last frame's positions. They use the layout in which the engine copied the builder's vertices into this buffer.
       if (marked.rebuilt_rope_vertices != nullptr) {
         const RopeVerticesSource source = {.frame = frame, .proxy = rope_draw_call.proxy, .build = rope_draw_call.build};
         ID3D11Buffer*& uploaded = resolve_state.previous_rope_vertices;
@@ -1759,8 +1758,8 @@ struct RecordedMotion {
         morph_slot = slot;
         continue;
       }
-      // Without its own cached last frame, the draw's range in last frame's bytes is known only if that render used a
-      // single binding for the buffer and this draw uses the same one.
+      // Without a cached last frame, the draw's range in last frame's bytes is known only if that render used a single
+      // binding for the buffer and this draw uses the same one.
       const DrawnVersion& previous_drawn = stream_write.previous_drawn;
       const bool same_range = !previous_drawn.several_bindings && previous_drawn.binding == std::pair<std::uint32_t, std::uint32_t>{bindings.vertex_offsets[slot], bindings.vertex_strides[slot]};
       ID3D11Buffer* const replayed = (same_range ? previous_bytes(buffer_key, previous_drawn) : nullptr);
@@ -1795,7 +1794,7 @@ struct RecordedMotion {
     bindings.takes_mask = bindings.takes_mask || !streams_replayable;
     // Rebuilds last frame's morph deltas of a chunk whose buffer the engine rebuilt this frame, and binds them in place
     // of the draw's delta stream. Returns the miss reason on failure.
-    // It repeats the engine's rebuild with the targets and weights of the replaced pose (none means no deltas), at this
+    // It repeats the engine rebuild with the targets and weights of the replaced pose (none means no deltas), at this
     // frame's LOD and with its per-LOD filter. A target that this frame's rebuild did not read may no longer exist.
     auto upload_previous_morph_deltas = [&]() -> std::optional<PreviousMiss> {
       if (morph_deltas_unknown) return PreviousMiss::MORPHING;
@@ -1829,8 +1828,7 @@ struct RecordedMotion {
       for (std::size_t vertex = 0u; vertex < vertex_count; ++vertex) {
         std::copy(morph_fill_entry, morph_fill_entry + 16u, deltas.begin() + static_cast<std::ptrdiff_t>(vertex * 16u));
       }
-      // The engine's packed tangent delta bytes unpack as byte / 127.5 - 1 and pack as x * 127.5 + 128, truncated and
-      // clamped.
+      // UE3 packed tangent delta bytes unpack as byte / 127.5 - 1 and pack as x * 127.5 + 128, truncated and clamped.
       auto unpack = [](std::uint8_t packed) { return static_cast<float>(packed) * std::bit_cast<float>(0x3C008081u) + -1.0f; };
       auto pack = [](float unpacked) { return static_cast<std::byte>(std::clamp(static_cast<int>(unpacked * 127.5f + 128.0f), 0, 255)); };
       for (const auto& [target, weight] : drawn.targets) {
@@ -1885,14 +1883,14 @@ struct RecordedMotion {
     bindings.previous_vertex_constants = &own_constants[0];
     bindings.previous_hull_constants = &own_constants[1];
     bindings.previous_domain_constants = &own_constants[2];
-    // Last frame's constants of a tessellated draw without its own, rebuilt from engine data.
+    // Last frame's constants of a tessellated draw with no cached ones, rebuilt from engine data.
     std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS> rebuilt_vertex_constants = {};
     std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS> rebuilt_hull_constants = {};
     std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS> rebuilt_domain_constants = {};
     const std::uint64_t primitive_key = PrimitiveKey(marked.scene_info, marked.vertex_shader, marked.hull_shader_hash, marked.domain_shader_hash, index_buffer, index_offset, draw);
-    // Uploads last render's slot 10 constants (vertex and domain stages) into the add-on's slot 10 buffer. They come
-    // from the fill for the depth priority group this draw reads, which is this thread's last base pass group filled in
-    // this player render. Returns the miss reason on failure.
+    // Uploads last render's slot 10 constants (vertex and domain stages) into the add-on slot 10 buffer. They come from
+    // the fill for the depth priority group this draw reads, which is this thread's last base pass group filled in this
+    // player render. Returns the miss reason on failure.
     auto upload_previous_group_constants = [&]() -> std::optional<PreviousMiss> {
       if (!last_group_fill.player || last_group_fill.frame != frame || LastRenderHistoryLost()) return PreviousMiss::NO_GROUP_CONSTANTS;
       const auto group = resolve_state.group_constants.find(last_group_fill.group);
@@ -2001,7 +1999,7 @@ struct RecordedMotion {
               }
             }
             // The vertex stage's extra parameter, written after the SetMesh body. Recompute it from last render's
-            // LocalToWorld, with rows 0-2 normalized by the engine's function.
+            // LocalToWorld, with rows 0-2 normalized by the engine function.
             if (stage == 0u) {
               const std::byte* const record = static_cast<const std::byte*>(mesh_call.parameters) + VERTEX_NORMALIZED_LOCAL_TO_WORLD_PARAMETER_FIELD;
               if (const std::uint16_t bytes = std::min<std::uint16_t>(EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_COUNT_FIELD), sizeof(float) * 16u);
@@ -2026,7 +2024,7 @@ struct RecordedMotion {
             (*rows)[value] = current[value];
           }
         }
-        // Upload into the add-on's buffer for the stage's slot.
+        // Upload into the add-on buffer for this stage and slot.
         ID3D11Buffer*& previous_slot = resolve_state.previous_slot_constants[stage_slot];
         if (!UploadConstants(context, *rows, &previous_slot,
                              "cannot create a buffer for last frame's material constants; draws without their own last frame keep their mask")) {
@@ -2051,7 +2049,7 @@ struct RecordedMotion {
         if (stage == 0u) return bindings.current_constants;
         return (stage == 1u ? bindings.current_hull_constants : bindings.current_domain_constants);
       };
-      // Cache the engine's bytes of each constant buffer read by the velocity copies, at the size of the bound buffer.
+      // Cache the engine bytes of each constant buffer read by the velocity copies, at the size of the bound buffer.
       // They come from the RHI's CPU copy of each slot that its draw commits, or for its slot 10 buffer from the global
       // that fills it. Flag the capture when a slot is read without them.
       if (bindings.keeps_data) {
@@ -2078,7 +2076,7 @@ struct RecordedMotion {
       }
       // Bind each stream as the draw bound it last frame.
       // - If it is the same buffer (by its record) and unwritten since, bind it with last frame's offset and stride.
-      // - Otherwise bind the engine's bytes of last frame's buffer, as the previous player render drew them, with last
+      // - Otherwise bind the engine bytes of last frame's buffer, as the previous player render drew them, with last
       //   frame's offset and stride.
       // - If neither is available, last frame's shape is lost and a rebuild cannot replay it either.
       bool rebuilds_morph_slot = false;
@@ -2166,7 +2164,7 @@ struct RecordedMotion {
           bindings.previous_vertex_strides[*morph_slot] = bindings.vertex_strides[*morph_slot];
         }
       }
-      // Last frame's constants. Upload the draw's cached engine bytes into the add-on's buffer for each slot. If an
+      // Last frame's constants. Upload the draw's cached engine bytes into the add-on buffer for each slot. If an
       // upload fails, last frame's shape is unknown and the draw takes the mask.
       if (bindings.has_previous) {
         bool uploaded = true;
@@ -2203,7 +2201,7 @@ struct RecordedMotion {
       // frame.
       const bool player_view_draw = IsPlayerViewDraw();
 
-      // A draw without its own cached constants rebuilds last frame's from engine data, over last frame's streams.
+      // A draw with no cached constants rebuilds last frame's from engine data, over last frame's streams.
       // - Per-view buffers come from last frame's copies, and material constants from last frame's draw.
       // - The transform is the primitive's from before this frame's update. A skinned draw folds it into last frame's
       //   palette.
@@ -2279,7 +2277,7 @@ struct RecordedMotion {
       }
       const bool positions_kept = previous_positions != nullptr && bindings.captured->positions_frame + 1u == resolve_state.player_render;
       // Streamed-out positions in last frame's index order pair with this frame's only while the indices are unchanged.
-      // A stable key does not prove that when the engine has written the index buffer since. The engine's draw from CPU
+      // A stable key does not prove that when the engine has written the index buffer since. The engine draw from CPU
       // data is keyed by its index bytes.
       // A pool's instance k is not last frame's instance k, so a pool always rebuilds last frame from the paired
       // records.
@@ -2300,7 +2298,7 @@ struct RecordedMotion {
           CountSkip(Skip::HISTORY_INDICES_CHANGED, marked.vertex_shader);
         }
       }
-      // A skinned or moved static draw without its own last-frame positions streams out last frame's shape below, with
+      // A skinned or moved static draw with no cached last-frame positions streams out last frame's shape below, with
       // last frame's view at b1.
       // - Skinned: last frame's palette of its chunk (b3), folded with last frame's LocalToWorld and the inverse of
       //   this frame's, so that this frame's b0 places it.
@@ -2509,7 +2507,7 @@ struct RecordedMotion {
   context->PSGetShader(&saved_pixel_shader, nullptr, nullptr);
   // The mask records the depth it was drawn at, so the check before the upscaler can clear it where a later draw hid
   // it. Without the read-only view that the check needs, draw nothing.
-  // The mask shader reads SV_Position from the register that the game's vertex shader writes.
+  // The mask shader reads SV_Position from the register that the game vertex shader writes.
   ID3D11DepthStencilView* const read_only_depth_view = ReadOnlyDepthView(context, bindings.depth_view);
   ID3D11PixelShader* mask_shader = nullptr;
   // With a geometry or domain shader bound, the position reaches the pixel shader in the output register of the last

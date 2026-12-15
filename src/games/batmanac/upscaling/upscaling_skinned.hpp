@@ -27,9 +27,9 @@
 
 namespace batmanac::upscaling {
 
-// A GPU-skin mesh object's chunks at a dynamic data's LOD, and their vertex factories. A chunk is 0x34 bytes, with the
-// bone map (palette slot -> skeleton bone) at +0x1C and its size at +0x20. While morph targets are active, the
-// factories are the morphing ones, paired the same way as in the engine's update.
+// Chunks of a GPU-skin mesh object at the LOD of its dynamic data, and their vertex factories. A chunk is 0x34 bytes,
+// with the bone map (palette slot -> skeleton bone) at +0x1C and its size at +0x20. While morph targets are active, the
+// factories are the morphing ones, paired the same way as in the engine update.
 struct SkinnedLod {
   const std::byte* chunks = nullptr;
   std::int32_t chunk_count = 0;
@@ -66,7 +66,7 @@ static std::uintptr_t MorphBufferKey(const void* mesh_object, std::int32_t lod) 
 
 static void __fastcall OnUpdateSkinnedMesh(void* mesh_object, void*, void* dynamic_data) {
   RunAtBoundary("out of memory in the skinned mesh update hook", [&]() {
-    // Before the engine's first update of the mesh object this frame, save the pose it was last drawn with.
+    // Before the first engine update of the mesh object this frame, save the pose it was last drawn with.
     if (aa_resolving.load()) {
       const std::uint64_t frame = resolve_state.player_render;
       ReplacedPose& pose = resolve_state.replaced_poses[reinterpret_cast<std::uintptr_t>(mesh_object)];

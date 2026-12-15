@@ -121,7 +121,7 @@ static_assert(sizeof(GtvbaoConstants) == 112u);
 // The apply shader's settings: ShaderInjectData padded to whole constant buffer rows.
 constexpr UINT AMBIENT_OCCLUSION_INJECTION_BYTES = (sizeof(ShaderInjectData) + 15u) & ~15u;
 
-// The ambient occlusion technique that the Mode setting selects instead of the game's HBAO (0 is Game Default).
+// The ambient occlusion technique that the Mode setting selects instead of vanilla HBAO (0 is Game Default).
 enum class AmbientOcclusionTechnique : std::uint8_t {
   CORTAO = 1,
   GTVBAO = 2,
@@ -176,8 +176,8 @@ struct GtvbaoObjects {
   std::uint32_t height = 0u;
 };
 
-// State of the technique that replaces the game's HBAO. The shared objects are created when either technique first
-// runs. Of the per-technique objects, only the selected technique's are kept.
+// State of the technique that replaces vanilla HBAO. The shared objects are created when either technique first runs.
+// Of the per-technique objects, only the selected technique's are kept.
 // Render thread only, except failed, which the settings read.
 struct AmbientOcclusionState {
   ID3D11VertexShader* vertex_shader = nullptr;
@@ -196,7 +196,7 @@ struct AmbientOcclusionState {
   bool replacing_hbao = false;
   // Whether the last HBAO compute call was skipped. Its late apply is then skipped too.
   bool hbao_compute_skipped = false;
-  // Set when the technique cannot run. The game's ambient occlusion is then used until the device is destroyed.
+  // Set when the technique cannot run. Vanilla ambient occlusion is then used until the device is destroyed.
   bool failed = false;
   // Whether GT-VBAO has already logged that it skipped a scene depth whose size differs from the view family's.
   bool gtvbao_size_mismatch_logged = false;
@@ -319,7 +319,7 @@ static void DestroyAmbientOcclusion() {
 
 // Runs at a base pass call (renderer is the scene renderer). Returns whether the selected technique replaces the HBAO
 // inside it, after creating its objects for this render.
-// The test is the DPG begin's HBAO gate without its HBAO_GATE_GLOBAL term, so it also passes when the game's ambient
+// The test is the DPG begin's HBAO gate without its HBAO_GATE_GLOBAL term, so it also passes when vanilla ambient
 // occlusion is off. It then applies the base pass's view test and requires Ambient Occlusion to be set to a technique.
 // Switching to the other technique releases the previous one's objects. Switching to Game Default releases all of them.
 [[nodiscard]] static bool PrepareAmbientOcclusion(void* renderer, std::uint32_t group, [[maybe_unused]] bool player_render) {
@@ -415,7 +415,7 @@ static void DestroyAmbientOcclusion() {
   const auto height = EngineField<std::uint32_t>(renderer, RENDERER_FAMILY_SIZE_Y_FIELD);
   // The family renders into the scene depth.
   assert(width != 0u && height != 0u && width <= depth_desc.Width && height <= depth_desc.Height);
-  // XeGTAO's passes address the scene depth by the family's size. Where the depth is larger, keep the game's HBAO.
+  // XeGTAO's passes address the scene depth by the family's size. Where the depth is larger, keep vanilla HBAO.
   if (technique == AmbientOcclusionTechnique::GTVBAO && (depth_desc.Width != width || depth_desc.Height != height)) {
     if (!ambient_occlusion.gtvbao_size_mismatch_logged) {
       ambient_occlusion.gtvbao_size_mismatch_logged = true;
@@ -585,7 +585,7 @@ static void DestroyAmbientOcclusion() {
 
 // Runs after a base pass call that PrepareAmbientOcclusion accepted (renderer is the scene renderer). Runs the
 // technique's passes from the scene depth and view 0's projection, then multiplies the result into the scene color.
-// Saves and restores the engine's pipeline state.
+// Saves and restores the engine pipeline state.
 static void RunAmbientOcclusion(void* renderer) {
   const SceneDepthTexture scene_depth = ReadSceneDepthTexture();
   const SceneColorSurface surface = ReadSceneColorSurface();

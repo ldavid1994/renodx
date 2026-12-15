@@ -289,8 +289,8 @@ constexpr std::array<std::size_t, 2> CHAIN_FIRST_NODE_FIELDS = {0x14u, 0xCu};
 constexpr std::array<std::size_t, 2> CHAIN_NEXT_NODE_FIELDS = {0x50u, 0x30u};
 constexpr std::size_t RENDER_UPDATER_POINTS_FIELD = 0x40u;
 constexpr std::size_t RENDER_POINT_BYTES = 32u;
-// A render point's position (12 bytes at +0x0) and rotation (16 bytes at +0x10). The engine's array writes skip the 4
-// bytes between them.
+// A render point's position (12 bytes at +0x0) and rotation (16 bytes at +0x10). Engine array writes skip the 4 bytes
+// between them.
 constexpr std::size_t RENDER_POINT_POSITION_BYTES = 12u;
 constexpr std::size_t RENDER_POINT_ROTATION_FIELD = 0x10u;
 // The render updater's component (+0x2C) and the component's physics updater (+0x1D8).
@@ -304,7 +304,7 @@ constexpr std::array<std::uint32_t, 2> END_CONNECTION_APPEND_RETURN_OFFSETS = {0
 constexpr std::array<std::uint32_t, 2> CONNECTIONS_ONLY_APPEND_RETURN_OFFSETS = {0xA95B5Eu, 0xA95B8Bu};
 constexpr std::uint32_t END_2_OFFSET_COPY_RETURN_OFFSET = 0xA95E01u;
 constexpr std::uint32_t END_1_OFFSET_COPY_RETURN_OFFSET = 0xA95C4Eu;
-// AddSpooledEffect's GetPosition call for a sub-point, by return offset. At GetPosition's entry, AddSpooledEffect's
+// AddSpooledEffect's GetPosition call for a sub-point, by return offset. On entry to GetPosition, the AddSpooledEffect
 // locals start 0x18 above the stack pointer. They hold the segment index (+0x30), the segment step (+0x4C) and the
 // sub-point's t (+0x90).
 constexpr std::uint32_t SPOOLED_SUB_POINT_RETURN_OFFSET = 0xA86BD2u;
@@ -402,7 +402,7 @@ constexpr std::uintptr_t LOD_FADE_ONE_OFFSET = 0x10F2E3Cu;
 constexpr std::uintptr_t LOD_FADE_HALF_OFFSET = 0x10DDED4u;
 
 // Inputs of SetMesh's wind value: the scene info's FScene and the scene's wind-source list (source addresses, then
-// their count). The engine's wind function reads WIND_SOURCE_BYTES of each source.
+// their count). The UE3 wind function reads WIND_SOURCE_BYTES of each source.
 // SetMesh evaluates that function on the list and the scene info's bounds origin, which only the transform update
 // command changes. GetFoliageParameters is a slot of the primitive proxy's vtable.
 constexpr std::size_t SCENE_INFO_SCENE_FIELD = 0x9Cu;
@@ -422,7 +422,7 @@ constexpr std::array<std::size_t, 3> MATERIAL_INSTANCE_RESOURCE_FIELDS = {0x88u,
 // The FMaterial's shader map (+0x5C). GetMaterial requires one on the FMaterial it returns. Its binding entries index
 // the proxy's cache.
 constexpr std::size_t MATERIAL_SHADER_MAP_FIELD = 0x5Cu;
-// The engine's material platform index. GetMaterial uses it to pick a MaterialInstance's static permutation FMaterial
+// The UE3 material platform index. GetMaterial uses it to pick a MaterialInstance's static permutation FMaterial
 // (+0x80) or a UMaterial's material resource.
 // Also the FArchive loading flag and the out shader map argument of FMaterial::Compile.
 constexpr std::uintptr_t MATERIAL_PLATFORM_OFFSET = 0x12571BCu;
@@ -458,8 +458,8 @@ constexpr std::size_t MATERIAL_INSTANCE_PARENT_FIELD = 0xACu;
 constexpr std::size_t MATERIAL_INSTANCE_SELECTED_FIELD = 0xB8u;
 constexpr std::size_t MATERIAL_INSTANCE_HOVERED_FIELD = 0xBCu;
 constexpr std::size_t GET_RENDER_PROXY_SLOT = 0x168u;
-// The engine's selection-colors switch. While it is set, a UMaterial default instance's color parameter follows the
-// view's selection flag. Otherwise it is GEngine's UnselectedMaterialColor (+0x5E8).
+// The UE3 selection-colors switch. While it is set, a UMaterial default instance's color parameter follows the view's
+// selection flag. Otherwise it is GEngine's UnselectedMaterialColor (+0x5E8).
 constexpr std::uintptr_t SELECTION_COLORS_OFFSET = 0x1199384u;
 constexpr std::uintptr_t ENGINE_OFFSET = 0x1261800u;
 constexpr std::size_t UNSELECTED_MATERIAL_COLOR_FIELD = 0x5E8u;
@@ -493,8 +493,8 @@ constexpr std::array<std::uint32_t, 6> DESTROY_RENDERER_RETURN_OFFSETS = {0x40AD
 constexpr std::uint32_t VIEW_FAMILY_RENDER_RETURN_OFFSET = 0x5B22F0u;
 constexpr std::array<std::uint32_t, 4> CAPTURE_RENDER_RETURN_OFFSETS = {0x409D47u, 0x40A1ECu, 0x40AD31u, 0x40B6B6u};
 
-// The material render proxy bound by the drawing policy's pass. The depth-only pass may use the engine's default
-// material here instead of the mesh element's.
+// The material render proxy bound by the drawing policy's pass. The depth-only pass may use the UE3 default material
+// here instead of the mesh element's.
 constexpr std::size_t POLICY_MATERIAL_FIELD = 0x8u;
 // The drawing policy's vertex factory. It matched the mesh element's (+0x84) in every logged bracket.
 constexpr std::size_t POLICY_VERTEX_FACTORY_FIELD = 0x4u;
@@ -609,11 +609,11 @@ constexpr std::size_t RENDERER_HBAO_FLAG_FIELD = 0xDCu;
 // Return address of the only SetViewParameters caller, the one-argument RHI wrapper. The wrapper's own return address
 // is 0x18 bytes above.
 constexpr std::uint32_t SET_VIEW_PARAMETERS_WRAPPER_RETURN_OFFSET = 0x783FA6u;
-// The SetViewParameters call in the engine's tile draw (0x601100), which has two callers. The MaterialEffect path
-// replaces the view-projection (+0x1C0) with the identity for its full-screen triangle and restores it afterwards. The
-// other caller keeps the view's matrices.
+// The SetViewParameters call in the UE3 tile draw (0x601100), which has two callers. The MaterialEffect path replaces
+// the view-projection (+0x1C0) with the identity for its full-screen triangle and restores it afterwards. The other
+// caller keeps the view's matrices.
 constexpr std::uint32_t MATERIAL_EFFECT_SET_VIEW_RETURN_OFFSET = 0x201282u;
-// The view's FSceneViewState, the engine's per-player object that persists across frames (0 for a view without one).
+// FSceneViewState of the view, a per-player object that persists across frames (0 for a view without one).
 constexpr std::size_t VIEW_STATE_FIELD = 0x4u;
 // Return addresses, as offsets from the exe base: the player Render's ResolveSceneColor call (0x9A1E3B) and group-6
 // runner call (0x9A1E45), and RenderDPGEnd's World MaterialEffects runner call (0x9AD693).

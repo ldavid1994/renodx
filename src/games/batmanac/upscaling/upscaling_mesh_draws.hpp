@@ -40,7 +40,7 @@
 
 namespace batmanac::upscaling {
 
-// The engine's draw from CPU data running on this thread. Its draw event reaches the add-on inside the call.
+// The engine draw from CPU data running on this thread. Its draw event reaches the add-on inside the call.
 struct CpuDataDraw {
   const std::byte* indices = nullptr;
   std::uint32_t index_stride = 0u;
@@ -117,7 +117,7 @@ static thread_local RenderingMeshEmitter rendering_mesh_emitter;
   input_layout_elements.if_contains(reinterpret_cast<std::uintptr_t>(input_layout), [&](const auto& entry) {
     const auto& [layout, elements] = entry;
     known_layout = true;
-    // The first half holds the game's elements.
+    // The first half holds the game elements.
     for (const D3D11_INPUT_ELEMENT_DESC& element : std::span(elements).first(elements.size() / 2u)) {
       if (element.InputSlot < read_slots->size()) {
         read_slots->set(element.InputSlot);
@@ -225,7 +225,7 @@ static void NoteSkinnedDraw(const void* parameters, const void* mesh) {
 // A vertex factory's GetType (vtable +0x20): mov eax, the factory's FVertexFactoryType; ret.
 using GetVertexFactoryTypeFunction = const void*(__thiscall*)(const void*);
 
-// Returns a vertex factory's type from the engine's GetType, as an image offset.
+// Returns the type of a vertex factory from GetType, as an image offset.
 static std::uintptr_t VertexFactoryType(const void* vertex_factory) {
   const auto get_vertex_factory_type = EngineField<GetVertexFactoryTypeFunction>(EngineField<const void*>(vertex_factory, VTABLE_FIELD), VERTEX_FACTORY_GET_TYPE_SLOT);
   return reinterpret_cast<std::uintptr_t>(get_vertex_factory_type(vertex_factory)) - game_image;
@@ -238,7 +238,7 @@ static std::uintptr_t VertexFactoryType(const void* vertex_factory) {
 // - The mesh element's WorldToLocal (+0x40; parameter +0x10), the D3DX inverse of the LocalToWorld that the element was
 //   built from.
 static SetSkinMeshFunction set_local_mesh_trampoline = nullptr;
-// The engine's import of D3DXMatrixInverse(out, determinant, matrix), which it uses to build the mesh elements'
+// The D3DXMatrixInverse(out, determinant, matrix) import, which the engine uses to build the mesh elements'
 // WorldToLocal.
 using MatrixInverseFunction = float*(__stdcall*)(float*, float*, const float*);
 static MatrixInverseFunction matrix_inverse = nullptr;
@@ -531,7 +531,7 @@ static bool SetUpForDrawnMesh(std::uintptr_t setup_mesh) {
 }
 
 // Whether the DrawMesh running on this thread is in a pass whose draws get a history or a replay: base, base with fog
-// density (translucency) or depth only. Other passes, such as shadow depth and dynamic light, only issue the game's
+// density (translucency) or depth only. Other passes, such as shadow depth and dynamic light, only issue the original
 // draw.
 static bool InReplayedPass() {
   return mesh_bracket.pass == MeshPass::BASE || mesh_bracket.pass == MeshPass::BASE_FOG_DENSITY || mesh_bracket.pass == MeshPass::DEPTH_ONLY;
@@ -592,8 +592,8 @@ static void __fastcall OnDrawMesh(void* policy, void*, void* mesh) {
   mesh_bracket = outer_bracket;
 }
 
-// BatmanAC.exe's render-thread body of the engine's transform update command. `this` is the command, with the scene
-// info at +0 and the new LocalToWorld at +0x10. It moves the scene info's proxy (+4, LocalToWorld at +0x10).
+// BatmanAC.exe's render-thread body of the transform update command. `this` is the command, with the scene info at +0
+// and the new LocalToWorld at +0x10. It moves the scene info's proxy (+4, LocalToWorld at +0x10).
 // The engine also sets a new proxy's transform on the game thread when it adds a primitive. This command moves a proxy
 // that has already been added.
 // __thiscall with no stack arguments (plain ret).
@@ -640,8 +640,8 @@ static std::span<const float> RhiConstants(std::size_t stage, UINT slot, ID3D11B
   return {EngineField<const float*>(constant_buffer, RHI_CONSTANT_BUFFER_COPY_FIELD), bound_desc.ByteWidth / sizeof(float)};
 }
 
-// Returns the engine's bytes of a bound constant buffer: the RHI's CPU copy of the slot, or for the RHI's slot 10
-// buffer the global that fills it. Empty when neither applies.
+// Returns the engine bytes of a bound constant buffer: the RHI's CPU copy of the slot, or for the RHI's slot 10 buffer
+// the global that fills it. Empty when neither applies.
 static std::span<const float> EngineConstants(std::size_t stage, UINT slot, ID3D11Buffer* bound) {
   const std::span<const float> rhi_copy = RhiConstants(stage, slot, bound);
   if (!rhi_copy.empty() || resolve_state.shader_state_rhi == nullptr || bound == nullptr || bound != EngineField<ID3D11Buffer*>(resolve_state.shader_state_rhi, RHI_SLOT_10_BUFFER)) {
@@ -746,7 +746,7 @@ static void __fastcall OnSetViewParameters(void* rhi, void*, void* view, void* v
 
   // After this render's upscale, the scene is unjittered, so later draws must be too. Remove the jitter from the
   // view-projection in the view buffers, and from the projection in the hull shader's buffer. The rest of each buffer
-  // and the engine's own fields are unchanged.
+  // and the engine view fields are unchanged.
   if (set_view_caller == game_image + MATERIAL_EFFECT_SET_VIEW_RETURN_OFFSET) return;
   if (resolve_state.last_resolve_frame != resolve_state.player_render) return;
   std::optional<WrittenJitter> jitter;
@@ -766,14 +766,14 @@ static void __fastcall OnSetViewParameters(void* rhi, void*, void* view, void* v
       }
     }
   }
-  // The engine's call already marked these CPU copies dirty. The RHI uploads them at its next commit of each slot.
+  // The original call already marked these CPU copies dirty. The RHI uploads them at its next commit of each slot.
   std::memcpy(cpu_copy(0u, 1u), unjittered_view_projection.m.data(), sizeof(Matrix4::m));
   std::memcpy(cpu_copy(1u, 4u) + 8u, unjittered_view_projection.m.data(), sizeof(Matrix4::m));
   std::memcpy(cpu_copy(1u, 4u) + 24u, projection.m.data(), sizeof(Matrix4::m));
   std::memcpy(cpu_copy(2u, 5u), unjittered_view_projection.m.data(), sizeof(Matrix4::m));
 }
 
-// Returns the view records, by frame parity, of the view state that a draw uses. That is the state of the engine's last
+// Returns the view records, by frame parity, of the view state that a draw uses. That is the state of the last engine
 // view setup this frame, whose view buffers the draw reads. Null without the engine hooks, or when that view state has
 // no records (only the player's has them).
 // The record stays valid after the lock is released, because only the destruction of its view state erases it, after
@@ -823,7 +823,7 @@ static bool IsPlayerViewDraw() {
 }
 
 // Returns where a draw's mesh is stored: its index buffer, the offset into it, its first index and its base vertex.
-// The engine's draw from CPU data uses ring buffers at new offsets every call. Its mesh is identified by its indices
+// The engine draw from CPU data uses ring buffers at new offsets every call. Its mesh is identified by its indices
 // (hashed once per call) and vertex count instead, because equal ones from the engine mean the same mesh, vertex for
 // vertex.
 static std::array<std::uint64_t, 4> MeshPlacement(std::uint64_t index_buffer, std::uint64_t index_offset, const DrawArguments& draw) {

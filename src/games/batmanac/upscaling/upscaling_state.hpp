@@ -47,7 +47,7 @@ namespace batmanac::upscaling {
 
 static std::atomic<std::uint64_t> rendering_thread_starts = 0u;
 
-// The exe's base address, read when the engine hooks are installed. Call site offsets are relative to it.
+// Base address of the exe, read when the engine hooks are installed. Call site offsets are relative to it.
 static std::uintptr_t game_image = 0u;
 static InitViewsFunction init_views_trampoline = nullptr;
 
@@ -64,8 +64,7 @@ static InitViewsFunction init_views_trampoline = nullptr;
   return count;
 }
 
-// Set when the add-on has already issued the game's draw itself with the game's bound state, so the draw event skips
-// it.
+// Set when the add-on has already issued the game draw itself with the bound game state, so the draw event skips it.
 static thread_local bool game_draw_issued = false;
 
 static void IssueDraw(ID3D11DeviceContext* context, const DrawArguments& draw) {
@@ -165,7 +164,7 @@ struct ResolveState {
   // Entries of the post-process runner's group-6 call in a player render.
   std::uint32_t runner_entries = 0u;
   std::uint32_t resolves = 0u;
-  // Time the render thread waited for the host's answer, in milliseconds.
+  // Time the render thread waited for the host to answer, in milliseconds.
   double host_wait_milliseconds = 0.0;
   double host_wait_max_milliseconds = 0.0;
   std::uint32_t motion_draws = 0u;
@@ -178,7 +177,7 @@ struct ResolveState {
   ID3D11Texture2D* character_motion = nullptr;
   ID3D11RenderTargetView* character_motion_rtv = nullptr;
   ID3D11ShaderResourceView* character_motion_srv = nullptr;
-  // Device depth of the moving draws in the end-of-frame batch, 0 elsewhere. It has its own target because their
+  // Device depth of the moving draws in the end-of-frame batch, 0 elsewhere. It has a separate target because their
   // materials write other data into the scene alpha.
   ID3D11Texture2D* character_depth = nullptr;
   ID3D11RenderTargetView* character_depth_rtv = nullptr;
@@ -213,7 +212,7 @@ struct ResolveState {
   // By frame parity, the player render whose history records were dropped (material values, SetMesh values, slot 10
   // fills, sprite quads). The next render rebuilds nothing from that render's records.
   std::array<std::uint64_t, 2> lost_history_renders = {UINT64_MAX, UINT64_MAX};
-  // Whether each FMaterial's stage expressions read the engine's time, by FMaterial.
+  // Whether each FMaterial's stage expressions read engine time, by FMaterial.
   std::unordered_map<std::uintptr_t, MaterialTimeReads> material_time_reads;
   // Material SetMesh parameter values by scene info * 8 + parameter (MESH_PARAMETER_BYTES order) and frame parity.
   std::unordered_map<std::uint64_t, std::array<MeshParameterValue, 2>> mesh_parameter_values;
@@ -223,7 +222,7 @@ struct ResolveState {
   std::unordered_map<std::uintptr_t, FoliageBeforeUpdate> foliage_before_updates;
   // Mesh builds of the rope proxies, by proxy.
   std::unordered_map<std::uintptr_t, RopeBuilds> rope_builds;
-  // The player render before which the engine's add command added each scene info, by scene info.
+  // The player render before which the primitive add command added each scene info, by scene info.
   std::unordered_map<std::uintptr_t, std::uint64_t> added_scene_infos;
   // Number of rendering thread starts at the player renders, by frame parity.
   std::array<CountAtPlayerRender, 2> rendering_thread_starts;
@@ -239,7 +238,7 @@ struct ResolveState {
   // Last render's LOD fade by view distance, recomputed this render, by scene info. This is the value that last
   // render's draws read.
   std::unordered_map<std::uintptr_t, float> last_render_lod_fades;
-  // The engine's UnselectedMaterialColor at the player renders, by frame parity.
+  // GEngine UnselectedMaterialColor at the player renders, by frame parity.
   std::array<ColorAtPlayerRender, 2> unselected_material_colors;
   // Slot 10 constants of each depth priority group's base pass fill, by group and frame parity.
   std::unordered_map<std::uint32_t, std::array<GroupConstants, 2>> group_constants;
@@ -248,8 +247,8 @@ struct ResolveState {
   std::unordered_map<std::uint32_t, ID3D11Buffer*> previous_slot_constants;
   // Last render's slot 10 fill for a rebuilt draw's depth priority group, bound in the vertex and domain stages.
   ID3D11Buffer* previous_group_constants = nullptr;
-  // Object constants (VS b7) with last frame's LocalToWorld rows, for a moved static mesh or tessellated draw without
-  // its own cached last frame.
+  // Object constants (VS b7) with last frame's LocalToWorld rows, for a moved static mesh or tessellated draw with no
+  // cached last frame.
   ID3D11Buffer* previous_object_transform = nullptr;
   // GPU-skinned mesh objects that the engine updated this frame, by address, with the pose each had before the update.
   std::unordered_map<std::uintptr_t, ReplacedPose> replaced_poses;
@@ -260,11 +259,9 @@ struct ResolveState {
   // By frame parity, the LocalToWorld each mesh particle was drawn with, keyed by its scene info, emitter and slot. A
   // slot's record holds one particle at a time.
   std::unordered_map<std::uint64_t, std::array<DrawnTransform, 2>> particle_transforms;
-  // Last frame's bone palette for a skinned draw without its own cached last frame, uploaded before the draw that reads
-  // it.
+  // Last frame's bone palette for a skinned draw with no cached last frame, uploaded before the draw that reads it.
   ID3D11Buffer* previous_palette = nullptr;
-  // Last frame's morph deltas for a skinned replay, rebuilt from the engine's inputs, and the source they were rebuilt
-  // from.
+  // Last frame's morph deltas for a skinned replay, rebuilt from engine inputs, and the source they were rebuilt from.
   ID3D11Buffer* previous_morph_deltas = nullptr;
   MorphDeltasSource previous_morph_deltas_source;
   // Last frame's vertices of a rope draw, rebuilt from its proxy's previous build and uploaded before the replay that
@@ -325,17 +322,17 @@ struct ResolveState {
   std::array<DrawnSpriteQuads, 2> drawn_sprite_quads;
   ID3D11Buffer* previous_sprite_vertices = nullptr;
   ID3D11Buffer* previous_sprite_constants = nullptr;
-  // The engine's RHI, set at device init. It holds the CPU copies of the constant buffers.
+  // The engine RHI, set at device init. It holds the CPU copies of the constant buffers.
   void* shader_state_rhi = nullptr;
   // Depth that this frame's immediate masks and motion were tested against (referenced, taken from the frame's first).
   // Before the upscaler runs, a check clears them where later draws hid them.
   ID3D11DepthStencilView* checked_depth_view = nullptr;
-  // Velocity input layouts by elements and shader. Each holds the game's elements and copies of them for last frame's
+  // Velocity input layouts by elements and shader. Each holds the game elements and copies of them for last frame's
   // streams.
   std::unordered_map<std::uint64_t, ID3D11InputLayout*> velocity_input_layouts;
   // Velocity copies of a tessellated draw's vertex, hull and domain shaders, by the three shader hashes.
   std::unordered_map<std::uint64_t, VelocityPipeline> velocity_pipelines;
-  // Copied bytes of engine-written vertex buffers, uploaded for replays. Keyed by the game's buffer until it is
+  // Copied bytes of engine-written vertex buffers, uploaded for replays. Keyed by the game buffer until it is
   // destroyed.
   std::unordered_map<std::uint64_t, ReplayedStream> replayed_streams;
   // Last full upload of each constant buffer, by handle, until the buffer is destroyed.
@@ -349,12 +346,12 @@ struct ResolveState {
   ID3D11Texture2D* character_mask = nullptr;
   ID3D11RenderTargetView* character_mask_rtv = nullptr;
   ID3D11ShaderResourceView* character_mask_srv = nullptr;
-  // Pixel shaders that draw the mask right after a game draw, indexed by the register of the game's SV_Position output
-  // that supplies the depth.
+  // Pixel shaders that draw the mask right after a game draw, indexed by the register of the SV_Position output that
+  // supplies the depth.
   std::array<ID3D11PixelShader*, D3D11_VS_OUTPUT_REGISTER_COUNT> character_mask_shaders = {};
   std::bitset<D3D11_VS_OUTPUT_REGISTER_COUNT> character_mask_failures;
-  // Pixel shaders that draw the glass depth right after a museum glass draw, indexed by the register of the game's
-  // SV_Position output, and their MIN blend.
+  // Pixel shaders that draw the glass depth right after a museum glass draw, indexed by the register of the SV_Position
+  // output, and their MIN blend.
   std::array<ID3D11PixelShader*, D3D11_VS_OUTPUT_REGISTER_COUNT> glass_depth_shaders = {};
   std::bitset<D3D11_VS_OUTPUT_REGISTER_COUNT> glass_depth_failures;
   ID3D11BlendState* glass_depth_blend_state = nullptr;
@@ -400,7 +397,7 @@ struct SceneColorSurface {
           .texture = EngineField<ID3D11Texture2D*>(surface, SCENE_COLOR_SURFACE_TEXTURE_FIELD)};
 }
 
-// The scene depth texture that the base passes render to, with the engine's shader resource view.
+// The scene depth texture that the base passes render to, with the engine shader resource view.
 struct SceneDepthTexture {
   ID3D11Texture2D* texture = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;
@@ -429,7 +426,7 @@ struct MotionVertexShader {
   std::array<std::uint16_t, VERTEX_CONSTANT_SLOTS> constant_rows = {};
 };
 
-// Bytecode of the game's hull and domain shaders, for the velocity copies of the tessellated draws that use them.
+// Bytecode of the game hull and domain shaders, for the velocity copies of the tessellated draws that use them.
 struct MotionHullShader {
   std::vector<std::uint8_t> code;
   // Constant buffer slots it declares, one bit per slot, and the number of rows declared in each.
@@ -446,7 +443,7 @@ struct MotionDomainShader {
   std::array<std::uint16_t, VERTEX_CONSTANT_SLOTS> constant_rows = {};
 };
 
-// The game's shaders by bytecode CRC32.
+// Game shaders by bytecode CRC32.
 struct MotionShaders {
   std::shared_mutex mutex;
   std::unordered_map<std::uint32_t, MotionVertexShader> vertex_shaders;
@@ -469,7 +466,7 @@ static ResolveState resolve_state;
 
 // Keyed by ID3D11VertexShader, from the Set hook (render thread) until the shader is destroyed.
 static renodx::utils::data::ParallelFlatHashMap<std::uintptr_t, InstancedTranslationParameter, std::shared_mutex> instanced_translation_parameters;
-// Vertex and index buffers that the engine's RHI locked for writing on any thread, by D3D buffer, until destroyed.
+// Vertex and index buffers that the engine RHI locked for writing on any thread, by D3D buffer, until destroyed.
 static renodx::utils::data::ParallelFlatHashMap<std::uintptr_t, EngineWrittenBuffer, std::shared_mutex> engine_written;
 // Last identifier assigned to a record of engine_written.
 static std::atomic<std::uint64_t> engine_written_lifetimes = 0u;
@@ -516,9 +513,9 @@ static bool dlss_available = true;
 // the bias would oversharpen it.
 // The camera hook runs on the game thread and reads only this flag, not the settings.
 static std::atomic<bool> aa_resolving = false;
-// Set once the engine's scene color or depth is multisampled (MSAA in the game's launcher), and kept until the device
-// is destroyed. It forces anti-aliasing and the replacement ambient occlusion off regardless of the settings. The
-// settings UI reads it too.
+// Set once the engine scene color or depth is multisampled (MSAA in the game launcher), and kept until the device is
+// destroyed. It forces anti-aliasing and the replacement ambient occlusion off regardless of the settings. The settings
+// UI reads it too.
 static std::atomic<bool> scene_multisampled = false;
 
 // Disables anti-aliasing without changing its setting, which applies again on the next device. Checked at every
@@ -543,8 +540,8 @@ struct SharedPlayerRender {
   std::uint64_t value = 0u;
 };
 static SharedPlayerRender shared_player_render;
-// A vertex declaration's input as the declaration's constructor reads it, one element per value. Equal layouts produce
-// equal declarations.
+// Input of a vertex declaration as the constructor reads it, one element per value. Equal layouts produce equal
+// declarations.
 struct VertexLayout {
   std::uint32_t element_count = 0u;
   std::array<std::uint64_t, MAX_VERTEX_ELEMENTS> elements = {};
@@ -654,7 +651,7 @@ static RopeFills rope_fills;
 // NVSDK_NGX_DLSS_Hint_Render_Preset value: 0 default, 10 J, 11 K, 12 L, 13 M. K keeps thin geometry stable but averages
 // out falling snow and animated lights. L preserves those but shimmers on railings and grates.
 static float dlss_preset = 11.f;
-// Status shown in the menu under the anti-aliasing settings: the host's upscaler and version, or why anti-aliasing
+// Status shown in the menu under the anti-aliasing settings: the running upscaler and its version, or why anti-aliasing
 // turned itself off.
 struct UpscalerStatus {
   std::shared_mutex mutex;
@@ -669,7 +666,7 @@ static float fsr_sharpness = 0.8f;
 
 // Texture LOD bias of -1 for everything the upscaler accumulates, as DLSS recommends at native resolution. Each game
 // sampler above D3D11_MIP_LOD_BIAS_MIN gets a biased twin at creation.
-// The twin replaces it only in the engine's binds of material textures before the frame's resolve, so toggling
+// The twin replaces it only in the engine binds of material textures before the frame's resolve, so toggling
 // anti-aliasing takes effect immediately.
 struct BiasedSamplers {
   std::shared_mutex mutex;
@@ -687,8 +684,8 @@ struct TwinBinding {
 };
 static std::array<TwinBinding, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT> twin_bindings;
 
-// Names that the render thread compares engine objects' names with, as indices into the engine's name table. An index
-// is -1 until the game thread finds the name there.
+// Names that the render thread compares engine object names with, as indices into the UE3 name table. An index is -1
+// until the game thread finds the name there.
 constexpr std::array<const wchar_t*, 8> MATCHED_NAMES = {
     L"OBJ_DisplayCase_MuseumGlass_Crack_MASTER",
     L"OBJ_DisplayCase_MuseumGlass_Crack2Sided_MASTER",
@@ -700,7 +697,7 @@ constexpr std::array<const wchar_t*, 8> MATCHED_NAMES = {
     L"3D_FrontEnd",
 };
 static std::array<std::atomic<std::int32_t>, MATCHED_NAMES.size()> matched_name_indices = {-1, -1, -1, -1, -1, -1, -1, -1};
-// Material objects whose textures keep the game's samplers. The museum display glass with wire mesh shows moire at a
+// Material objects whose textures keep the game samplers. The museum display glass with wire mesh shows moire at a
 // negative LOD bias.
 constexpr std::array<std::size_t, 2> UNBIASED_MATERIAL_NAMES = {0u, 1u};
 // Materials whose draws are held back and replayed when the upscaler runs. Each path holds the object's name, then its
