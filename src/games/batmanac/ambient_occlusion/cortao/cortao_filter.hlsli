@@ -1,6 +1,6 @@
-// CORTAO depth- and normal-aware filter of the occlusion, CORTAO_LARGE_FILTER 0 for 5 taps, 1 for 13.
+// CORTAO's depth- and normal-aware filter of the occlusion. CORTAO_LARGE_FILTER is 0 for 5 taps or 1 for 13.
 
-// CORTAOFilterPass.h tap loops redeclare the outer loop variable.
+// CORTAOFilterPass.h's tap loops redeclare the outer loop's variable.
 #pragma warning(disable : 3078)
 
 #define CORTAO_HLSL            1

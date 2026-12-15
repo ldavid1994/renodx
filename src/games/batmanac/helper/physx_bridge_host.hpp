@@ -33,17 +33,19 @@
 #include "../physx_bridge/bridge_protocol.h"
 #include "./ptx_lifter.hpp"
 
-// The host side of the PhysX bridge: runs the batches of CUDA work the add-on records for PhysXCore.dll on a D3D12
-// device. Kernels are the PTX PhysXCore ships, lifted to 64-bit addressing and created through the NVAPI cubin shader
-// extension; one buffer mirrors PhysX device memory. Each batch is one COPY-queue upload, one compute list with every
-// step in the add-on call order, and one COPY-queue readback. In the list, a UAV barrier comes before a launch and
-// after it, and between transfers whose byte ranges conflict. Texture slots are kept on the CPU and the slot table is
-// written in one copy before a launch of a kernel that reads it.
+// Host side of the PhysX bridge. Runs the batches of CUDA work that the add-on records for PhysXCore.dll on a D3D12
+// device.
+// The kernels are PhysXCore's own PTX, lifted to 64-bit addressing and created through NVAPI's cubin shader extension.
+// One buffer mirrors PhysX's device memory.
+// Each batch is one COPY-queue upload, one compute list with every step in the add-on's call order, and one COPY-queue
+// readback. The list has a UAV barrier before and after each launch, and between transfers whose byte ranges conflict.
+// Texture slots are stored on the CPU. The slot table is written in one copy before launching a kernel that reads it.
 namespace batmanac::physx_bridge {
 
 namespace internal {
 
-// NVAPI is reached through nvapi_QueryInterface with the function ids of the public NVIDIA nvapi_interface.h.
+// NVAPI functions are obtained through nvapi_QueryInterface, with the function ids from NVIDIA's public
+// nvapi_interface.h.
 using NvStatus = int;
 using NvShader = void*;
 using NvQueryInterfaceFunction = void*(__cdecl*)(unsigned int);
@@ -58,8 +60,8 @@ inline constexpr unsigned int NVAPI_D3D12_CREATE_CUBIN_COMPUTE_SHADER_EX = 0x315
 inline constexpr unsigned int NVAPI_D3D12_LAUNCH_CUBIN_SHADER = 0x5C52BB86u;
 inline constexpr unsigned int NVAPI_D3D12_DESTROY_CUBIN_COMPUTE_SHADER = 0x7FB785BAu;
 
-// Byte copies and fills for the steps between kernels. Grid-stride loops: any count runs on a capped grid. The 16-byte
-// copy and the 4-byte fill take their count in units of 16 and 4 bytes.
+// Byte copies and fills for the steps between kernels. The loops use a grid stride, so any count runs on a capped grid.
+// The 16-byte copy and the 4-byte fill take their counts in units of 16 and 4 bytes.
 inline constexpr std::string_view TRANSFER_KERNELS_PTX = R"(.version 4.1
 .target sm_52
 .address_size 64
@@ -193,7 +195,7 @@ inline constexpr std::array<const char*, 4> TRANSFER_KERNEL_NAMES = {"bridge_cop
 inline constexpr std::uint32_t TRANSFER_BLOCK_THREADS = 256u;
 inline constexpr std::uint32_t TRANSFER_MAX_BLOCKS = 4096u;
 
-// The parameter blocks of the transfer kernels, as their PTX lays them out.
+// Parameter blocks of the transfer kernels, in the layout their PTX declares.
 struct CopyParameters {
   std::uint64_t destination;
   std::uint64_t source;
@@ -206,14 +208,14 @@ struct FillParameters {
 };
 static_assert(sizeof(CopyParameters) == 24u && sizeof(FillParameters) == 24u && offsetof(FillParameters, count) == 16u, "the transfer kernels' parameter layout");
 
-// Waits beyond this for the GPU end the host.
+// A longer wait for the GPU ends the host.
 inline constexpr DWORD GPU_WAIT_MILLISECONDS = 10000u;
 
 
 }  // namespace internal
 
-// Runs the bridge for the game with `game_process_id` until it exits; `find_adapter(luid_low, luid_high)` returns the
-// adapter with that LUID or null. Returns the process exit code.
+// Runs the bridge for the game process `game_process_id` until that process exits. `find_adapter(luid_low, luid_high)`
+// returns the adapter with that LUID or null. Returns the process exit code.
 template <typename FindAdapter>
 [[nodiscard]] static int RunHost(DWORD game_process_id, const std::filesystem::path& host_folder, const FindAdapter& find_adapter) {
   using Microsoft::WRL::ComPtr;
@@ -249,7 +251,8 @@ template <typename FindAdapter>
   std::atomic_ref<std::uint32_t> kicked_batches(header->kicked_batches);
   std::atomic_ref<std::uint32_t> completed_batches(header->completed_batches);
   std::atomic_ref<HostState> host_state(header->host_state);
-  // Wakes the add-on with the reason; its next wait ends the game (add-on memory is stale after the cutover).
+  // Wakes the add-on with the failure reason. Its next wait ends the game, because the add-on's memory is stale after
+  // the cutover.
   auto fail = [&](const std::string& reason, std::int32_t error) {
     log(std::format("{} (0x{:08X})", reason, static_cast<std::uint32_t>(error)));
     const std::size_t length = (std::min)(reason.size(), sizeof(header->host_status) - 1u);
@@ -261,9 +264,10 @@ template <typename FindAdapter>
     return 1;
   };
 
-  // PhysXCore registrations from the registration arena: the PTX of each module from its fatbin container (the PTX
-  // entry, LZ4-compressed when flag 0x2000 is set) with a 64-bit FNV-1a hash of it, and the names of its kernels,
-  // texture references and variables.
+  // Read PhysXCore's registrations from the registration arena.
+  // - Each module's PTX comes from its fatbin container (the PTX entry, LZ4-compressed when flag 0x2000 is set) and
+  //   gets a 64-bit FNV-1a hash.
+  // - The kernels, texture references and variables are stored by name.
   struct Symbol {
     std::uint32_t module;
     std::string name;
@@ -333,7 +337,7 @@ template <typename FindAdapter>
         read(entry + 16u, &compressed_size);
         read(entry + 40u, &flags);
         read(entry + 56u, &decoded_size);
-        // Each entry moves the cursor forward and stays inside the container.
+        // Every entry must move the cursor forward and stay inside the container.
         if (entry_header_size < 64u || entry_header_size > container_end - entry || entry_size > container_end - entry - entry_header_size || compressed_size > entry_size) {
           return fail(std::format("PhysXCore.dll fatbin module {}: malformed entry at byte {}", modules.size(), entry), 0);
         }
@@ -343,7 +347,8 @@ template <typename FindAdapter>
         if (kind == PTX_ENTRY && (flags & LZ4_COMPRESSED) == 0u && payload + entry_size <= container_end) {
           ptx.assign(image + payload, static_cast<std::size_t>(entry_size));
         } else if (kind == PTX_ENTRY && payload + compressed_size <= container_end) {
-          // LZ4 block format: literal run, then a match copied from earlier output, until the input or output ends.
+          // Decode the LZ4 block format: a literal run, then a match copied from earlier output, until the input or
+          // output ends.
           const auto* source = reinterpret_cast<const std::uint8_t*>(image + payload);
           ptx.clear();
           std::size_t position = 0u;
@@ -448,17 +453,18 @@ template <typename FindAdapter>
     }
     return device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(buffer->ReleaseAndGetAddressOf()));
   };
-  // The texture slot table comes first: its GPU address is written into the lifted PTX and never moves.
+  // Create the texture slot table first. Its GPU address is written into the lifted PTX, so it must never move.
   ComPtr<ID3D12Resource> texture_table;
   ComPtr<ID3D12Resource> upload_heap;
   ComPtr<ID3D12Resource> upload_staging;
   ComPtr<ID3D12Resource> download_staging;
   ComPtr<ID3D12Resource> readback_heap;
   ComPtr<ID3D12Resource> texture_table_uploads;
-  // At least one slot: D3D12 has no empty buffers.
+  // Create at least one slot, since D3D12 does not allow empty buffers.
   const std::size_t texture_slot_count = (std::max<std::size_t>)(textures.size(), 1u);
   const std::uint64_t texture_table_bytes = texture_slot_count * sizeof(TextureSlot);
-  // Room for every table write of one batch: each after the first needs a separate TEXTURE_SLOT and launch.
+  // Room for every table write in one batch. After the first one, each write requires another TEXTURE_SLOT and another
+  // launch.
   constexpr std::uint32_t TEXTURE_TABLE_WRITES = COMMAND_CAPACITY / 2u + 1u;
   if (const HRESULT result = create_buffer(D3D12_HEAP_TYPE_DEFAULT, texture_table_bytes, &texture_table); FAILED(result)) {
     return fail("cannot create the texture slot table", result);
@@ -493,8 +499,9 @@ template <typename FindAdapter>
   if (FAILED(buffers_result)) return fail("cannot create the staging buffers", buffers_result);
 
 
-  // Every module lifted with the symbol device addresses the add-on read from CUDA, once per texture load path
-  // (LaunchVariant), the coherent one when a launch first asks for it. Returns the first lift error, or empty.
+  // Lifts every module with the symbols' device addresses that the add-on read from CUDA. Each texture load path
+  // (LaunchVariant) is lifted once, and the coherent one only when a launch first requests it. Returns the first lift
+  // error, or an empty string.
   std::array<std::vector<std::string>, 2> lifted;
   // Kernels whose lifted PTX reads the texture slot table.
   std::vector<bool> reads_textures(kernels.size());
@@ -537,14 +544,16 @@ template <typename FindAdapter>
     if (status != 0) return fail(std::format("cannot create {}: {}", nv::TRANSFER_KERNEL_NAMES[kernel], nv_text(status)), status);
   }
 
-  // Declared before the fence, which may hold it for a pending SetEventOnCompletion until the fence is released.
+  // Declare this before the fence, which may hold the event for a pending SetEventOnCompletion until the fence is
+  // released.
   const UniqueHandle fence_event(CreateEventW(nullptr, FALSE, FALSE, nullptr));
   if (fence_event == nullptr) return fail("cannot create the queues", HRESULT_FROM_WIN32(GetLastError()));
   ComPtr<ID3D12CommandQueue> compute_queue;
   ComPtr<ID3D12CommandQueue> copy_queue;
   ComPtr<ID3D12CommandAllocator> compute_allocator;
   ComPtr<ID3D12CommandAllocator> copy_allocator;
-  // The batch readback is recorded while the upload, from copy_allocator, may still run on the copy queue.
+  // A batch's readback is recorded while its upload, from copy_allocator, may still be running on the copy queue. It
+  // therefore needs its own allocator.
   ComPtr<ID3D12CommandAllocator> download_allocator;
   ComPtr<ID3D12GraphicsCommandList> compute_list;
   ComPtr<ID3D12GraphicsCommandList> copy_list;
@@ -583,7 +592,7 @@ template <typename FindAdapter>
   std::uint64_t fence_value = 0u;
 
 
-  // Submits a closed list and returns the fence value it signals, or 0 when the submission failed.
+  // Closes and submits a list. Returns the fence value it signals, or 0 when the submission failed.
   auto submit = [&](ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list, std::uint64_t wait_value) -> std::uint64_t {
     if (FAILED(list->Close())) return 0u;
     if (wait_value != 0u && FAILED(queue->Wait(fence.Get(), wait_value))) return 0u;
@@ -602,8 +611,8 @@ template <typename FindAdapter>
     return fence->GetCompletedValue() != UINT64_MAX;
   };
   auto device_failure = [&](const std::string& reason) { return fail(std::format("{} (device removed reason 0x{:08X})", reason, static_cast<std::uint32_t>(device->GetDeviceRemovedReason())), 0); };
-  // What the steps recorded since the last UAV barrier read and wrote: GPU virtual address ranges [begin, end), and
-  // whether a launch, which may touch any byte, is among them.
+  // Tracks what was read and written since the last UAV barrier, as GPU virtual address ranges [begin, end). Also
+  // tracks whether a launch is among the recorded steps, since a launch may access any byte.
   std::vector<std::pair<std::uint64_t, std::uint64_t>> unbarriered_reads;
   std::vector<std::pair<std::uint64_t, std::uint64_t>> unbarriered_writes;
   bool unbarriered_launch = false;
@@ -614,14 +623,16 @@ template <typename FindAdapter>
     unbarriered_writes.clear();
     unbarriered_launch = false;
   };
-  // Before a launch and the closing transitions of a list: a barrier when a recorded step may still run.
+  // Adds a barrier if a recorded step may still be running. Used before a launch and before a list's closing
+  // transitions.
   auto barrier_unbarriered_steps = [&]() {
     if (unbarriered_launch || !unbarriered_reads.empty() || !unbarriered_writes.empty()) {
       uav_barrier();
     }
   };
-  // Runs a transfer writing [destination, destination + bytes) and, unless `source` is 0, reading [source, source +
-  // bytes); a barrier first when an unbarriered step wrote a byte it touches or read a byte it writes.
+  // Runs a transfer that writes [destination, destination + bytes) and, unless `source` is 0, reads [source, source +
+  // bytes). Adds a barrier first if a step since the last barrier wrote a byte that it touches or read a byte that it
+  // writes.
   auto run_transfer = [&](nv::TransferKernel kernel, const void* parameters, std::uint64_t units, std::uint64_t destination, std::uint64_t source, std::uint64_t bytes) {
     auto overlaps = [&](const std::vector<std::pair<std::uint64_t, std::uint64_t>>& ranges, std::uint64_t begin) {
       return std::ranges::any_of(ranges, [&](const std::pair<std::uint64_t, std::uint64_t>& range) { return begin < range.second && range.first < begin + bytes; });
@@ -658,7 +669,7 @@ template <typename FindAdapter>
     compute_list->ResourceBarrier(count, barriers.data());
   };
 
-  // Unbound slots read zeros.
+  // Clear the table, so unbound slots read zeros.
   if (FAILED(compute_allocator->Reset()) || FAILED(compute_list->Reset(compute_allocator.Get(), nullptr))) return device_failure("cannot record the texture table clear");
   transition({texture_table.Get(), nullptr, nullptr, nullptr}, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   if (const nv::NvStatus status = fill_bytes(texture_table_address, 0u, texture_table_bytes); status != 0) return fail(std::format("texture table clear: {}", nv_text(status)), status);
@@ -666,9 +677,10 @@ template <typename FindAdapter>
   transition({texture_table.Get(), nullptr, nullptr, nullptr}, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
   if (const std::uint64_t cleared = submit(compute_queue.Get(), compute_list.Get(), 0u); cleared == 0u || !wait_for_gpu(cleared)) return device_failure("the texture table clear did not finish");
 
-  // Dynamic shared bytes of a launch rounded up to a few sizes, so launches that differ only in them share one shader:
-  // a kernel indexes only the bytes it asked for. 46 KiB leaves room for the kernel static shared memory under the 48
-  // KiB per-block limit; a larger request keeps its exact size.
+  // Rounds a launch's dynamic shared bytes up to a few sizes, so launches that differ only in them share one shader. A
+  // kernel only indexes the bytes it requested.
+  // 46 KiB leaves room for the kernel's static shared memory under the 48 KiB per-block limit. A larger request keeps
+  // its exact size.
   auto shared_bytes_bucket = [](std::uint32_t requested) {
     for (const std::uint32_t bucket : {0u, 16384u, 32768u, 47104u}) {
       if (requested <= bucket) return bucket;
@@ -688,10 +700,12 @@ template <typename FindAdapter>
     }
     return status;
   };
-  // One line per launch configuration first created in play: "<module PTX hash> <LaunchVariant> <block x> <y> <z>
-  // <dynamic shared bytes bucket> <kernel>". Each is created before the host reports ready (the game runs PhysX on CUDA until
-  // then), so that its first launch does not stall a frame; a line naming no registered kernel of a module with that
-  // hash is skipped, and one the driver cannot create is left to its first launch.
+  // Cache of the launch configurations seen during play, one line each: "<module PTX hash> <LaunchVariant> <block x>
+  // <y> <z> <dynamic shared bytes bucket> <kernel>".
+  // Each one is created before the host reports ready, so that its first launch does not stall a frame. The game runs
+  // PhysX on CUDA until then.
+  // A line whose kernel is not registered in a module with that hash is skipped. One that the driver cannot create is
+  // left for its first launch.
   const std::filesystem::path cache_path = host_folder / L"renodx-batmanac-physx-host64.cache";
   const std::uint64_t prewarm_start = GetTickCount64();
   std::uint32_t cache_skipped = 0u;
@@ -705,7 +719,7 @@ template <typename FindAdapter>
       std::uint32_t shared_bytes = 0u;
       std::string name;
       fields >> std::hex >> module_hash >> std::dec >> variant >> block[0] >> block[1] >> block[2] >> shared_bytes >> name;
-      // A line cut short (a host ended while writing) or holding more than one record is skipped.
+      // Skip a line that was cut short (the host ended while writing it) or that contains more than one record.
       if (std::string extra; fields.fail() || (fields >> extra) || block[0] == 0u || block[1] == 0u || block[2] == 0u) {
         ++cache_skipped;
         continue;
@@ -730,7 +744,7 @@ template <typename FindAdapter>
     }
   }
   log(std::format("{} cached shaders created before ready in {} ms; {} cache lines skipped", kernel_shaders.size(), GetTickCount64() - prewarm_start, cache_skipped));
-  // A line a host left unfinished ends before the next one starts.
+  // If a previous host left an unfinished line, end it before writing the next one.
   bool cache_ends_mid_line = false;
   if (std::ifstream cache(cache_path, std::ios::binary | std::ios::ate); cache && cache.tellg() > 0) {
     cache.seekg(-1, std::ios::end);
@@ -747,12 +761,12 @@ template <typename FindAdapter>
   host_state.store(HostState::READY, std::memory_order_release);
   log("ready");
 
-  // The mirror of the PhysX device range [span_begin, span_end), created by the first SET_SPAN.
+  // Mirror of PhysX's device range [span_begin, span_end), created by the first SET_SPAN.
   ComPtr<ID3D12Resource> mirror;
   std::uint32_t span_begin = 0u;
   std::uint32_t span_end = 0u;
   D3D12_GPU_VIRTUAL_ADDRESS mirror_address = 0u;
-  // The slots the TEXTURE_SLOT commands set, and the slots the GPU table holds (zeros after its clear).
+  // The slots set by the TEXTURE_SLOT commands, and the slots currently in the GPU's table (zeros after its clear).
   std::vector<TextureSlot> texture_slots(texture_slot_count);
   std::vector<TextureSlot> texture_table_slots(texture_slot_count);
   const D3D12_GPU_VIRTUAL_ADDRESS texture_table_uploads_address = texture_table_uploads->GetGPUVirtualAddress();
@@ -775,8 +789,8 @@ template <typename FindAdapter>
       const Batch batch = header->batches[number % BATCH_RING_SIZE];
       const Command* batch_commands = commands + batch.first_command;
       std::uint32_t first = 0u;
-      // A new span: a new mirror holding the overlapping bytes of the old one. The add-on puts it at a batch start,
-      // after every earlier batch completed.
+      // For a new span, create a new mirror and copy over the bytes that overlap the old one. The add-on puts SET_SPAN
+      // at the start of a batch, after every earlier batch has completed.
       if (batch.command_count != 0u && batch_commands[0].type == CommandType::SET_SPAN) {
         const std::uint32_t new_begin = batch_commands[0].device_address;
         const std::uint32_t new_end = batch_commands[0].other_device_address;
@@ -834,7 +848,8 @@ template <typename FindAdapter>
       transition(list_buffers, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       const D3D12_GPU_VIRTUAL_ADDRESS upload_address = upload_staging->GetGPUVirtualAddress();
       const D3D12_GPU_VIRTUAL_ADDRESS download_address = download_staging->GetGPUVirtualAddress();
-      // The mirror GPU address of [device_address, device_address + bytes), or 0 when that is outside the span.
+      // Returns the mirror's GPU address of [device_address, device_address + bytes), or 0 when the range is outside
+      // the span.
       auto mirrored = [&](std::uint32_t device_address, std::uint64_t bytes) -> D3D12_GPU_VIRTUAL_ADDRESS {
         if (device_address < span_begin || device_address + bytes > span_end) return 0u;
         return mirror_address + (device_address - span_begin);
@@ -914,7 +929,7 @@ template <typename FindAdapter>
               texture_table_slots = texture_slots;
             }
             barrier_unbarriered_steps();
-            // CUDA parameters, then base_delta at the next 8-byte boundary, as the lifted entry declares it.
+            // CUDA's parameters, then base_delta at the next 8-byte boundary, matching the lifted entry's declaration.
             const std::uint32_t delta_offset = (command.bytes + 7u) & ~7u;
             const std::uint64_t base_delta = mirror_address - span_begin;
             std::memcpy(parameter_block.data(), upload_arena + command.arena_offset, command.bytes);
@@ -1024,7 +1039,7 @@ template <typename FindAdapter>
     running = (exit_code == 0);
   }
 
-  // Each batch was waited for: no GPU work uses the shaders any more.
+  // Every batch has been waited for, so no GPU work uses the shaders anymore.
   for (const auto& [key, shader] : kernel_shaders) {
     destroy_cubin(device.Get(), shader);
   }

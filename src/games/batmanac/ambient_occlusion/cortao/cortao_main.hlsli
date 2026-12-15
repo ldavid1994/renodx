@@ -1,4 +1,4 @@
-// CORTAO main pass with CORTAO_SAMPLE_COUNT samples and its 16-ray lookup table: the occlusion of each pixel.
+// CORTAO's main pass with CORTAO_SAMPLE_COUNT samples and its 16-ray lookup table. Writes the occlusion of each pixel.
 
 #define CORTAO_HLSL                   1
 #define CORTAO_PERSPECTIVE_PROJECTION 1
@@ -9,7 +9,7 @@
 
 cbuffer MainConstants : register(b0) {
   CORTAOMainPassParameters parameters;
-  // Prepass depthScale and depthOffset, for the normal from depth.
+  // The prepass's depthScale and depthOffset, used for the normal from depth.
   float2 depth_terms;
 }
 
@@ -28,7 +28,7 @@ cortao_half3 cortao_loadNormal(cortao_int2 pixel) {
   return CortaoDepthNormal(depth_buffer, pixel, cortao_getResolution(parameters.packedResolution), depth_terms.x, depth_terms.y, parameters.unprojectParams);
 }
 
-// The table R16_UNORM texels hold the ray bits.
+// The table's R16_UNORM texels store the ray bits.
 cortao_uint cortao_sampleOccluderLookupTable(cortao_float3 texture_coords) {
   return uint(occluder_lookup_table.SampleLevel(nearest_clamp_sampler, texture_coords, 0.f) * 65535.f + 0.5f);
 }
@@ -37,7 +37,7 @@ void cortao_writeResult(cortao_int2 pixel, cortao_half occlusion, cortao_half3 b
   occlusion_output[pixel] = occlusion;
 }
 
-// The 256 threads of a group walk 16x16 pixels in Morton order.
+// A group's 256 threads cover its 16x16 pixels in Morton order.
 uint2 MortonPixel(uint index) {
   uint2 pixel = uint2(index, index >> 1u) & 0x5555u;
   pixel = (pixel ^ (pixel >> 1u)) & 0x3333u;

@@ -1,4 +1,4 @@
-// Particle glow 0xCB4262CC: inputs of one vertex factory, passed to the shared material.
+// Particle glow 0xCB4262CC: passes one vertex factory's inputs to the shared material.
 
 #include "./particle_glow.hlsli"
 

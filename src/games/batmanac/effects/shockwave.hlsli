@@ -1,8 +1,8 @@
 #ifndef SRC_GAMES_BATMANAC_SHOCKWAVE_HLSLI_
 #define SRC_GAMES_BATMANAC_SHOCKWAVE_HLSLI_
 
-// Explosion shockwave mesh, shared by its vertex-factory variants: two panned ring textures mask a streak, tinted by
-// the mesh emitter particle color (cb0[2]) and added premultiplied by its alpha.
+// Explosion shockwave mesh, shared by its vertex-factory variants. Two panned ring textures mask a streak, tinted by
+// the mesh emitter's particle color (cb0[2]) and added premultiplied by its alpha.
 
 #include "../common.hlsli"
 

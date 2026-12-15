@@ -23,8 +23,8 @@
 #include <string>
 #include <utility>
 
-// AMD FSR SDK (MIT): headers at build time, the signed amd_fidelityfx_loader_dx12.dll and
-// amd_fidelityfx_upscaler_dx12.dll loaded from the helper folder at run time.
+// AMD's FSR SDK (MIT). The headers are used at build time. The signed amd_fidelityfx_loader_dx12.dll and
+// amd_fidelityfx_upscaler_dx12.dll are loaded from the helper's folder at run time.
 #if __has_include(<ffx_api.h>)
 #include <dx12/ffx_api_dx12.h>
 #include <ffx_api_loader.h>
@@ -36,17 +36,18 @@
 
 namespace batmanac::upscaling {
 
-// AMD FSR at native resolution on a dedicated D3D12 device, using the textures and fence the add-on shares: its queue
-// waits for the request fence value, runs FSR and signals the value after it, also when FSR could not be recorded. A
-// failure leaves `failure` and `failure_code` set; the caller then stops.
+// Runs AMD FSR at native resolution on its own D3D12 device, using the add-on's shared textures and fence. Its queue
+// waits for the request's fence value, runs FSR and signals the next value, even when FSR could not be recorded.
+// A failure sets `failure` and `failure_code`, and the caller then stops.
 struct FsrUpscaler {
   struct Slot {
     ID3D12CommandAllocator* allocator = nullptr;
     ID3D12GraphicsCommandList* list = nullptr;
-    // own_fence value once the GPU is done with the last list of this slot.
+    // own_fence's value once the GPU has finished this slot's last command list.
     std::uint64_t done_value = 0u;
   };
-  // Longest CPU wait for this queue: a slot was last used SLOT_COUNT requests ago, normally long done.
+  // Maximum CPU wait for this queue. A slot was last used SLOT_COUNT requests ago, so its work has normally finished
+  // long before.
   static constexpr DWORD FENCE_TIMEOUT_MILLISECONDS = 3000u;
   static constexpr std::uint32_t SLOT_COUNT = 3u;
 
@@ -68,7 +69,7 @@ struct FsrUpscaler {
   std::uint32_t context_height = 0u;
   std::chrono::steady_clock::time_point last_dispatch_time;
   bool history_reset = true;
-  // FSR provider name, as it names itself, once its context exists.
+  // Name that the FSR provider reports, available once its context exists.
   std::string version;
   std::string failure;
   HRESULT failure_code = S_OK;
@@ -79,11 +80,12 @@ struct FsrUpscaler {
     return false;
   }
 
-  // True once the GPU passed own_fence `value` within FENCE_TIMEOUT_MILLISECONDS (or nothing was submitted).
+  // Returns true once the GPU has reached `value` on own_fence within FENCE_TIMEOUT_MILLISECONDS, or when nothing was
+  // submitted.
   [[nodiscard]] bool WaitForOwnFence(std::uint64_t value) const {
     if (own_fence == nullptr || own_fence->GetCompletedValue() >= value) return true;
     if (FAILED(own_fence->SetEventOnCompletion(value, own_event))) return false;
-    // An older registration can wake the event too: only the fence value proves completion.
+    // An older registration can also wake the event, so only the fence's value proves completion.
     const std::uint64_t deadline = GetTickCount64() + FENCE_TIMEOUT_MILLISECONDS;
     while (own_fence->GetCompletedValue() < value) {
       const std::uint64_t now = GetTickCount64();
@@ -92,11 +94,11 @@ struct FsrUpscaler {
     return true;
   }
 
-  // The device on the game adapter and the FSR loader from `folder`.
+  // Creates the device on the game's adapter and loads the FSR loader from `folder`.
   [[nodiscard]] bool Start(IDXGIAdapter1* adapter, const std::filesystem::path& folder) {
 #if defined(BATMANAC_FSR_SDK)
-    // Loaded once per process: the FSR restarts reuse it. Searched for in System32 only, not in the game folder, which
-    // may hold another d3d12.dll.
+    // Loaded once per process and reused when FSR restarts. Search only System32, because the game's folder may contain
+    // another d3d12.dll.
     static HMODULE d3d12 = LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     auto* create_device = (d3d12 != nullptr ? reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(GetProcAddress(d3d12, "D3D12CreateDevice")) : nullptr);
     if (create_device == nullptr) return Fail("cannot load d3d12.dll", HRESULT_FROM_WIN32(GetLastError()));
@@ -134,10 +136,10 @@ struct FsrUpscaler {
 #endif
   }
 
-  // False when work submitted earlier did not finish in time: nothing it uses may be released then.
+  // Returns false when earlier work did not finish in time. Nothing that it uses may be released in that case.
   [[nodiscard]] bool WaitIdle() const { return WaitForOwnFence(own_value); }
 
-  // Releases the textures and fence of one generation; only once WaitIdle succeeded.
+  // Releases a generation's textures and fence. Call only after WaitIdle succeeded.
   void CloseShared() {
     for (ID3D12Resource*& texture : textures) {
       if (texture != nullptr) {
@@ -151,7 +153,7 @@ struct FsrUpscaler {
     shared_fence = nullptr;
   }
 
-  // Opens the textures and fence of one generation by name and makes an FSR context for its size; the previous ones
+  // Opens a generation's textures and fence by name and creates an FSR context for its size. The previous generation
   // must be idle.
   [[nodiscard]] bool Open(DWORD game_process_id, const SharedBlock& block) {
 #if defined(BATMANAC_FSR_SDK)
@@ -184,8 +186,8 @@ struct FsrUpscaler {
       };
       ffxCreateContextDescUpscale create_desc = {
           .header = {.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, .pNext = &version_desc.header},
-          // Auto exposure: FSR needs an exposure (auto, or a texture), and its output undoes it. The depth runs from 0
-          // at the near plane toward 0.999 at infinity (the projection z, not reversed).
+          // Use auto exposure. FSR needs either that or an exposure texture, and its output reverses the exposure.
+          // The depth runs from 0 at the near plane toward 0.999 at infinity (the projection's z, not reversed).
           .flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_DEPTH_INFINITE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE,
           .maxRenderSize = {.width = block.width, .height = block.height},
           .maxUpscaleSize = {.width = block.width, .height = block.height},
@@ -207,8 +209,8 @@ struct FsrUpscaler {
 #endif
   }
 
-  // One request: `evaluated` says whether FSR ran. False when the add-on value could not be waited for or signalled (no
-  // answer); otherwise it is signalled, also when FSR did not run.
+  // Processes one request. `evaluated` reports whether FSR ran. Returns false (no answer) when waiting for the add-on's
+  // value or signaling failed. Otherwise the answer is signaled, even when FSR did not run.
   [[nodiscard]] bool Evaluate(const SharedBlock& block, bool* evaluated) {
     *evaluated = false;
 #if defined(BATMANAC_FSR_SDK)
@@ -222,7 +224,7 @@ struct FsrUpscaler {
     } else if (const HRESULT list_result = slot.list->Reset(slot.allocator, nullptr); FAILED(list_result)) {
       Fail("cannot reset FSR's command list", list_result);
     } else {
-      // D3D11 shared textures are in the common state between the two devices.
+      // D3D11's shared textures are in the common state when they pass between the two devices.
       constexpr std::array<SharedTexture, 6> USED = {SharedTexture::COLOR, SharedTexture::DEPTH, SharedTexture::MOTION_VECTORS, SharedTexture::BIAS_CURRENT_COLOR_MASK,
                                                      SharedTexture::TRANSPARENCY_AND_COMPOSITION, SharedTexture::OUTPUT};
       std::array<D3D12_RESOURCE_BARRIER, USED.size()> barriers = {};
@@ -245,14 +247,14 @@ struct FsrUpscaler {
           .color = ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::COLOR)], FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .depth = ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::DEPTH)], FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .motionVectors = ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::MOTION_VECTORS)], FFX_API_RESOURCE_STATE_COMPUTE_READ),
-          // Moving meshes without per-object motion (the first frames of a mesh, a rope whose vertex count changes):
-          // FSR relies on the current frame there instead of reprojecting history with the camera motion.
+          // Moving meshes without per-object motion, such as a mesh's first frames or a rope whose vertex count
+          // changes. FSR relies on the current frame there instead of reprojecting history with the camera's motion.
           .reactive = ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::BIAS_CURRENT_COLOR_MASK)], FFX_API_RESOURCE_STATE_COMPUTE_READ),
-          // Translucent effects: FSR keeps their history there, clamped tighter and without its locks.
+          // Translucent effects. FSR keeps their history, but clamps it more tightly and does not use its locks.
           .transparencyAndComposition =
               ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::TRANSPARENCY_AND_COMPOSITION)], FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .output = ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::OUTPUT)], FFX_API_RESOURCE_STATE_UNORDERED_ACCESS),
-          // FSR takes the image shift as it is.
+          // FSR takes the image shift without a sign change.
           .jitterOffset = {.x = block.jitter_x, .y = block.jitter_y},
           .motionVectorScale = {.x = block.motion_vector_scale_x, .y = block.motion_vector_scale_y},
           .renderSize = {.width = block.width, .height = block.height},
@@ -287,8 +289,8 @@ struct FsrUpscaler {
     if (SUCCEEDED(result) && recorded) {
       ID3D12CommandList* list = slot.list;
       queue->ExecuteCommandLists(1u, &list);
-      // Before the add-on signal, so the list completion is tracked even if that signal fails; a failed signal here
-      // leaves the slot waiting for good, and the helper then ends without cleanup.
+      // Signal this before the add-on's fence, so the command list's completion is tracked even if that signal fails.
+      // If this signal fails, the slot never becomes idle, and the helper exits without cleanup.
       slot.done_value = ++own_value;
       result = queue->Signal(own_fence, own_value);
     }
@@ -303,7 +305,7 @@ struct FsrUpscaler {
 #endif
   }
 
-  // Frees everything, only once WaitIdle succeeded; Start can then begin again.
+  // Releases everything. Call only after WaitIdle succeeded. Start can then run again.
   void Release() {
     CloseShared();
 #if defined(BATMANAC_FSR_SDK)

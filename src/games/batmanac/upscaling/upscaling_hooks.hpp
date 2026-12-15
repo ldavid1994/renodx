@@ -96,7 +96,8 @@ static std::uintptr_t* __fastcall OnCreateVertexDeclaration(void* rhi, void*, st
       shared_shader_states.release_state = EngineField<RhiReferenceFunction>(table, RHI_RELEASE_SHADER_STATE_SLOT);
       shared_shader_states.release_declaration = EngineField<RhiReferenceFunction>(table, RHI_RELEASE_VERTEX_DECLARATION_SLOT);
     }
-    // The reference first: out of memory below, the declaration then stays alive unshared instead of being released twice.
+    // Take the reference first. If the code below runs out of memory, the declaration then stays alive unshared instead
+    // of being released twice.
     shared_shader_states.add_declaration_reference(rhi, *created);
     shared_shader_states.kept_declarations.insert(*created);
     shared_shader_states.declarations.emplace(layout, *created);
@@ -118,8 +119,8 @@ static void* __fastcall OnConstructShaderState(void* state, void*, std::uintptr_
   return constructed;
 }
 
-// A vertex shader created later at this address would find the held states in the cache: they are released before its
-// next lookup.
+// A vertex shader created later at this address would find the held states in the cache, so release them before the
+// cache's next lookup.
 static void __fastcall OnDestroyVertexShader(void* shader, void*) {
   RunAtBoundary("out of memory releasing held bound shader states", [&]() {
     const std::unique_lock lock(shared_shader_states.mutex);
@@ -143,7 +144,7 @@ static void* __cdecl OnFindShaderState(std::uintptr_t argument_0, std::uintptr_t
       release_state = shared_shader_states.release_state;
       rhi = shared_shader_states.rhi;
     }
-    // The release can run the state destructor, which releases D3D11 objects: outside the lock.
+    // Release outside the lock, since it can run the state's destructor, which releases D3D11 objects.
     for (const std::uintptr_t state : ended_states) {
       release_state(rhi, state);
     }
@@ -319,8 +320,8 @@ static void UninstallEngineHooks() {
       set_parent_command_trampoline = nullptr;
       material_resolution_writer_trampolines = {};
       {
-        // Without the release hook the address of a stamped resource would keep its entry, and without the writer hooks
-        // a stamp would outlive writes it did not see.
+        // Without the release hook, a stamped resource's address would keep its entry. Without the writer hooks, a
+        // stamp would miss later writes.
         const std::unique_lock lock(proxy_material_records.mutex);
         proxy_material_records.written_renders.clear();
         proxy_material_records.resolution_stamps.clear();
@@ -340,8 +341,8 @@ static void UninstallEngineHooks() {
       release_render_resource_trampoline = nullptr;
       destroy_shader_map_trampoline = nullptr;
       {
-        // Instances and data destroyed while unhooked would leave their spawn serials and pairings to a later object at the
-        // same address.
+        // Instances and data destroyed while unhooked would leave their spawn serials and pairings to a later object at
+        // the same address.
         const std::unique_lock lock(mesh_particles.mutex);
         mesh_particles.instance_spawns.clear();
         mesh_particles.emitter_datas.clear();
@@ -375,7 +376,8 @@ static void UninstallEngineHooks() {
       slerp_quat = nullptr;
       quat_rotation_translation_matrix = nullptr;
       {
-        // Frees and restructures while unhooked would leave a kept key to a later object at the same address.
+        // Frees and restructures that happen while unhooked are missed, so a cached key could match a later object at
+        // the same address.
         const std::unique_lock lock(rope_fills.mutex);
         rope_fills.fills.clear();
         rope_fills.freed.clear();
@@ -482,8 +484,8 @@ static void UninstallEngineHooks() {
   }
 }
 
-// Each hook is installed once; one can outlast a device whose teardown failed to remove it. False when a hook the
-// upscaler needs cannot be installed: anti-aliasing is then off and the caller removes the ones installed.
+// Installs each hook once. A hook can outlive a device whose teardown failed to remove it. Returns false when a
+// required hook cannot be installed. Anti-aliasing is then off, and the caller removes the hooks that were installed.
 [[nodiscard]] static bool InstallEngineHooks(reshade::api::device* device) {
   if (scene_view_trampoline != nullptr && draw_mesh_trampoline != nullptr && init_views_trampoline != nullptr && post_process_runner_trampoline != nullptr
       && update_skinned_mesh_trampoline != nullptr && material_pixel_set_trampoline != nullptr) return true;
@@ -492,7 +494,7 @@ static void UninstallEngineHooks() {
   const auto* dos_header = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
   const auto* nt_headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos_header->e_lfanew);
   const IMAGE_SECTION_HEADER* sections = IMAGE_FIRST_SECTION(nt_headers);
-  // How many rel32 calls of each target the exe executable sections hold.
+  // Counts the rel32 calls to each target in the exe's executable sections.
   auto exe_callers_of = [&]<std::size_t TARGET_COUNT>(const std::array<const std::byte*, TARGET_COUNT>& targets) {
     std::array<std::size_t, TARGET_COUNT> callers = {};
     for (WORD section_index = 0; section_index < nt_headers->FileHeader.NumberOfSections; ++section_index) {
@@ -621,8 +623,10 @@ static void UninstallEngineHooks() {
     const auto [material_pixel_set, set_count] = FindCode(MATERIAL_PIXEL_SET_PATTERN);
     const auto [set_pixel_texture, bind_count] = FindCode(SET_PIXEL_TEXTURE_PATTERN);
     const auto [found_name_init, name_init_count] = FindCode(NAME_INIT_PATTERN);
-    // Checked against the exe: Set has the callers read and is the only SetShader caller; the RHI vtable +0x168 holds
-    // the bind; the two material texture binds call it there; FName::Init has the callers read.
+    // Validate against the exe:
+    // - Set has the expected callers and is the only caller of SetShader.
+    // - The RHI's vtable +0x168 holds the bind, and the two material texture binds call it there.
+    // - FName::Init has the expected callers.
     const DWORD image_size = nt_headers->OptionalHeader.SizeOfImage;
     const std::byte* set_shader = image + MATERIAL_PIXEL_SET_SHADER_OFFSET;
     if (set_count != 1u || bind_count != 1u || name_init_count != 1u || RHI_SET_PIXEL_TEXTURE_SLOT_OFFSET + 4u > image_size
@@ -673,8 +677,8 @@ static void UninstallEngineHooks() {
                                       scene_view_count, view_info_count, init_views_count));
       return false;
     }
-    // The call sites read from the exe: the FViewInfo constructor and InitViews are called only there, and CalcSceneView
-    // constructs its FSceneView at the one read.
+    // Validate the known call sites. The FViewInfo constructor and InitViews are called only there, and CalcSceneView
+    // constructs its FSceneView at the known one.
     const std::uint32_t image_size = nt_headers->OptionalHeader.SizeOfImage;
     bool callers_read = SCENE_VIEW_CONSTRUCTOR_RETURN_OFFSET <= image_size && CallsTarget(image + SCENE_VIEW_CONSTRUCTOR_RETURN_OFFSET, construct_scene_view)
                         && VIEW_INFO_CONSTRUCTOR_RETURN_OFFSET <= image_size && CallsTarget(image + VIEW_INFO_CONSTRUCTOR_RETURN_OFFSET, construct_view_info);
@@ -798,7 +802,7 @@ static void UninstallEngineHooks() {
         failure = std::format("{}'s bytes are not the ones read", call.name);
       }
     }
-    // The other two runner calls read: the RenderDPGEnd lighting-only call (0x9AD52F) and World MaterialEffects call.
+    // The runner's other two calls: RenderDPGEnd's lighting-only call (0x9AD52F) and its World MaterialEffects call.
     for (const std::uint32_t return_offset : {0x5AD534u, WORLD_EFFECTS_RUNNER_RETURN_OFFSET}) {
       if (failure.empty() && !CallsTarget(image + return_offset, functions[0])) {
         failure = std::format("the call before return offset 0x{:X} is not the runner's", return_offset);
@@ -1014,7 +1018,7 @@ static void UninstallEngineHooks() {
     TurnOffAntiAliasing(std::format("Ocean SetParameters pattern found {} times; no motion or mask for moving meshes", ocean_parameters_count));
     return false;
   }
-  // The engine D3DXMatrixInverse import thunk: jmp dword ptr [import slot].
+  // The engine's D3DXMatrixInverse import thunk: jmp dword ptr [import slot].
   if (MATRIX_INVERSE_THUNK_OFFSET + 6u > nt_headers->OptionalHeader.SizeOfImage || image[MATRIX_INVERSE_THUNK_OFFSET] != std::byte{0xFF}
       || image[MATRIX_INVERSE_THUNK_OFFSET + 1u] != std::byte{0x25}) {
     TurnOffAntiAliasing(std::format("no D3DXMatrixInverse import thunk at offset 0x{:X}; no motion or mask for moving meshes", MATRIX_INVERSE_THUNK_OFFSET));
@@ -1044,8 +1048,8 @@ static void UninstallEngineHooks() {
                                     get_dynamic_data_count, sprite_fill_count));
     return false;
   }
-  // The callers the hooks tell by their return offsets: the Init replay frame caller, whose emitter data gets no spawn
-  // serials, and the mesh particle feeder pool slot add.
+  // Callers that the hooks identify by return offset: Init's replay frame caller, whose emitter data gets no spawn
+  // serials, and the mesh particle feeder's pool slot add.
   for (const auto& [return_offset, target] : {std::pair{REPLAY_INIT_RETURN_OFFSET, init_mesh_emitter_data}, std::pair{MESH_POOL_ADD_RETURN_OFFSET, add_pool_slot},
                                               std::pair{OCEAN_PARAMETERS_RETURN_OFFSETS[0], ocean_parameters}, std::pair{OCEAN_PARAMETERS_RETURN_OFFSETS[1], ocean_parameters}}) {
     if (return_offset > nt_headers->OptionalHeader.SizeOfImage || !CallsTarget(image + return_offset, target)) {
@@ -1053,7 +1057,7 @@ static void UninstallEngineHooks() {
       return false;
     }
   }
-  // The translucency draw callers and the upsample composite quad call, by the return offsets the hooks compare.
+  // The translucency draw's callers and the upsample composite's quad call, whose return offsets the hooks compare.
   for (const auto& [return_offset, target] : {std::pair{TRANSLUCENCY_SCENE_RETURN_OFFSETS[0], translucency_draw}, std::pair{TRANSLUCENCY_SCENE_RETURN_OFFSETS[1], translucency_draw},
                                               std::pair{TRANSLUCENCY_SCENE_RETURN_OFFSETS[2], translucency_draw}, std::pair{TRANSLUCENCY_TILE_RETURN_OFFSET, translucency_draw},
                                               std::pair{PARTICLE_UPSAMPLE_QUAD_RETURN_OFFSET, draw_quad}}) {
@@ -1062,7 +1066,7 @@ static void UninstallEngineHooks() {
       return false;
     }
   }
-  // The rain proxy and RHI table slots of the hooked functions.
+  // Vtable slots of the hooked rain proxy and RHI functions.
   for (const auto& [slot_offset, target] : {std::pair{RAIN_RENDER_SLOT_OFFSET, rain_render}, std::pair{RHI_DRAW_PRIMITIVE_UP_SLOT_OFFSET, draw_primitive_up}}) {
     if (slot_offset >= nt_headers->OptionalHeader.SizeOfImage || EngineField<const std::byte*>(image + slot_offset, 0u) != target) {
       TurnOffAntiAliasing(std::format("no hooked translucency function in the table slot at offset 0x{:X}; no effect mask or held-back draws", slot_offset));
@@ -1089,15 +1093,15 @@ static void UninstallEngineHooks() {
                                     destroy_view_state_count, delete_scene_count, delete_mesh_object_count, release_render_resource_count, destroy_shader_map_count));
     return false;
   }
-  // The scene and GPU-skin mesh object deleting destructors in their table slots.
+  // Deleting destructors of the scene and the GPU-skin mesh object, in their vtable slots.
   for (const auto& [slot_offset, target] : {std::pair{SCENE_DELETE_SLOT_OFFSET, delete_scene}, std::pair{MESH_OBJECT_DELETE_SLOT_OFFSET, delete_mesh_object}}) {
     if (slot_offset >= nt_headers->OptionalHeader.SizeOfImage || EngineField<const std::byte*>(image + slot_offset, 0u) != target) {
       TurnOffAntiAliasing(std::format("no hooked deleting destructor in the table slot at offset 0x{:X}; no motion or mask for moving meshes", slot_offset));
       return false;
     }
   }
-  // The rope leaf and node deleting destructors in slot 0 of their vtables, and the rope calls the hooks tell by their
-  // return offsets.
+  // Deleting destructors of the rope leaf and node in slot 0 of their vtables, and the rope calls that the hooks
+  // identify by return offset.
   for (const auto& [vtable_offset, target] : {std::pair{ROPE_LEAF_VTABLE_OFFSET, delete_rope_leaf}, std::pair{ROPE_NODE_VTABLE_OFFSET, delete_rope_node}}) {
     if (vtable_offset >= nt_headers->OptionalHeader.SizeOfImage || EngineField<const std::byte*>(image + vtable_offset, 0u) != target) {
       TurnOffAntiAliasing(std::format("no rope section deleting destructor in slot 0 of the vtable at offset 0x{:X}; no motion or mask for moving meshes", vtable_offset));
@@ -1120,8 +1124,8 @@ static void UninstallEngineHooks() {
       return false;
     }
   }
-  // The hooked functions in the mesh and sprite emitter class vtables: PreSpawn, the sprite instance GetDynamicData and
-  // the sprite data fill.
+  // Hooked functions in the vtables of the mesh and sprite emitter classes: PreSpawn, the sprite instance's
+  // GetDynamicData and the sprite data's fill.
   for (const auto& [vtable_offset, slot, target] : {std::tuple{MESH_EMITTER_INSTANCE_VTABLE_OFFSET, EMITTER_INSTANCE_PRE_SPAWN_SLOT, pre_spawn},
                                                     std::tuple{SPRITE_EMITTER_INSTANCE_VTABLE_OFFSET, EMITTER_INSTANCE_PRE_SPAWN_SLOT, pre_spawn},
                                                     std::tuple{SPRITE_EMITTER_INSTANCE_VTABLE_OFFSET, EMITTER_INSTANCE_GET_DYNAMIC_DATA_SLOT, get_sprite_dynamic_data},
@@ -1131,8 +1135,8 @@ static void UninstallEngineHooks() {
       return false;
     }
   }
-  // The scalar deleting destructor of each mesh and sprite emitter class reaches the hooked base destructor body,
-  // directly or through the call in its body.
+  // Each mesh and sprite emitter class's scalar deleting destructor reaches the hooked base destructor body, either
+  // directly or through its body's call.
   const std::byte* const image_end = image + nt_headers->OptionalHeader.SizeOfImage;
   for (const auto& [calls, base] : {std::pair{EMITTER_INSTANCE_BASE_DESTRUCTOR_CALLS, destroy_emitter_instance}, std::pair{EMITTER_DATA_BASE_DESTRUCTOR_CALLS, destroy_emitter_data}}) {
     for (const auto& [vtable_offset, slot_call_return_offset, base_call_return_offset] : calls) {
@@ -1462,7 +1466,7 @@ static void UninstallEngineHooks() {
                                     reinterpret_cast<std::uintptr_t>(remove_primitive_body), reinterpret_cast<std::uintptr_t>(add_primitive_body),
                                     reinterpret_cast<std::uintptr_t>(finish_destroy_object), skeletal_mesh_proxy_vtable, apex_scene_proxy_vtable)
                             .c_str());
-  // Its warnings are formatted without allocating: the mesh hooks are already in.
+  // Format warnings without allocating, because the mesh hooks are already installed.
   std::array<char, 160> warning = {};
   if (const auto [set_instanced_mesh_parameters, match_count] = FindCode(SET_INSTANCED_MESH_PARAMETERS_PATTERN); match_count != 1u) {
     std::snprintf(warning.data(), warning.size(), "batmanac: particle instanced mesh Set pattern found %u times; pooled mesh particles take the mask", static_cast<unsigned int>(match_count));
@@ -1477,7 +1481,7 @@ static void UninstallEngineHooks() {
       reshade::log::message(reshade::log::level::warning, warning.data());
     }
   }
-  // CORTAO replaces the HBAO calls inside the base pass hook: without these it stays unavailable.
+  // CORTAO replaces the HBAO calls inside the base pass hook, so it is unavailable without these.
   const auto [hbao_compute, hbao_compute_count] = FindCode(HBAO_COMPUTE_PATTERN);
   const auto [hbao_apply, hbao_apply_count] = FindCode(HBAO_APPLY_PATTERN);
   const auto [veto, veto_count] = FindCode(AMBIENT_OCCLUSION_VETO_PATTERN);

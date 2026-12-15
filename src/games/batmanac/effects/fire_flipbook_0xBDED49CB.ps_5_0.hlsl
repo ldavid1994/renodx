@@ -1,5 +1,5 @@
 // Particle explosion flipbook (Exp-test, museum and theatre explosions) 0xBDED49CB: flipbook texture times the particle
-// color. Outside Vanilla the texture clipped red is rebuilt before the particle color.
+// color. Outside Vanilla, rebuild the texture's clipped red before applying the particle color.
 
 #include "../common.hlsli"
 
@@ -41,7 +41,7 @@ void main(
 
   r0.xyz = t0.SampleBias(s0_s, v1.wz, 0).xyz;
   r1.xyz = t0.SampleBias(s0_s, v1.xy, 0).xyz;
-  // Red is rebuilt per flipbook frame, before the frames are blended.
+  // Rebuild each frame's red before the frames are blended.
   const float3 flame = lerp(RebuildClippedRed(r1.xyz, EXPLOSION_SET_GREEN_RATIO), RebuildClippedRed(r0.xyz, EXPLOSION_SET_GREEN_RATIO), v2.x);
   r0.xyz = -r1.xyz + r0.xyz;
   r0.xyz = v2.xxx * r0.xyz + r1.xyz;

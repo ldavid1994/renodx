@@ -33,19 +33,19 @@
 
 namespace batmanac::upscaling {
 
-// DLSS only ships for x64, so the upscaler (DLSS or FSR) runs in a 64-bit host. The add-on writes the inputs into
-// shared textures, signals the host and composites the output over the scene once the GPU has it; the CPU normally
-// finds the host answer to the previous frame already there. Any failure turns anti-aliasing off until the device is
-// recreated; from then on the scene stays as the game drew it (a failed evaluation can be noticed one frame later, so
-// that frame may still show the previous output).
+// DLSS ships only for x64, so the upscaler (DLSS or FSR) runs in a 64-bit host process. The add-on writes the inputs
+// into shared textures, signals the host, and composites the host's output over the scene once the GPU has it. The CPU
+// normally finds the host's answer to the previous frame already there.
+// Any failure turns anti-aliasing off until the device is recreated, and the scene then stays as the game drew it. A
+// failed evaluation may be detected one frame late, so that frame can still show the previous output.
 struct HostLink {
   HANDLE mapping = nullptr;
   HANDLE request_event = nullptr;
   HANDLE done_event = nullptr;
   HANDLE host_process = nullptr;
-  // When the host was started: it must report ready within HOST_READY_MILLISECONDS.
+  // When the host was started. It must report ready within HOST_READY_MILLISECONDS.
   std::uint64_t host_started_tick = 0u;
-  // Set at device creation: the host next to this add-on, and the game GPU.
+  // Set at device creation: the path of the host next to this add-on, and the game's GPU.
   std::wstring host_path;
   LUID adapter_luid = {};
   SharedBlock* block = nullptr;
@@ -54,12 +54,12 @@ struct HostLink {
   ID3D11Fence* fence = nullptr;
   HANDLE fence_handle = nullptr;
   ID3D11DeviceContext4* context = nullptr;
-  // The value the host last signalled; a request waits for it plus one.
+  // The last fence value signaled by the host. Each request waits for this value plus one.
   std::uint64_t done_value = 0u;
-  // A request whose answer has not been read yet: read at the next request, normally long there.
+  // Whether a request's answer is still unread. It is read at the next request and has normally arrived long before.
   bool pending = false;
-  // The last answer was an evaluated frame for the preset requested: the host feature is ready, so the next request
-  // need not wait for the answer.
+  // Whether the last answer was a frame evaluated with the requested preset. The host's feature is then ready, so the
+  // next request does not need to wait for its answer.
   bool steady = false;
   float steady_preset = 0.f;
   ID3D11UnorderedAccessView* depth_uav = nullptr;
@@ -68,45 +68,45 @@ struct HostLink {
   ID3D11ShaderResourceView* output_srv = nullptr;
   ID3D11UnorderedAccessView* transparency_composition_uav = nullptr;
   ID3D11UnorderedAccessView* color_uav = nullptr;
-  // The motion vectors and depth as the input pass wrote them, for the motion blur after the composite wait.
+  // Motion vectors and depth from the input pass, used by the motion blur after the composite's wait.
   ID3D11ShaderResourceView* motion_vector_srv = nullptr;
   ID3D11ShaderResourceView* depth_srv = nullptr;
   std::uint32_t width = 0u;
   std::uint32_t height = 0u;
-  // The upscaler the textures were made for.
+  // The upscaler that the textures were created for.
   float upscaler = 0.f;
   bool failed = false;
 };
 
 static HostLink host_link;
 
-// Also stops the camera jitter, which without the upscaler would shake the image.
+// Also stops the camera jitter, which would shake the image without the upscaler.
 static void TurnOffAntiAliasing(std::string_view reason) {
   host_link.failed = true;
   aa_enabled = 0.f;
   aa_resolving.store(false);
-  // Formatted on the stack: the Debug library strings allocate even when empty.
+  // Format on the stack, since the Debug library's strings allocate even when empty.
   std::array<char, 512> line = {};
   std::snprintf(line.data(), line.size(), "batmanac upscaling: %.*s; anti-aliasing off", static_cast<int>(reason.size()), reason.data());
   reshade::log::message(reshade::log::level::warning, line.data());
   std::array<char, 512> status = {};
   std::snprintf(status.data(), status.size(), "Off: %.*s", static_cast<int>(reason.size()), reason.data());
   try {
-    // One assignment: out of memory it leaves the previous text.
+    // Assign in one step, so that running out of memory keeps the previous text.
     const std::unique_lock lock(upscaler_status.mutex);
     upscaler_status.text.assign(status.data());
   } catch (const std::bad_alloc&) {
-    // No-op: out of memory the settings keep the previous status text; the log has the reason.
+    // No-op: when out of memory, the settings keep the previous status text. The log already has the reason.
   }
 }
 
-// Detours also run on the game thread and TurnOffAntiAliasing writes render-thread settings, so the next present turns
-// anti-aliasing off with it.
+// Engine detours also run on the game thread, while TurnOffAntiAliasing writes render-thread settings. The detour only
+// stores the operation here, and the next present turns anti-aliasing off.
 static std::atomic<const char*> out_of_memory_operation = nullptr;
 
-// Add-on work at an engine detour or ReShade callback. Out of memory its records may be half written, so resolving
-// stops at once and the next present turns anti-aliasing off for the session; the caller still makes the game call
-// once.
+// Runs the add-on's work in an engine detour or ReShade callback. If it runs out of memory, the records may be half
+// written, so resolving stops immediately and the next present turns anti-aliasing off for the session. The caller
+// still makes the game's call exactly once.
 template <typename Work>
 static void RunAtBoundary(const char* operation, Work&& work) noexcept {
   try {
@@ -161,8 +161,8 @@ static void ReleaseSharedTextures() {
   host_link.height = 0u;
 }
 
-// The host answers before its fence signal runs on the GPU. S_OK once the fence has reached `value` (within `timeout`
-// ms), else the timeout or the error that stopped the wait.
+// Waits for the fence, since the host answers before its fence signal runs on the GPU. Returns S_OK once the fence has
+// reached `value` (within `timeout` ms), otherwise the timeout or the error that stopped the wait.
 static HRESULT WaitForFenceValue(std::uint64_t value, DWORD timeout) {
   if (host_link.fence == nullptr || host_link.fence->GetCompletedValue() >= value) return S_OK;
   HANDLE completed_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -184,19 +184,19 @@ static HRESULT WaitForFenceValue(std::uint64_t value, DWORD timeout) {
   return result;
 }
 
-// The host status: what runs and its version, or why it failed.
+// Returns the host's status: the running upscaler and its version, or why it failed.
 static std::string_view HostStatusText() {
   return {host_link.block->upscaler_status, strnlen(host_link.block->upscaler_status, sizeof(host_link.block->upscaler_status))};
 }
 
-// The host failure and its reason when it wrote one, else `otherwise`.
+// Returns the host's failure and its reason when it wrote one, else `otherwise`.
 static std::string HostFailure(std::string_view otherwise) {
   if (host_link.block->host_state != HostState::FAILED) return std::string(otherwise);
   return std::format("the host stopped: {} (0x{:08X})", HostStatusText(), static_cast<std::uint32_t>(host_link.block->host_error));
 }
 
-// Reads the host answer to the pending request (waiting at most `timeout` ms). False when the host did not answer or
-// did not evaluate the frame: anti-aliasing is then off, and a host that did not answer is ended.
+// Reads the host's answer to the pending request, waiting at most `timeout` ms. Returns false when the host did not
+// answer or did not evaluate the frame. Anti-aliasing is then off, and a host that did not answer is terminated.
 [[nodiscard]] static bool ReadHostAnswer(DWORD timeout) {
   if (!host_link.pending) return true;
   host_link.pending = false;
@@ -220,8 +220,8 @@ static std::string HostFailure(std::string_view otherwise) {
       upscaler_status.text = host_status;
     }
   }
-  // The host signals after a failed evaluation too; only a completed frame holds the upscaler result. A frame DLSS
-  // could not evaluate is no failure: the next StartHost switches to FSR.
+  // The host also signals after a failed evaluation, so only a completed frame contains the upscaler's result. A frame
+  // that DLSS could not evaluate is not a failure, because the next StartHost switches to FSR.
   if (host_link.block->completed_frame != host_link.block->frame) {
     if (host_link.upscaler != static_cast<float>(Upscaler::DLSS) || host_link.block->dlss_available != 0u) {
       TurnOffAntiAliasing(std::format("the host did not evaluate the frame ({})", host_status));
@@ -232,8 +232,8 @@ static std::string HostFailure(std::string_view otherwise) {
   return true;
 }
 
-// Starts the host and (re)creates the shared textures for the scene size. False while the host is starting or after
-// a failure.
+// Starts the host and creates or recreates the shared textures for the scene size. Returns false while the host is
+// starting or after a failure.
 [[nodiscard]] static bool StartHost(ID3D11DeviceContext* context, std::uint32_t width, std::uint32_t height) {
   if (host_link.block == nullptr) {
     const DWORD process_id = GetCurrentProcessId();
@@ -273,7 +273,7 @@ static std::string HostFailure(std::string_view otherwise) {
     return false;
   }
   if (host_link.block->host_state != HostState::READY) {
-    // The first NGX initialization can take seconds; a host still not ready after 30 s hangs.
+    // NGX's first initialization can take seconds. A host that is still not ready after 30 s is considered hung.
     constexpr std::uint64_t HOST_READY_MILLISECONDS = 30000u;
     if (GetTickCount64() - host_link.host_started_tick > HOST_READY_MILLISECONDS) {
       TerminateProcess(host_link.host_process, 1u);
@@ -286,12 +286,12 @@ static std::string HostFailure(std::string_view otherwise) {
     dlss_available = false;
     reshade::log::message(reshade::log::level::info, "batmanac upscaling: DLSS cannot run (see renodx-batmanac-dlaa-host64.log); FSR replaces it");
   }
-  // The player choice stays as saved (DLAA may run again on a later device); where DLSS cannot run, FSR is used.
+  // The player's choice stays saved, since DLAA may run again on a later device. FSR is used where DLSS cannot run.
   const float used_upscaler = (dlss_available ? upscaler : static_cast<float>(Upscaler::FSR));
 
   if (host_link.width == width && host_link.height == height && host_link.upscaler == used_upscaler) return true;
 
-  // The host may still read the old textures and signal the old fence.
+  // The host may still be reading the old textures and signaling the old fence.
   if (!ReadHostAnswer(5000u)) return false;
   if (FAILED(WaitForFenceValue(host_link.done_value, 5000u))) {
     TerminateProcess(host_link.host_process, 1u);
@@ -337,7 +337,7 @@ static std::string HostFailure(std::string_view otherwise) {
                                                            &host_link.transparency_composition_uav))
             && SUCCEEDED(device->CreateShaderResourceView(host_link.textures[static_cast<std::uint32_t>(SharedTexture::MOTION_VECTORS)], nullptr, &host_link.motion_vector_srv))
             && SUCCEEDED(device->CreateShaderResourceView(host_link.textures[static_cast<std::uint32_t>(SharedTexture::DEPTH)], nullptr, &host_link.depth_srv));
-  // The fence, shared by name (the host FSR device opens it so) and duplicated into the host.
+  // Create the fence. It is shared by name, which the host's FSR device uses to open it, and duplicated into the host.
   ID3D11Device5* device5 = nullptr;
   HANDLE host_fence_handle = nullptr;
   created = created && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&device5)))
@@ -370,10 +370,10 @@ static std::string HostFailure(std::string_view otherwise) {
   return true;
 }
 
-// One frame: writes the inputs (prepare), hands them to the host and composites its output (composite) after the GPU
-// waited for it. The answer is read at the next request; the first request after new textures or a DLSS preset change
-// waits for it, since the host then creates its DLSS feature. False when the exchange failed; the scene then stays as
-// the game drew it.
+// Runs one frame: writes the inputs (prepare), passes them to the host, then composites the output (composite) after
+// the GPU has waited for it. Returns false when the exchange failed, and the scene then stays as the game drew it.
+// The answer is normally read at the next request. The first request after new textures or a DLSS preset change waits
+// for it, since the host creates its DLSS feature then.
 template <typename Prepare, typename Composite>
 [[nodiscard]] static bool RunUpscaler(const ViewMatrices& view, bool history_valid, const Prepare& prepare, const Composite& composite) {
   constexpr DWORD ANSWER_TIMEOUT_MILLISECONDS = 5000u;
@@ -389,7 +389,7 @@ template <typename Prepare, typename Composite>
 
   host_link.block->jitter_x = view.jitter_pixels[0];
   host_link.block->jitter_y = view.jitter_pixels[1];
-  // The projection z, P[2][2] + P[3][2] / w, is 0 at the near plane.
+  // The projection's z, P[2][2] + P[3][2] / w, is 0 at the near plane.
   host_link.block->camera_near = -view.projection_matrix.m[14] / view.projection_matrix.m[10];
   host_link.block->camera_vertical_fov = 2.f * std::atan(1.f / view.projection_matrix.m[5]);
   host_link.block->sharpening = (fsr_sharpening != 0.f ? 1u : 0u);
@@ -403,7 +403,7 @@ template <typename Prepare, typename Composite>
   host_link.pending = true;
   host_link.steady_preset = dlss_preset;
   SetEvent(host_link.request_event);
-  // A host that has exited answers no request: no GPU wait then.
+  // A host that has exited cannot answer a request, so do not issue a GPU wait.
   if (WaitForSingleObject(host_link.host_process, 0u) == WAIT_OBJECT_0) {
     host_link.pending = false;
     TurnOffAntiAliasing(HostFailure("the host exited"));

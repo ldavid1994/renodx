@@ -1,4 +1,4 @@
-// A triangle covering the screen, from the vertex index alone.
+// Full-screen triangle generated from the vertex index.
 
 float4 main(uint vertex_id: SV_VertexID) : SV_Position {
   const float2 corner = float2((vertex_id << 1u) & 2u, vertex_id & 2u);

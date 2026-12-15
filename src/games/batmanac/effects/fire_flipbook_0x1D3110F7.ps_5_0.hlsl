@@ -1,5 +1,5 @@
 // Particle fire flipbook (Flaming_Torch_RGB, Low_Flames) 0x1D3110F7: flipbook texture times the particle color. Outside
-// Vanilla the texture clipped red is rebuilt before the particle color.
+// Vanilla, rebuild the texture's clipped red before applying the particle color.
 
 #include "../common.hlsli"
 

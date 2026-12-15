@@ -1,5 +1,5 @@
-// Smoke / flame sheet 0x8E23494B: density from a flipbook atlas mixes a cool and a hot color, plus a refracted copy of
-// the scene. Emissive sheets raise a dimmer hot color to the cool color luminance outside Vanilla.
+// Smoke / flame sheet 0x8E23494B: density from a flipbook atlas blends a cool and a hot color, plus a refracted copy of
+// the scene. Outside Vanilla, emissive sheets raise a dimmer hot color to the cool color's luminance.
 
 #include "../common.hlsli"
 

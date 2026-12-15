@@ -1,5 +1,6 @@
-// LUT builder 0xC240CBE6: the 0x3207DF59 LUT strip with a texture (t0, weighted by cb0[9].x) added to its coordinates.
-// Its target is RGBA16F now: the HDR tone mappers keep the grade above 1, Vanilla clamps as the UNORM target did.
+// LUT builder 0xC240CBE6: the same LUT strip as 0x3207DF59, with a texture (t0, weighted by cb0[9].x) added to its
+// coordinates.
+// Its target is now RGBA16F. The HDR tone mappers keep the grade above 1, while Vanilla clamps as the UNORM target did.
 
 #include "../shared.h"
 

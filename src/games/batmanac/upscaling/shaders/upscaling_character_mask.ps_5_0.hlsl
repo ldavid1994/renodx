@@ -1,6 +1,7 @@
-// Marks the pixels of a moving draw in the character mask at the draw, with its motion unknown and its device depth, so
-// that data of an earlier character underneath is not reused and the check before the upscaler clears the mask where a
-// later draw hid it. The add-on moves the SV_Position input to the register the game vertex shader writes it to.
+// Marks the pixels of a moving draw in the character mask right after the draw, with unknown motion and its device
+// depth. This prevents data of an earlier character underneath from being reused, and lets the check before the
+// upscaler clear the mask where a later draw hid it.
+// The add-on moves the SV_Position input to the register that the game's vertex shader writes.
 
 #include "../../shared.h"
 

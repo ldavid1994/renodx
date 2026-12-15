@@ -1,4 +1,4 @@
-// Electric discharge glow 0xA3F43EFA: inputs of one vertex factory, passed to the shared material.
+// Electric discharge glow 0xA3F43EFA: passes one vertex factory's inputs to the shared material.
 
 #include "./particle_glow.hlsli"
 

@@ -1,6 +1,6 @@
 // Bloom bright pass 0x25455918: five taps of the DOF blur target, scaled, thresholded and squared, capped at 8.
-// The blur target is float now, so the taps are capped at 1 here as its UNORM format did: per channel in Vanilla, by the
-// largest channel otherwise, so red fire blooms red instead of turning yellow.
+// The blur target is now float, so cap the taps at 1 here as its UNORM format did. Vanilla caps per channel. Otherwise
+// cap by the largest channel, so red fire blooms red instead of turning yellow.
 
 #include "../shared.h"
 
@@ -29,7 +29,7 @@ void main(
               + CapTap(t0.Sample(s0_s, v2.xy));
   r0.xyz = cb0[1].xyz * r0.xyz;
   o0.w = 0.2f * r0.w;
-  // Outside Vanilla the caps at 8 scale the whole color, keeping its hue.
+  // Outside Vanilla, the caps at 8 scale the whole color to keep its hue.
   if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) {
     r0.xyz = min(8.f, 0.8f * r0.xyz);
   } else {
@@ -37,8 +37,8 @@ void main(
     r0.xyz /= max(1.f, renodx::math::Max(r0.xyz) / 8.f);
   }
   r0.xyz = max(0, cb0[1].www + r0.xyz);
-  // Outside Vanilla the square scales by the largest channel: squaring each channel would square the glow saturation
-  // once nothing clips.
+  // Outside Vanilla, square by scaling with the largest channel. Squaring each channel would square the glow's
+  // saturation once nothing clips.
   if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) {
     o0.xyz = min(8.f, r0.xyz * r0.xyz);
   } else {

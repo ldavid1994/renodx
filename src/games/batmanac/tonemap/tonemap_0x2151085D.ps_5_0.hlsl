@@ -1,4 +1,4 @@
-// Tonemap uber pass 0x2151085D, motion blur on: the motion blur constants come before the DOF tap offset in cb0.
+// Tonemap uber pass 0x2151085D, motion blur on. The motion blur's constants come before the DOF tap offset in cb0.
 
 #include "./tonemap.hlsli"
 

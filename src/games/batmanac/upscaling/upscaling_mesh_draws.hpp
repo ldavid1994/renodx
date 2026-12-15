@@ -40,7 +40,7 @@
 
 namespace batmanac::upscaling {
 
-// The engine draw from CPU data in progress on this thread, whose draw reaches the add-on inside the call.
+// The engine's draw from CPU data running on this thread. Its draw event reaches the add-on inside the call.
 struct CpuDataDraw {
   const std::byte* indices = nullptr;
   std::uint32_t index_stride = 0u;
@@ -57,9 +57,10 @@ struct NextSceneInfo {
 };
 static thread_local NextSceneInfo next_scene_info;
 
-// The scene render in progress on this thread: which one, the engine frame number its renderer holds (+0xC8), the
-// RenderDPGEnd depth priority group while it runs, and the open engine calls after the fog with the kind of the
-// outermost one.
+// The scene render running on this thread.
+// - Which render it is, and the engine frame number stored in its renderer (+0xC8).
+// - RenderDPGEnd's depth priority group while it runs.
+// - The number of open engine calls after the fog, and the kind of the outermost one.
 struct RenderBracket {
   SceneRender render = SceneRender::NONE;
   std::uint32_t engine_frame = 0u;
@@ -69,13 +70,15 @@ struct RenderBracket {
 };
 static thread_local RenderBracket render_bracket;
 
-// The morph targets and weights of the rebuild running on this thread, which the delta buffer unlock takes.
+// Morph targets and weights of the rebuild running on this thread. The delta buffer's unlock takes them.
 static thread_local std::shared_ptr<const MorphInputs> rebuilding_morph_inputs;
 
 
-// How a mesh emitter Render draws, by the tests Render makes on the emitter data: a loop with one mesh element per
-// particle, one instanced draw of pool particles (+0x148 bit 0 with both instance buffer objects), one CPU-instanced
-// draw (RenderInstanced 0xA5D2C0: +0x148 bit 0 clear with +0x144 non-null), or another renderer.
+// How a mesh emitter's Render draws, determined by the same tests that Render makes on its emitter data.
+// - One mesh element per particle, in a loop.
+// - One instanced draw of a pool's particles (+0x148 bit 0 set, with both instance buffer objects).
+// - One CPU-instanced draw (RenderInstanced 0xA5D2C0, +0x148 bit 0 clear and +0x144 non-null).
+// - Another renderer.
 enum class MeshEmitterPath : std::uint8_t {
   NONE,
   PER_PARTICLE,
@@ -84,10 +87,12 @@ enum class MeshEmitterPath : std::uint8_t {
   OTHER,
 };
 
-// The mesh emitter whose Render runs on this thread: its emitter data, rebuilt every frame; its emitter template, which
-// names the emitter across frames (0 when its data had no Init); how it draws; the instance spawn serials per slot when
-// the data was built (null without them); and for pool data (pool not 0) drawn instanced in the player render, the
-// current instances as last frame showed them (null when the pool was not drawn last frame or has no update).
+// The mesh emitter whose Render runs on this thread.
+// - Its emitter data, which is rebuilt every frame, and its emitter template, which identifies the emitter across
+//   frames (0 when its data had no Init).
+// - How it draws, and its instance's spawn serials per slot when the data was built (null without them).
+// - For a pool's data (pool not 0) drawn instanced in the player render, this frame's instances as they looked last
+//   frame. Null when the pool was not drawn last frame or has no update.
 struct RenderingMeshEmitter {
   const void* data = nullptr;
   std::uintptr_t emitter_template = 0u;
@@ -97,22 +102,22 @@ struct RenderingMeshEmitter {
   std::uintptr_t pool = 0u;
   std::shared_ptr<const PoolLastFrame> last_frame;
   std::shared_ptr<const CpuInstancedSnapshot> cpu_instances;
-  // CPU-memory staging buffer for the WRITE_DISCARD lock in RenderInstanced (0xA5D2C0), copied write-only to the
-  // mapping on unlock so write-combined memory is never read; owned by unique_ptr so moving at unlock never allocates.
+  // CPU-side staging buffer for RenderInstanced's (0xA5D2C0) WRITE_DISCARD lock. The unlock copies it write-only to the
+  // mapping, so write-combined memory is never read. Owned by unique_ptr so that moving it at unlock never allocates.
   const void* cpu_lock_handle = nullptr;
   std::byte* cpu_lock_mapping = nullptr;
   std::unique_ptr<std::byte[]> cpu_lock_records;
   std::size_t cpu_lock_bytes = 0u;
 };
 static thread_local RenderingMeshEmitter rendering_mesh_emitter;
-// Sets the vertex buffer slots the elements of a game input layout read, every slot for a layout not known; true when
-// known.
+// Sets the vertex buffer slots read by a game input layout's elements, or every slot for an unknown layout. Returns
+// whether the layout is known.
 [[nodiscard]] static bool ReadVertexSlotsOf(ID3D11InputLayout* input_layout, std::bitset<CAPTURED_VERTEX_BUFFER_SLOTS>* read_slots) {
   bool known_layout = false;
   input_layout_elements.if_contains(reinterpret_cast<std::uintptr_t>(input_layout), [&](const auto& entry) {
     const auto& [layout, elements] = entry;
     known_layout = true;
-    // The first half holds the game elements.
+    // The first half holds the game's elements.
     for (const D3D11_INPUT_ELEMENT_DESC& element : std::span(elements).first(elements.size() / 2u)) {
       if (element.InputSlot < read_slots->size()) {
         read_slots->set(element.InputSlot);
@@ -125,7 +130,7 @@ static thread_local RenderingMeshEmitter rendering_mesh_emitter;
   return known_layout;
 }
 
-// Frees the add-on view buffers of a view state for both frame parities.
+// Releases a view state's add-on view buffers for both frame parities.
 static void ReleaseViewStateViews(std::array<FamilyView, 2>* views) {
   for (FamilyView& view : *views) {
     for (ID3D11Buffer* buffer : std::initializer_list<ID3D11Buffer*>{view.view, view.stage_views[0], view.stage_views[1]}) {
@@ -136,17 +141,18 @@ static void ReleaseViewStateViews(std::array<FamilyView, 2>* views) {
   }
 }
 
-// The mesh LocalToWorld a vertex factory SetMesh set up for the next DrawMesh on this thread, as the engine holds it
-// and as uploaded (translated by the view PreViewTranslation), with the mesh element it was set up for (0: none).
+// The mesh LocalToWorld that a vertex factory's SetMesh set up for the next DrawMesh on this thread, as the engine
+// holds it and as uploaded (translated by the view's PreViewTranslation). Also stores the mesh element it was set up
+// for (0 for none).
 struct NextMeshTransform {
   std::array<float, 16> local_to_world = {};
   std::array<float, 16> uploaded = {};
   std::uintptr_t mesh = 0u;
-  // The local vertex factory shader parameters when its SetMesh set the element up (null for the other factories).
+  // The local vertex factory's shader parameters when its SetMesh set up the element (null for other factories).
   const void* local_parameters = nullptr;
-  // Whether a per-particle mesh emitter loop set the element up, and for which particle: its emitter template (0 when
-  // the emitter data kept no spawn serials), its slot and the serial of the last PreSpawn in the slot when the data was
-  // built.
+  // Whether a mesh emitter's per-particle loop set up the element, and for which particle. The particle is identified
+  // by its emitter template (0 when the emitter data has no spawn serials), its slot, and the serial of the slot's last
+  // PreSpawn when the data was built.
   bool mesh_particle = false;
   std::uintptr_t particle_emitter_template = 0u;
   std::uint32_t particle_slot = 0u;
@@ -154,11 +160,11 @@ struct NextMeshTransform {
 };
 static thread_local NextMeshTransform next_mesh_transform;
 
-// The skinned vertex factory (GPU-skin or APEX skin) the engine set up for the next DrawMesh on this thread, with the
-// mesh element it was set up for (0: none).
+// The skinned vertex factory (GPU-skin or APEX skin) that the engine set up for the next DrawMesh on this thread, and
+// the mesh element it was set up for (0 for none).
 struct NextSkinnedDraw {
   std::uintptr_t factory = 0u;
-  // Where its shader parameter put the uploaded LocalToWorld: vertex shader slot, byte offset and size.
+  // Location of the uploaded LocalToWorld from its shader parameter: vertex shader slot, byte offset and size.
   UINT transform_slot = 0u;
   std::size_t transform_offset = 0u;
   std::size_t transform_bytes = 0u;
@@ -166,14 +172,14 @@ struct NextSkinnedDraw {
 };
 static thread_local NextSkinnedDraw next_skinned_draw;
 
-// BatmanAC.exe FGPUSkinVertexFactoryShaderParameters SetMesh(shader, mesh, view), which uploads the mesh LocalToWorld
-// translated by the view PreViewTranslation; the mesh vertex factory (+0x84) is the one whose palette the draw reads.
-// __thiscall with three stack arguments: the function ends in ret 0Ch.
+// BatmanAC.exe's FGPUSkinVertexFactoryShaderParameters SetMesh(shader, mesh, view), __thiscall with three stack
+// arguments (ret 0Ch). It uploads the mesh's LocalToWorld translated by the view's PreViewTranslation. The draw reads
+// the palette of the mesh's vertex factory (+0x84).
 using SetSkinMeshFunction = void(__thiscall*)(void*, void*, void*, void*);
 static SetSkinMeshFunction set_skin_mesh_trampoline = nullptr;
 
-// Notes the LocalToWorld a vertex factory SetMesh uploads for the next draw: that of the mesh element (+0), translated
-// by the view PreViewTranslation (+0x240).
+// Records the LocalToWorld that a vertex factory's SetMesh uploads for the next draw. It is the mesh element's (+0),
+// translated by the view's PreViewTranslation (+0x240).
 static void NoteMeshTransform(const void* mesh, const void* view) {
   std::memcpy(next_mesh_transform.local_to_world.data(), mesh, sizeof(next_mesh_transform.local_to_world));
   const auto view_translation = EngineField<std::array<float, 3>>(view, VIEW_PRE_VIEW_TRANSLATION_FIELD);
@@ -186,8 +192,9 @@ static void NoteMeshTransform(const void* mesh, const void* view) {
   next_mesh_transform.mesh_particle = rendering_mesh_emitter.path == MeshEmitterPath::PER_PARTICLE;
   next_mesh_transform.particle_emitter_template = 0u;
   if (!next_mesh_transform.mesh_particle || rendering_mesh_emitter.spawns == nullptr) return;
-  // The loop builds each particle element at +0x504 of its frame and keeps the particle at +0x38: the data copy of the
-  // instance particles plus slot times stride, the slot PreSpawn gave the particle.
+  // The loop builds each particle's element at +0x504 of its stack frame and stores the particle pointer at +0x38. The
+  // pointer is the data's copy of its instance's particles plus slot times stride, so it yields the slot that PreSpawn
+  // assigned.
   const auto* particle = EngineField<const std::byte*>(static_cast<const std::byte*>(mesh) - MESH_PARTICLE_FRAME_ELEMENT_OFFSET, MESH_PARTICLE_FRAME_PARTICLE_FIELD);
   const auto* particles = EngineField<const std::byte*>(rendering_mesh_emitter.data, MESH_DATA_PARTICLES_FIELD);
   const auto stride = EngineField<std::int32_t>(rendering_mesh_emitter.data, MESH_DATA_PARTICLE_STRIDE_FIELD);
@@ -204,33 +211,34 @@ static void NoteMeshTransform(const void* mesh, const void* view) {
 #endif
 }
 
-// Notes the skinned draw a SetMesh set up: the mesh vertex factory (+0x84), and where the parameters (+4: buffer, byte
-// offset and size) put the LocalToWorld translated by the view PreViewTranslation.
+// Records the skinned draw that a SetMesh set up: the mesh's vertex factory (+0x84), and where the parameters (+4:
+// buffer, byte offset and size) put the LocalToWorld translated by the view's PreViewTranslation.
 static void NoteSkinnedDraw(const void* parameters, const void* mesh) {
   next_skinned_draw.factory = EngineField<std::uintptr_t>(mesh, MESH_ELEMENT_VERTEX_FACTORY_FIELD);
-  // The LocalToWorld parameter (+4): buffer, byte offset and size, of which the engine writes at most 64 bytes.
+  // The LocalToWorld parameter (+4): buffer, byte offset and size. The engine writes at most 64 bytes of it.
   next_skinned_draw.transform_slot = EngineField<std::uint16_t>(parameters, SKIN_LOCAL_TO_WORLD_PARAMETER_FIELD + SHADER_PARAMETER_BUFFER_INDEX_FIELD);
   next_skinned_draw.transform_offset = EngineField<std::uint16_t>(parameters, SKIN_LOCAL_TO_WORLD_PARAMETER_FIELD + SHADER_PARAMETER_BYTE_OFFSET_FIELD);
   next_skinned_draw.transform_bytes = std::min<std::size_t>(EngineField<std::uint16_t>(parameters, SKIN_LOCAL_TO_WORLD_PARAMETER_FIELD + SHADER_PARAMETER_BYTE_COUNT_FIELD), sizeof(float) * 16u);
   next_skinned_draw.mesh = reinterpret_cast<std::uintptr_t>(mesh);
 }
 
-// Vertex factory GetType (vtable +0x20): mov eax, the factory FVertexFactoryType; ret.
+// A vertex factory's GetType (vtable +0x20): mov eax, the factory's FVertexFactoryType; ret.
 using GetVertexFactoryTypeFunction = const void*(__thiscall*)(const void*);
 
-// Vertex factory type, as an image offset, by the engine GetType.
+// Returns a vertex factory's type from the engine's GetType, as an image offset.
 static std::uintptr_t VertexFactoryType(const void* vertex_factory) {
   const auto get_vertex_factory_type = EngineField<GetVertexFactoryTypeFunction>(EngineField<const void*>(vertex_factory, VTABLE_FIELD), VERTEX_FACTORY_GET_TYPE_SLOT);
   return reinterpret_cast<std::uintptr_t>(get_vertex_factory_type(vertex_factory)) - game_image;
 }
 
-// BatmanAC.exe local vertex factory shader parameters SetMesh(shader, mesh, view), which static meshes and the APEX
-// skin factory draws use: the same LocalToWorld upload as the GPU-skin one, into VS b7 rows 0-3, then the sign of the
-// determinant of the LocalToWorld rotation (1 or -1; parameter +0xA, only when bound) and the mesh element WorldToLocal
-// (+0x40, the D3DX inverse of the LocalToWorld the element was built from; parameter +0x10). __thiscall with three
-// stack arguments: ret 0Ch.
+// BatmanAC.exe's local vertex factory shader parameters SetMesh(shader, mesh, view), __thiscall with three stack
+// arguments (ret 0Ch). Static meshes and the APEX skin factories' draws use it.
+// It uploads LocalToWorld to VS b7 rows 0-3, the same way as the GPU-skin version, followed by two more values:
+// - The sign of the determinant of LocalToWorld's rotation (1 or -1; parameter +0xA, only when bound).
+// - The mesh element's WorldToLocal (+0x40; parameter +0x10), the D3DX inverse of the LocalToWorld that the element was
+//   built from.
 static SetSkinMeshFunction set_local_mesh_trampoline = nullptr;
-// The engine import of D3DXMatrixInverse(out, determinant, matrix), through which it builds the mesh element
+// The engine's import of D3DXMatrixInverse(out, determinant, matrix), which it uses to build the mesh elements'
 // WorldToLocal.
 using MatrixInverseFunction = float*(__stdcall*)(float*, float*, const float*);
 static MatrixInverseFunction matrix_inverse = nullptr;
@@ -244,10 +252,12 @@ static void __fastcall OnSetLocalMesh(void* parameters, void*, void* shader, voi
   }
 }
 
-// The D3D11 RHI LockVertexBuffer(handle, offset, size, read only), ret 10h, LockIndexBuffer(handle, offset, size), ret
-// 0Ch, and their unlocks(handle), ret 4. A DYNAMIC buffer is mapped with WRITE_DISCARD; a DEFAULT one gets a heap block
-// that the unlock uploads and frees; a read-only vertex lock reads through a staging copy. Every CPU write into an
-// engine buffer passes through them; the handle is the D3D buffer + 4.
+// The D3D11 RHI's LockVertexBuffer(handle, offset, size, read only), ret 10h, LockIndexBuffer(handle, offset, size),
+// ret 0Ch, and their unlocks(handle), ret 4. The handle is the D3D buffer + 4. Every CPU write to an engine buffer goes
+// through them.
+// - A DYNAMIC buffer is mapped with WRITE_DISCARD.
+// - A DEFAULT buffer gets a heap block that the unlock uploads and frees.
+// - A read-only vertex lock reads through a staging copy.
 using LockVertexBufferFunction = void*(__thiscall*)(void*, void*, std::uint32_t, std::uint32_t, std::uint32_t);
 using LockIndexBufferFunction = void*(__thiscall*)(void*, void*, std::uint32_t, std::uint32_t);
 using UnlockBufferFunction = void(__thiscall*)(void*, void*);
@@ -256,8 +266,8 @@ static LockIndexBufferFunction lock_index_buffer_trampoline = nullptr;
 static UnlockBufferFunction unlock_vertex_buffer_trampoline = nullptr;
 static UnlockBufferFunction unlock_index_buffer_trampoline = nullptr;
 
-// A read-only vertex lock of a DEFAULT buffer reads through a staging copy; a DYNAMIC one is mapped WRITE_DISCARD all the
-// same.
+// A read-only vertex lock of a DEFAULT buffer reads through a staging copy. A DYNAMIC buffer is mapped with
+// WRITE_DISCARD even for a read-only lock.
 static void NoteEngineLock(const void* handle, std::uint32_t offset, std::uint32_t size, const void* locked, bool read_only, std::uintptr_t writer,
                            std::uint32_t* byte_width_out = nullptr) {
   const std::uintptr_t key = EngineBufferKey(handle);
@@ -288,8 +298,9 @@ static void NoteEngineLock(const void* handle, std::uint32_t offset, std::uint32
       });
 }
 
-// Before the original frees the block of a DEFAULT buffer: a vertex buffer written before keeps the new version bytes
-// (an index buffer and the first write of a buffer keep none), and the version and its player render are raised.
+// Runs before the original frees a DEFAULT buffer's block. Copies the new version's bytes of a vertex buffer that was
+// written before, then updates the version and its player render. Index buffers and a buffer's first write are not
+// copied.
 static void NoteEngineUnlock(const void* handle, bool vertex_buffer) {
   const std::uintptr_t key = EngineBufferKey(handle);
   if (key == 0u) return;
@@ -313,14 +324,14 @@ static void NoteEngineUnlock(const void* handle, bool vertex_buffer) {
     open.locked_writer = written.locked_writer;
     open.dynamic = written.dynamic;
     open.version = written.version;
-    // Only a partial write of a vertex buffer builds on the current version bytes.
+    // Only a partial write of a vertex buffer builds on the current version's bytes.
     if (vertex_buffer && written.locked != nullptr && (written.locked_offset != 0u || written.locked_size != written.byte_width)) {
       open.bytes = written.bytes;
     }
     written.locked = nullptr;
     found = true;
   });
-  // A read-only lock or one opened before the hooks has no block to read.
+  // A read-only lock, or one opened before the hooks were installed, has no block to read.
   if (!found || open.locked == nullptr) return;
   std::shared_ptr<const std::vector<std::byte>> bytes;
   const bool covered = open.locked_offset <= open.byte_width && open.locked_size <= open.byte_width - open.locked_offset;
@@ -344,9 +355,9 @@ static void NoteEngineUnlock(const void* handle, bool vertex_buffer) {
   });
 }
 
-// The record identifier of a buffer the draw binds. A buffer no lock wrote yet (created with its contents) gets a
-// record at version 0, so that a first lock after the draw shows as a rewrite; 0 for a DYNAMIC one no lock wrote (an
-// RHI ring buffer).
+// Returns the record identifier of a buffer that the draw binds. A buffer that no lock has written yet (created with
+// its contents) gets a record at version 0, so its first lock after the draw counts as a rewrite. Returns 0 for a
+// DYNAMIC buffer that no lock wrote (an RHI ring buffer).
 [[nodiscard]] static std::uint64_t RecordDrawnBuffer(ID3D11Buffer* buffer) {
   const auto key = reinterpret_cast<std::uintptr_t>(buffer);
   std::uint64_t lifetime = 0u;
@@ -375,7 +386,8 @@ static void* __fastcall OnLockVertexBuffer(void* rhi, void*, void* handle, std::
     std::uint32_t byte_width = 0u;
     NoteEngineLock(handle, offset, size, locked, read_only != 0u, writer, &byte_width);
     // RenderInstanced (0xA5D2C0) fills its WRITE_DISCARD instance buffer sequentially and unlocks it right before
-    // PDI->DrawMesh. Hand it cached CPU memory, copied write-only to the mapping at unlock without reading WC memory.
+    // PDI->DrawMesh. Return cached CPU memory instead, and copy it write-only to the mapping at unlock, so
+    // write-combined memory is never read.
     if (aa_resolving.load() && locked != nullptr && read_only == 0u && offset == 0u
         && rendering_mesh_emitter.path == MeshEmitterPath::INSTANCED_CPU && render_bracket.render == SceneRender::PLAYER
         && rendering_mesh_emitter.data != nullptr) {
@@ -457,8 +469,9 @@ static void __fastcall OnUnlockIndexBuffer(void* rhi, void*, void* handle) {
   unlock_index_buffer_trampoline(rhi, handle);
 }
 
-// BatmanAC.exe StartRenderingThread (no arguments, plain ret), game thread: sets the threaded-rendering flag and starts
-// a new rendering thread. Between a stop and this start the engine writes the foliage proxies without their command.
+// BatmanAC.exe's StartRenderingThread (no arguments, plain ret), called on the game thread. It sets the
+// threaded-rendering flag and starts a new rendering thread. Between a stop and this start, the engine writes the
+// foliage proxies directly without their command.
 using StartRenderingThreadFunction = void (*)();
 static StartRenderingThreadFunction start_rendering_thread_trampoline = nullptr;
 
@@ -467,8 +480,8 @@ static void OnStartRenderingThread() {
   start_rendering_thread_trampoline();
 }
 
-// Rendering threaded at the draw and through last player render and this one: the writers that skip their render command
-// when rendering is not threaded ran in neither interval.
+// Returns whether rendering was threaded at this draw and throughout last player render and this one. Functions that
+// skip their render command when rendering is not threaded then ran in neither interval.
 [[nodiscard]] static bool RenderingThreadedThroughLastRender(std::uint64_t frame) {
   const CountAtPlayerRender& current_starts = resolve_state.rendering_thread_starts[frame & 1u];
   const CountAtPlayerRender& last_starts = resolve_state.rendering_thread_starts[(frame & 1u) ^ 1u];
@@ -476,58 +489,60 @@ static void OnStartRenderingThread() {
          && current_starts.count == last_starts.count;
 }
 
-// BatmanAC.exe FSceneRenderer::Render, on the render thread: it draws the scene of a renderer, for the viewport (queued
-// by BeginRenderingViewFamily, which deletes it after) and for scene captures alike. __thiscall without stack
-// arguments: the function ends in a plain ret.
+// BatmanAC.exe's FSceneRenderer::Render, __thiscall on the render thread with no stack arguments (plain ret). It draws
+// a renderer's scene, both for the viewport (queued by BeginRenderingViewFamily, which deletes the renderer afterwards)
+// and for scene captures.
 using RenderSceneFunction = void(__thiscall*)(void*);
 static RenderSceneFunction render_scene_trampoline = nullptr;
 static std::array<std::atomic<bool>, 2> unplaced_renders_logged = {};
 
-// BatmanAC.exe TickRenderingTickables, cdecl without arguments. Each engine tick starts on the render thread with the
-// ResetDeferredUpdatesAndTickTickables command FEngineLoop::Tick queues before anything else of the tick, which calls
-// it; without a rendering thread the tick calls it inline. The rendering thread loop also calls it while it waits for
-// the game thread: those calls start no tick.
+// BatmanAC.exe's TickRenderingTickables, __cdecl with no arguments.
+// Each engine tick starts on the render thread with the ResetDeferredUpdatesAndTickTickables command, which calls this
+// function. FEngineLoop::Tick queues that command before anything else in the tick. Without a rendering thread, the
+// tick calls it inline.
+// The rendering thread's loop also calls it while waiting for the game thread. Those calls do not start a tick.
 
-// The DrawMesh call in progress on this thread: the mesh element it draws (0: none), its drawing policy material and
-// vertex factory type, and its pass, from its caller (none for a caller not in DRAW_MESH_CALLERS). Every D3D draw
-// inside it belongs to that element.
+// The DrawMesh call running on this thread: the mesh element it draws (0 for none), its drawing policy's material and
+// vertex factory type, and its pass, determined by the caller (empty for a caller not in DRAW_MESH_CALLERS). Every D3D
+// draw inside it belongs to that element.
 struct MeshBracket {
   std::uintptr_t mesh = 0u;
   std::uintptr_t material = 0u;
-  // Its drawing policy vertex factory type, as an image offset.
+  // The drawing policy's vertex factory type, as an image offset.
   std::uintptr_t vertex_factory_type = 0u;
   std::optional<MeshPass> pass;
-  // The back-face index its policy SetMeshRenderState handed FMeshDrawingPolicy::SetMeshRenderState for the element.
+  // The back-face index that the policy's SetMeshRenderState passed to FMeshDrawingPolicy::SetMeshRenderState for the
+  // element.
   std::optional<std::uint32_t> back_face;
-  // A static draw list element draw called DrawMesh: the element is an FStaticMesh.
+  // Whether a static draw list's element draw called DrawMesh, which makes the element an FStaticMesh.
   bool static_element = false;
 };
 static thread_local MeshBracket mesh_bracket;
 
-// BatmanAC.exe FMeshDrawingPolicy::DrawMesh(mesh element), shared by every drawing policy: it issues the one RHI draw
-// of the element in its pass. __thiscall with one stack argument: the function ends in ret 4.
+// BatmanAC.exe's FMeshDrawingPolicy::DrawMesh(mesh element), shared by every drawing policy. It issues the element's
+// one RHI draw in its pass. __thiscall with one stack argument (ret 4).
 using DrawMeshFunction = void(__thiscall*)(void*, void*);
 static DrawMeshFunction draw_mesh_trampoline = nullptr;
 static std::atomic<bool> other_draw_mesh_call_logged = false;
 
-// Whether a setup was noted for the mesh element of the DrawMesh in progress on this thread.
+// Whether a setup was recorded for the mesh element of the DrawMesh running on this thread.
 static bool SetUpForDrawnMesh(std::uintptr_t setup_mesh) {
   return setup_mesh != 0u && setup_mesh == mesh_bracket.mesh;
 }
 
-// Whether the DrawMesh in progress on this thread is in a pass whose draws get a history or a replay: base, base with
-// fog density (translucency) or depth only. The other passes, shadow depth and dynamic light among them, keep the game
+// Whether the DrawMesh running on this thread is in a pass whose draws get a history or a replay: base, base with fog
+// density (translucency) or depth only. Other passes, such as shadow depth and dynamic light, only issue the game's
 // draw.
 static bool InReplayedPass() {
   return mesh_bracket.pass == MeshPass::BASE || mesh_bracket.pass == MeshPass::BASE_FOG_DENSITY || mesh_bracket.pass == MeshPass::DEPTH_ONLY;
 }
 
-// BatmanAC.exe FMeshDrawingPolicy::SetMeshRenderState, which the SetMeshRenderState of every drawing policy in the
-// base, translucency and depth-only passes calls once with its policy, mesh element and back-face index before the
-// element DrawMesh.
+// BatmanAC.exe's FMeshDrawingPolicy::SetMeshRenderState. In the base, translucency and depth-only passes, every drawing
+// policy's SetMeshRenderState calls it once with its policy, mesh element and back-face index before the element's
+// DrawMesh.
 static MeshRenderStateFunction mesh_render_state_trampoline = nullptr;
 
-// The policy, mesh element and back-face index of the FMeshDrawingPolicy::SetMeshRenderState entered last on this thread.
+// Policy, mesh element and back-face index of the last FMeshDrawingPolicy::SetMeshRenderState call on this thread.
 struct NextMeshRenderState {
   std::uintptr_t policy = 0u;
   std::uintptr_t mesh = 0u;
@@ -560,7 +575,8 @@ static void __fastcall OnDrawMesh(void* policy, void*, void* mesh) {
                             std::format("batmanac upscaling: DrawMesh called from 0x{:08X}, a caller not read; its draws get no motion", game_image + return_offset).c_str());
     });
   }
-  // A setup noted for another element does not belong to this draw; a caller not read leaves the draw without any.
+  // A setup recorded for another element does not belong to this draw. An unknown caller leaves the draw without any
+  // setup.
   std::array<std::uintptr_t*, 3> setup_meshes = {&next_scene_info.mesh, &next_mesh_transform.mesh, &next_skinned_draw.mesh};
   for (std::size_t kind = 0u; kind < setup_meshes.size(); ++kind) {
     std::uintptr_t& setup_mesh = *setup_meshes[kind];
@@ -568,7 +584,7 @@ static void __fastcall OnDrawMesh(void* policy, void*, void* mesh) {
     setup_mesh = 0u;
   }
   draw_mesh_trampoline(policy, mesh);
-  // Each setup serves one DrawMesh: a later element at the same address starts without one.
+  // Each setup is valid for one DrawMesh. Reset it so that a later element at the same address starts without one.
   next_scene_info = {};
   next_mesh_transform = {};
   next_skinned_draw = {};
@@ -576,11 +592,11 @@ static void __fastcall OnDrawMesh(void* policy, void*, void* mesh) {
   mesh_bracket = outer_bracket;
 }
 
-// BatmanAC.exe render-thread body of the engine transform update command (this: the command scene info at +0, the new
-// LocalToWorld at +0x10), which moves the scene info proxy (+4; its LocalToWorld at +0x10). The engine also sets the
-// transform of a new proxy on the game thread when it adds a primitive; this command is the render-thread move of one
-// already shown.
-// __thiscall without stack arguments: the function ends in a plain ret.
+// BatmanAC.exe's render-thread body of the engine's transform update command. `this` is the command, with the scene
+// info at +0 and the new LocalToWorld at +0x10. It moves the scene info's proxy (+4, LocalToWorld at +0x10).
+// The engine also sets a new proxy's transform on the game thread when it adds a primitive. This command moves a proxy
+// that has already been added.
+// __thiscall with no stack arguments (plain ret).
 using UpdatePrimitiveTransformFunction = void(__thiscall*)(void*);
 static UpdatePrimitiveTransformFunction update_primitive_transform_trampoline = nullptr;
 
@@ -590,8 +606,8 @@ static void __fastcall OnUpdatePrimitiveTransform(void* command, void*) {
     if (aa_resolving.load()) {
       const auto scene_info = EngineField<std::uintptr_t>(command, TRANSFORM_COMMAND_SCENE_INFO_FIELD);
       ProxyTransform& transform = resolve_state.proxy_transforms[scene_info];
-      // A second update in one frame keeps the LocalToWorld and bounds last frame showed; the hook runs before the update
-      // copies new bounds.
+      // On a second update in one frame, keep the LocalToWorld and bounds that last frame was drawn with. The hook runs
+      // before the update copies new bounds.
       if (transform.frame != resolve_state.player_render) {
         const auto* scene_info_object = reinterpret_cast<const void*>(scene_info);
         const auto* proxy = EngineField<const void*>(scene_info_object, SCENE_INFO_PROXY_FIELD);
@@ -607,9 +623,9 @@ static void __fastcall OnUpdatePrimitiveTransform(void* command, void*) {
   update_primitive_transform_trampoline(command);
 }
 
-// The engine RHI CPU copy of the constant buffer bound to a vertex (0), hull (1), domain (2) or pixel (3) shader slot,
-// as large as the bound buffer. Empty without the RHI or when the bound buffer does not belong to that slot object (one
-// the engine binds whole).
+// Returns the engine RHI's CPU copy of the constant buffer bound to a vertex (0), hull (1), domain (2) or pixel (3)
+// shader slot, at the size of the bound buffer. Empty without the RHI, or when the bound buffer does not belong to that
+// slot's object (a buffer that the engine binds whole).
 static std::span<const float> RhiConstants(std::size_t stage, UINT slot, ID3D11Buffer* bound) {
   if (resolve_state.shader_state_rhi == nullptr || bound == nullptr) return {};
   const std::byte* const stage_buffers = static_cast<const std::byte*>(resolve_state.shader_state_rhi) + RHI_STAGE_BUFFERS[stage];
@@ -624,8 +640,8 @@ static std::span<const float> RhiConstants(std::size_t stage, UINT slot, ID3D11B
   return {EngineField<const float*>(constant_buffer, RHI_CONSTANT_BUFFER_COPY_FIELD), bound_desc.ByteWidth / sizeof(float)};
 }
 
-// The engine bytes of a bound constant buffer: the RHI CPU copy of the slot, or for the RHI slot 10 buffer the global
-// it is filled from. Empty without either.
+// Returns the engine's bytes of a bound constant buffer: the RHI's CPU copy of the slot, or for the RHI's slot 10
+// buffer the global that fills it. Empty when neither applies.
 static std::span<const float> EngineConstants(std::size_t stage, UINT slot, ID3D11Buffer* bound) {
   const std::span<const float> rhi_copy = RhiConstants(stage, slot, bound);
   if (!rhi_copy.empty() || resolve_state.shader_state_rhi == nullptr || bound == nullptr || bound != EngineField<ID3D11Buffer*>(resolve_state.shader_state_rhi, RHI_SLOT_10_BUFFER)) {
@@ -637,12 +653,13 @@ static std::span<const float> EngineConstants(std::size_t stage, UINT slot, ID3D
   return {reinterpret_cast<const float*>(game_image + SLOT_10_CONSTANTS_OFFSET), bound_desc.ByteWidth / sizeof(float)};
 }
 
-// BatmanAC.exe base pass of one depth priority group in one view(group, view, flag), __thiscall on the scene renderer,
-// ret 0Ch: before its draws it fills the slot 10 global for the group (0x996520, the only writer of the global, called
-// only here), which stays until the next call on this thread. Holds the group of the last call on this thread, and
-// whether it ran in a player render.
+// BatmanAC.exe's base pass of one depth priority group in one view(group, view, flag), __thiscall on the scene
+// renderer, ret 0Ch.
+// Before its draws it fills the slot 10 global for the group through 0x996520, the global's only writer, which is
+// called only here. The global stays unchanged until this thread's next call.
 using RenderBasePassGroupFunction = std::uint32_t(__thiscall*)(void*, std::uint32_t, void*, std::uint32_t);
 static RenderBasePassGroupFunction render_base_pass_group_trampoline = nullptr;
+// The group of this thread's last call, and whether it ran in a player render.
 struct GroupFill {
   std::uint32_t group = 0u;
   bool player = false;
@@ -668,7 +685,7 @@ static std::uint32_t __fastcall OnRenderBasePassGroup(void* renderer, void*, std
       const std::uint64_t frame = resolve_state.player_render;
       GroupConstants& fill = resolve_state.group_constants[group][frame & 1u];
       const std::span global(reinterpret_cast<const float*>(game_image + SLOT_10_CONSTANTS_OFFSET), SLOT_10_CONSTANTS_BYTES / sizeof(float));
-      // Base passes of the group for other views that fill different values in one render leave no single fill for a
+      // When the group's base passes for other views fill different values in one render, no single fill applies to a
       // draw.
       if (fill.frame == frame) {
         fill.ambiguous = fill.ambiguous || !std::ranges::equal(fill.values, global);
@@ -682,12 +699,13 @@ static std::uint32_t __fastcall OnRenderBasePassGroup(void* renderer, void*, std
   return result;
 }
 
-// BatmanAC.exe D3D11 RHI SetViewParameters(view, view-projection, three more), which every pass calls before its draws:
-// it writes the per-view buffers of a view into the RHI CPU copies, VS b1 (the view-projection, the camera and the view
-// PreViewTranslation, 0x60 bytes), HS b4 (0xE0) and DS b5 (0x60), so every later draw on the thread reads that view
-// until the next call. The record holds those values, the view state (+4) and PreViewTranslation (+0x240), read at the
-// call: the engine frees its views at the frame end.
-// __thiscall with five stack arguments: the function ends in ret 14h.
+// BatmanAC.exe's D3D11 RHI SetViewParameters(view, view-projection, three more), __thiscall with five stack arguments
+// (ret 14h). Every pass calls it before its draws.
+// It writes a view's per-view buffers into the RHI's CPU copies: VS b1 (view-projection, camera and the view's
+// PreViewTranslation, 0x60 bytes), HS b4 (0xE0) and DS b5 (0x60). Every later draw on the thread reads that view until
+// the next call.
+// The record copies those values, the view's state (+4) and PreViewTranslation (+0x240) at the call, because the engine
+// frees its views at the end of the frame.
 using SetViewParametersFunction = void(__thiscall*)(void*, void*, void*, void*, void*, void*);
 static SetViewParametersFunction set_view_parameters_trampoline = nullptr;
 struct EngineView {
@@ -700,7 +718,7 @@ struct EngineView {
 };
 static thread_local EngineView engine_view;
 
-// The view projection (+0xA0) without the jitter the add-on wrote into it.
+// Returns the view's projection (+0xA0) without the jitter that the add-on wrote into it.
 static Matrix4 UnjitteredProjection(const void* view, const WrittenJitter& jitter) {
   Matrix4 projection = EngineField<Matrix4>(view, VIEW_PROJECTION_MATRIX_FIELD);
   projection.m[8] -= jitter.ndc[0];
@@ -714,7 +732,7 @@ static void __fastcall OnSetViewParameters(void* rhi, void*, void* view, void* v
     set_view_caller = EngineField<std::uintptr_t>(_AddressOfReturnAddress(), SET_VIEW_WRAPPER_CALLER_STACK_OFFSET);
   }
   set_view_parameters_trampoline(rhi, view, view_projection, second, third, fourth);
-  // The CPU copy of the RHI constant buffer in a stage slot.
+  // Returns the CPU copy of the RHI constant buffer in a stage's slot.
   auto cpu_copy = [&](std::size_t stage, UINT slot) {
     const void* const constant_buffer = EngineField<const void* const*>(static_cast<const std::byte*>(rhi) + RHI_STAGE_BUFFERS[stage], RHI_STAGE_BUFFERS_SLOTS_FIELD)[slot];
     return EngineField<float*>(constant_buffer, RHI_CONSTANT_BUFFER_COPY_FIELD);
@@ -726,9 +744,9 @@ static void __fastcall OnSetViewParameters(void* rhi, void*, void* view, void* v
   engine_view.translation = EngineField<std::array<float, 3>>(view, VIEW_PRE_VIEW_TRANSLATION_FIELD);
   engine_view.frame = resolve_state.player_render;
 
-  // After the upscale of this render the scene is unjittered: in the jittered view buffers the draws that follow get
-  // the view-projection (and in the hull shader buffer the projection) without the jitter, so they land on it; the rest
-  // of each buffer stays as the engine wrote it. The engine fields keep the jitter.
+  // After this render's upscale, the scene is unjittered, so later draws must be too. Remove the jitter from the
+  // view-projection in the view buffers, and from the projection in the hull shader's buffer. The rest of each buffer
+  // and the engine's own fields are unchanged.
   if (set_view_caller == game_image + MATERIAL_EFFECT_SET_VIEW_RETURN_OFFSET) return;
   if (resolve_state.last_resolve_frame != resolve_state.player_render) return;
   std::optional<WrittenJitter> jitter;
@@ -748,17 +766,18 @@ static void __fastcall OnSetViewParameters(void* rhi, void*, void* view, void* v
       }
     }
   }
-  // The engine call marked these CPU copies; they are uploaded at the next RHI commit of each slot.
+  // The engine's call already marked these CPU copies dirty. The RHI uploads them at its next commit of each slot.
   std::memcpy(cpu_copy(0u, 1u), unjittered_view_projection.m.data(), sizeof(Matrix4::m));
   std::memcpy(cpu_copy(1u, 4u) + 8u, unjittered_view_projection.m.data(), sizeof(Matrix4::m));
   std::memcpy(cpu_copy(1u, 4u) + 24u, projection.m.data(), sizeof(Matrix4::m));
   std::memcpy(cpu_copy(2u, 5u), unjittered_view_projection.m.data(), sizeof(Matrix4::m));
 }
 
-// The view records, by frame parity, of the view state a draw is drawn in: the state of the last engine view setup this
-// frame, whose view buffers the draw reads. Null without the engine hooks or when that view state has none (only the
-// player view state has one). The record outlives the lock: only the end of its view state erases it, after the draws
-// that read it. The map nodes stay put, so the last lookup on this thread holds until the generation moves.
+// Returns the view records, by frame parity, of the view state that a draw uses. That is the state of the engine's last
+// view setup this frame, whose view buffers the draw reads. Null without the engine hooks, or when that view state has
+// no records (only the player's has them).
+// The record stays valid after the lock is released, because only the destruction of its view state erases it, after
+// the draws that read it. Map nodes do not move, so this thread's last lookup stays valid until the generation changes.
 static std::array<FamilyView, 2>* DrawViewStateViews() {
   if (set_view_parameters_trampoline == nullptr || engine_view.frame != resolve_state.player_render) return nullptr;
   struct LastLookup {
@@ -767,7 +786,8 @@ static std::array<FamilyView, 2>* DrawViewStateViews() {
     std::array<FamilyView, 2>* views = nullptr;
   };
   thread_local LastLookup last_lookup;
-  // Read before the lock: a change in between leaves an older generation, which the next call refreshes.
+  // Read the generation before taking the lock. A change in between leaves an older value, so the next call refreshes
+  // the lookup.
   const std::uint64_t generation = view_state_views.generation.load();
   if (last_lookup.generation == generation && last_lookup.view_state == engine_view.view_state) return last_lookup.views;
   const std::shared_lock lock(view_state_views.mutex);
@@ -776,9 +796,9 @@ static std::array<FamilyView, 2>* DrawViewStateViews() {
   return last_lookup.views;
 }
 
-// BatmanAC.exe FSceneViewState destructor body, __thiscall on the view state: run by its deferred delete on the game
-// thread after every render command that named it ran, or inside its Destroy off the game thread. Its record and view
-// buffers end here.
+// BatmanAC.exe's FSceneViewState destructor body, __thiscall on the view state. Its deferred delete runs it on the game
+// thread after every render command that referenced the state has run. Its Destroy runs it directly when called off the
+// game thread. Release its record and view buffers here.
 static DestroyObjectFunction destroy_view_state_trampoline = nullptr;
 
 static void __fastcall OnDestroyViewState(void* view_state, void*) {
@@ -794,19 +814,18 @@ static void __fastcall OnDestroyViewState(void* view_state, void*) {
   destroy_view_state_trampoline(view_state);
 }
 
-// Whether the engine set up the material parameters of the draw mesh element, in a view family that has the player view
-// this frame.
+// Whether the engine set up the material parameters of the draw's mesh element in a view family that contains the
+// player's view this frame.
 static bool IsPlayerViewDraw() {
   const std::uint64_t frame = resolve_state.player_render;
   const std::array<FamilyView, 2>* const views = DrawViewStateViews();
   return SetUpForDrawnMesh(next_scene_info.mesh) && views != nullptr && (*views)[frame & 1u].frame == frame;
 }
 
-// A primitive section: its scene info, the shaders, the bound index buffer and its offset (zero for a draw without
-// indices), and the draw index or vertex range.
-// Where the mesh of a draw lies: its index buffer, the offset into it, its first index and base vertex. The engine draw
-// from CPU data lands in ring buffers at new offsets every call: its mesh is its indices (hashed once per call) and
-// vertex count, and the same ones from the engine are the same mesh, vertex for vertex.
+// Returns where a draw's mesh is stored: its index buffer, the offset into it, its first index and its base vertex.
+// The engine's draw from CPU data uses ring buffers at new offsets every call. Its mesh is identified by its indices
+// (hashed once per call) and vertex count instead, because equal ones from the engine mean the same mesh, vertex for
+// vertex.
 static std::array<std::uint64_t, 4> MeshPlacement(std::uint64_t index_buffer, std::uint64_t index_offset, const DrawArguments& draw) {
   if (cpu_data_draw.indices == nullptr) {
     return {index_buffer, index_offset, static_cast<std::uint64_t>(draw.first), static_cast<std::uint64_t>(static_cast<std::uint32_t>(draw.base_vertex))};
@@ -821,6 +840,8 @@ static std::array<std::uint64_t, 4> MeshPlacement(std::uint64_t index_buffer, st
   return {*cpu_data_draw.indices_hash, cpu_data_draw.vertex_count, 0u, 0u};
 }
 
+// Key of a primitive section: its scene info, the shaders, the bound index buffer and its offset (zero for a
+// non-indexed draw), and the draw's index or vertex range.
 static std::uint64_t PrimitiveKey(std::uintptr_t scene_info, std::uint32_t vertex_shader, std::uint32_t hull_shader, std::uint32_t domain_shader, std::uint64_t index_buffer,
                                   std::uint64_t index_offset, const DrawArguments& draw) {
   std::uint64_t key = FNV1A_OFFSET_BASIS;
@@ -832,10 +853,10 @@ static std::uint64_t PrimitiveKey(std::uintptr_t scene_info, std::uint32_t verte
   return key;
 }
 
-// Uploads whole constant buffer values into an add-on constant buffer of their size, made or remade to fit; false, with
-// the failure warned once, when it cannot be made.
+// Uploads complete constant buffer values into an add-on constant buffer, which is created or recreated to fit. Returns
+// false when it cannot be created, and logs that failure once.
 [[nodiscard]] static bool UploadConstants(ID3D11DeviceContext* context, std::span<const float> values, ID3D11Buffer** buffer, std::string_view failure) {
-  // Constant buffers are whole rows of four.
+  // Constant buffers consist of whole rows of four floats.
   assert(!values.empty() && values.size() % 4u == 0u);
   const auto bytes = static_cast<UINT>(values.size_bytes());
   if (*buffer != nullptr) {

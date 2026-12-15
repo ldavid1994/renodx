@@ -27,9 +27,9 @@
 
 namespace batmanac::upscaling {
 
-// GPU-skin mesh object chunks at the level of detail of a dynamic data (0x34 bytes each: the bone map, palette slot ->
-// skeleton bone, at +0x1C and its size at +0x20) and their vertex factories, the morphing ones while morph targets are
-// active, as the engine update pairs them.
+// A GPU-skin mesh object's chunks at a dynamic data's LOD, and their vertex factories. A chunk is 0x34 bytes, with the
+// bone map (palette slot -> skeleton bone) at +0x1C and its size at +0x20. While morph targets are active, the
+// factories are the morphing ones, paired the same way as in the engine's update.
 struct SkinnedLod {
   const std::byte* chunks = nullptr;
   std::int32_t chunk_count = 0;
@@ -52,13 +52,13 @@ static SkinnedLod EngineSkinnedLod(const void* mesh_object, const void* dynamic_
           .morphing = morphing};
 }
 
-// Chunk bone map (palette slot -> skeleton bone).
+// Returns a chunk's bone map (palette slot -> skeleton bone).
 static std::span<const std::uint16_t> ChunkBoneMap(const SkinnedLod& lod, std::int32_t chunk) {
   const std::byte* chunk_data = lod.chunks + static_cast<std::size_t>(chunk) * LOD_MODEL_CHUNK_BYTES;
   return {EngineField<const std::uint16_t*>(chunk_data, CHUNK_BONE_MAP_FIELD), static_cast<std::size_t>(std::max(EngineField<std::int32_t>(chunk_data, CHUNK_BONE_MAP_COUNT_FIELD), 0))};
 }
 
-// The morph delta buffer (its D3D buffer) of one level of detail of a GPU-skin mesh object.
+// Returns the D3D buffer of the morph delta buffer for one LOD of a GPU-skin mesh object.
 static std::uintptr_t MorphBufferKey(const void* mesh_object, std::int32_t lod) {
   const std::byte* lod_resources = EngineField<const std::byte*>(mesh_object, MESH_OBJECT_LOD_RESOURCES_FIELD) + static_cast<std::size_t>(lod) * LOD_RESOURCES_STRIDE;
   return EngineBufferKey(EngineField<const void*>(lod_resources, LOD_RESOURCES_MORPH_BUFFER_FIELD));
@@ -66,11 +66,12 @@ static std::uintptr_t MorphBufferKey(const void* mesh_object, std::int32_t lod) 
 
 static void __fastcall OnUpdateSkinnedMesh(void* mesh_object, void*, void* dynamic_data) {
   RunAtBoundary("out of memory in the skinned mesh update hook", [&]() {
-    // The pose the mesh object showed until now, kept before its first engine update this frame.
+    // Before the engine's first update of the mesh object this frame, save the pose it was last drawn with.
     if (aa_resolving.load()) {
       const std::uint64_t frame = resolve_state.player_render;
       ReplacedPose& pose = resolve_state.replaced_poses[reinterpret_cast<std::uintptr_t>(mesh_object)];
-      // A mesh object without dynamic data is new, even at the address of one updated and destroyed earlier this frame.
+      // A mesh object without dynamic data is new, even at the address of one that was updated and destroyed earlier
+      // this frame.
       const void* shown = EngineField<const void*>(mesh_object, MESH_OBJECT_DYNAMIC_DATA_FIELD);
       if (pose.frame != frame || shown == nullptr) {
         pose.frame = frame;
@@ -92,9 +93,10 @@ static void __fastcall OnUpdateSkinnedMesh(void* mesh_object, void*, void* dynam
             }
           }
           pose.morphing = EngineSkinnedLod(mesh_object, shown).morphing;
-          // The shown deltas are the version of the level-of-detail delta buffer the previous player render drew: a
-          // render whose draws read one drew with its deltas, whatever a later update shows. Two read (two levels or
-          // two versions, a bind through an input layout not known included) leave them unknown.
+          // Find the morph deltas that the previous player render drew, which are the version of an LOD's delta buffer
+          // that its draws read. A later update does not change what that render drew.
+          // If two were read (two LODs or two versions, including a bind through an unknown input layout), the deltas
+          // are unknown.
           std::uint32_t drawn_delta_buffers = 0u;
           for (std::int32_t lod = 0; lod < EngineField<std::int32_t>(mesh_object, MESH_OBJECT_LOD_RESOURCES_COUNT_FIELD); ++lod) {
             engine_written.if_contains(MorphBufferKey(mesh_object, lod), [&](const auto& entry) {
@@ -119,13 +121,12 @@ static void __fastcall OnUpdateSkinnedMesh(void* mesh_object, void*, void* dynam
   update_skinned_mesh_trampoline(mesh_object, dynamic_data);
 }
 
-// BatmanAC.exe morph delta buffer rebuild for the resources of one level of detail (this, &ActiveMorphs: (target,
-// weight) pairs of 8 bytes, count at +4), called only from the skinned mesh update. __thiscall with one stack argument:
-// ret 4.
+// BatmanAC.exe's morph delta buffer rebuild(&ActiveMorphs) for one LOD's resources, __thiscall with one stack argument
+// (ret 4). ActiveMorphs holds (target, weight) pairs of 8 bytes, count at +4. Only the skinned mesh update calls it.
 using UpdateMorphVertexBufferFunction = void(__thiscall*)(void*, const void*);
 static UpdateMorphVertexBufferFunction update_morph_vertex_buffer_trampoline = nullptr;
-// Its fill entry (16 bytes: zero position delta, packed zero tangent delta) and the guard whose bit 0 says it is set,
-// read from the function code.
+// The function's fill entry (16 bytes: zero position delta, packed zero tangent delta) and the guard whose bit 0 is set
+// once the entry is initialized. Both addresses are read from the function's code.
 static const std::byte* morph_fill_entry = nullptr;
 static const std::uint32_t* morph_fill_guard = nullptr;
 
@@ -148,14 +149,15 @@ static void __fastcall OnSetSkinMesh(void* parameters, void*, void* shader, void
   NoteSkinnedDraw(parameters, mesh);
 }
 
-// Engine palette array rows; none without its data (an APEX bone buffer in another format keeps only its size).
+// Returns an engine palette array's rows, or none when it has no data. An APEX bone buffer in another format stores
+// only its size.
 static std::span<const std::array<float, 12>> PaletteRows(const void* array) {
   const auto* rows = EngineField<const std::array<float, 12>*>(array, ENGINE_ARRAY_DATA_FIELD);
   if (rows == nullptr) return {};
   return {rows, static_cast<std::size_t>(std::max(EngineField<std::int32_t>(array, ENGINE_ARRAY_COUNT_FIELD), 0))};
 }
 
-// Keeps the rows a bone palette array of the engine held before the first write by its owner this frame.
+// Saves the rows of an engine bone palette array before its owner's first write this frame.
 static void KeepReplacedPalette(const void* palette_array) {
   ReplacedPalette& replaced = resolve_state.replaced_palettes[reinterpret_cast<std::uintptr_t>(palette_array)];
   if (replaced.frame == resolve_state.player_render) return;
@@ -164,9 +166,9 @@ static void KeepReplacedPalette(const void* palette_array) {
   replaced.rows.assign(rows.begin(), rows.end());
 }
 
-// BatmanAC.exe explosive gel palette write, run by a render command (cdecl: the gel resource, its bones as 4x4
-// matrices): it rewrites the palette (+0x218) of each GPU-skin vertex factory of the resource (0x234 bytes each at +4,
-// their count at +8) from its share of the bones, only while the gel moves.
+// BatmanAC.exe's explosive gel palette write(gel resource, bones as 4x4 matrices), __cdecl, run by a render command
+// only while the gel moves. It rewrites the palette (+0x218) of each GPU-skin vertex factory of the resource from that
+// factory's share of the bones. The factories are 0x234 bytes each at +4, with their count at +8.
 using WriteGelPaletteFunction = void(__cdecl*)(void*, void*);
 static WriteGelPaletteFunction write_gel_palette_trampoline = nullptr;
 
@@ -182,9 +184,10 @@ static void __cdecl OnWriteGelPalette(void* resource, void* bones) {
   write_gel_palette_trampoline(resource, bones);
 }
 
-// UE3 APEX bone buffer write(semantic, source, stride, first bone, bone count), which APEX calls to hand over its poses
-// (semantic 0): it converts them into the buffer palette array (+4) in place. APEX Clothing also calls it from a
-// game-thread update; those rows are not kept. __thiscall with five stack arguments: ret 14h.
+// UE3's APEX bone buffer write(semantic, source, stride, first bone, bone count), __thiscall with five stack arguments
+// (ret 14h). APEX calls it to deliver its poses (semantic 0), which it converts in place into the buffer's palette
+// array (+4).
+// APEX Clothing also calls it from a game-thread update. Those rows are not saved.
 using WriteApexBonesFunction = void(__thiscall*)(void*, std::uint32_t, const void*, std::uint32_t, std::uint32_t, std::uint32_t);
 static WriteApexBonesFunction write_apex_bones_trampoline = nullptr;
 
@@ -200,10 +203,11 @@ static void __fastcall OnWriteApexBones(void* bone_buffer, void*, std::uint32_t 
   write_apex_bones_trampoline(bone_buffer, semantic, source, stride, first, count);
 }
 
-// The bone palette the draws of a skinned vertex factory read, in an engine array (3x4 rows per bone at +0, their count
-// at +4): for a GPU-skin factory, the factory palette (+0x218), whole; for an APEX skin factory, the bone buffer
-// (+0x24; its array at +4) of the factory render resource (+0x21C), from the first bone of the resource (+0x28), as
-// many as it draws (+0x2C).
+// The bone palette read by a skinned vertex factory's draws, in an engine array (3x4 rows per bone at +0, their count
+// at +4).
+// - A GPU-skin factory uses its whole palette (+0x218).
+// - An APEX skin factory uses the bone buffer (+0x24, array at +4) of its render resource (+0x21C). It starts at the
+//   resource's first bone (+0x28) and reads as many bones as the resource draws (+0x2C).
 struct FactoryPalette {
   const std::byte* array = nullptr;
   std::size_t first = 0u;

@@ -1,8 +1,8 @@
 #ifndef SRC_GAMES_BATMANAC_PARTICLE_GLOW_HLSLI_
 #define SRC_GAMES_BATMANAC_PARTICLE_GLOW_HLSLI_
 
-// Particle, additive and electric discharge glow materials, shared by the vertex-factory variants of each: the particle
-// color times a two-texture glow, faded where it nears the scene behind.
+// Particle, additive and electric discharge glow materials, shared by each material's vertex-factory variants. Each
+// multiplies the particle color by a two-texture glow and fades it near the scene behind.
 
 #include "../common.hlsli"
 
@@ -23,7 +23,7 @@ cbuffer cb0 : register(b0) {
   float4 cb0[2];
 }
 
-// The view distance of the scene behind the particle (x) and of the particle itself (y).
+// Returns the view distance of the scene behind the particle (x) and of the particle itself (y).
 float2 SceneAndParticleDistance(float4 screen_position) {
   float3 position = screen_position.xyw;
   if (cb2[4].x != 0) {
@@ -36,7 +36,7 @@ float2 SceneAndParticleDistance(float4 screen_position) {
   return float2(1.f / (t3.SampleLevel(s0_s, scene_uv, 0).w * cb2[1].z - cb2[1].w), position.z);
 }
 
-// Blended, with the fog applied to the color.
+// Alpha-blended variant, with the fog applied to the color.
 float4 ParticleGlow(float2 uv, float4 particle_color, float4 fog, float4 screen_position) {
   float4 particle = particle_color * (t1.SampleBias(s2_s, uv, 0).x * 0.5f + t2.SampleBias(s3_s, uv, 0).x);
   float3 color = ClampGlow(particle.rgb) + cb0[1].xyz;
@@ -45,7 +45,7 @@ float4 ParticleGlow(float2 uv, float4 particle_color, float4 fog, float4 screen_
   return float4(color * fog.w + fog.xyz, min(2.f, max(0.f, particle.a * depth_fade)));
 }
 
-// Added, premultiplied by the faded alpha; the first glow texture is inset.
+// Additive variant, premultiplied by the faded alpha. The first glow texture is inset.
 float3 AdditiveGlow(float2 uv, float4 particle_color, float fog_scale, float4 screen_position) {
   float glow = t1.SampleBias(s2_s, uv * 0.800000012f + 0.100000001f, 0).x * 0.5f + t2.SampleBias(s3_s, uv, 0).x;
   float4 particle = particle_color * glow;
@@ -55,7 +55,7 @@ float3 AdditiveGlow(float2 uv, float4 particle_color, float fog_scale, float4 sc
   return color * fog_scale * min(2.f, max(0.f, particle.a * depth_fade));
 }
 
-// Added as AdditiveGlow, with blue scaled 10x before the clamp, so blue reaches it first.
+// Additive like AdditiveGlow, but blue is scaled by 10 before the clamp, so it reaches the clamp first.
 float3 ElectricGlow(float2 uv, float4 particle_color, float fog_scale, float4 screen_position) {
   float glow = t1.SampleBias(s2_s, uv, 0).x * 0.5f + t2.SampleBias(s3_s, uv, 0).x;
   float4 particle = particle_color * glow * float4(0.800000012f, 0.800000012f, 10.f, 0.800000012f);

@@ -1,5 +1,5 @@
-// Detective-mode final pass 0xC1C294D3: saturate(lerp(scene * tint, color, fade)), then pow(cb0[2].x).
-// The HDR tone mappers drop the saturate.
+// Detective-mode final pass 0xC1C294D3: saturate(lerp(scene * tint, color, fade)), then pow(cb0[2].x). The HDR tone
+// mappers skip the saturate.
 
 #include "../common.hlsli"
 
@@ -17,14 +17,13 @@ void main(
   float3 untonemapped = lerp(scene.rgb * cb0[0].rgb, cb0[1].rgb, cb0[1].w);
   o0.w = scene.w;
 
-  // cb0[2].x is the game brightness slider, about 1 / 2.3 at its default, so the result decodes like the uber pass
-  // result.
+  // cb0[2].x is the game's brightness slider, about 1 / 2.3 at its default, so the result decodes like the uber pass's.
   [branch]
   if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) {
     o0.rgb = RenderEncoded(pow(saturate(untonemapped), cb0[2].x));
     return;
   }
 
-  // max(0) keeps negatives out of pow, as the original saturate did.
+  // max(0) keeps negatives out of pow, as the original's saturate did.
   o0.rgb = RenderEncoded(pow(max(0, untonemapped), cb0[2].x));
 }

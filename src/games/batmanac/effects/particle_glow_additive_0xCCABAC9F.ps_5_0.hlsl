@@ -1,4 +1,4 @@
-// Additive particle glow 0xCCABAC9F: inputs of one vertex factory, passed to the shared material.
+// Additive particle glow 0xCCABAC9F: passes one vertex factory's inputs to the shared material.
 
 #include "./particle_glow.hlsli"
 

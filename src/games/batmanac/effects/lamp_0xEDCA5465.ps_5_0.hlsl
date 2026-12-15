@@ -1,5 +1,5 @@
 // Flickering lamp 0xEDCA5465 (opaque emissive): three zoomed samples of a pattern texture, scrolled by a flicker
-// texture, over a base glow, floored at 0.15. The color clamp at 1 applies in Vanilla only.
+// texture, over a base glow with a floor of 0.15. Only Vanilla clamps the color at 1.
 
 #include "../common.hlsli"
 

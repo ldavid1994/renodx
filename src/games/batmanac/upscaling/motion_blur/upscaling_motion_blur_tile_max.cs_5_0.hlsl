@@ -1,10 +1,10 @@
-// First motion blur pass: the longest blur half-vector in each tile of the screen, one group per tile.
+// First motion blur pass. Finds the longest blur half-vector in each screen tile, with one thread group per tile.
 
 #include "./upscaling_motion_blur.hlsli"
 
 RWTexture2D<float2> tile_max_output : register(u0);
 
-// The longest half-vector found by each thread (xy) and its squared length (z).
+// Each thread's longest half-vector (xy) and its squared length (z).
 groupshared float3 longest_vectors[64];
 
 [numthreads(8, 8, 1)]
@@ -28,8 +28,8 @@ void main(uint3 group_id: SV_GroupID, uint3 group_thread_id: SV_GroupThreadID, u
   GroupMemoryBarrierWithGroupSync();
   [unroll]
   for (uint stride = 32u; stride > 0u; stride >>= 1u) {
-    // HLSL && does not short-circuit: the bounds test needs a separate branch, or lanes past the stride read past the
-    // array.
+    // HLSL's && does not short-circuit. The bounds test needs its own branch, or lanes past the stride would read past
+    // the array.
     [branch]
     if (group_index < stride) {
       if (longest_vectors[group_index + stride].z > longest_vectors[group_index].z) {

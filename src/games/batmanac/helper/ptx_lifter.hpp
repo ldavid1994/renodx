@@ -17,18 +17,18 @@
 #include <utility>
 #include <vector>
 
-// Lifts the 32-bit PhysXCore PTX modules (.address_size 32, sm_52) to 64-bit addressing in one D3D12 buffer that
-// mirrors PhysX device memory: every global address becomes base_delta + zext(ptr32), with base_delta an appended .u64
-// entry parameter, so 32-bit pointer arithmetic inside the kernels is unchanged. Shared and local addresses stay
-// 32-bit.
-// - ld/st/atom/red .global and generic: the address register or immediate is zero-extended and moved by base_delta.
-// - .const symbols live in the mirror at their 32-bit device address: ld.const becomes ld.global there, and mov.u32
-// of a symbol becomes its address.
-// - cvta.to.global.u32 is the identity on a 32-bit global address and becomes mov.b32. A cvta to or from a shared or
-// local address is a lift error: generic accesses are lifted as global ones.
+// Lifts PhysXCore's 32-bit PTX modules (.address_size 32, sm_52) to 64-bit addressing in one D3D12 buffer that mirrors
+// PhysX's device memory.
+// Every global address becomes base_delta + zext(ptr32), where base_delta is an appended .u64 entry parameter. The
+// kernels' own 32-bit pointer arithmetic is unchanged, and shared and local addresses stay 32-bit.
+// - ld/st/atom/red .global and generic: zero-extends the address register or immediate and adds base_delta.
+// - .const symbols are stored in the mirror at their 32-bit device address. ld.const becomes ld.global there, and
+//   mov.u32 of a symbol becomes its address.
+// - cvta.to.global.u32 does not change a 32-bit global address, so it becomes mov.b32. A cvta to or from a shared or
+//   local address is a lift error, because generic accesses are lifted as global ones.
 // - tex.1d on a texture reference reads the mirror through its TextureSlot {address, count, channels, 0} at a fixed
-// 64-bit GPU address; an index outside [0, count) reads zeros.
-// - .func definitions and declarations are dropped: the modules make no calls.
+//   64-bit GPU address. An index outside [0, count) reads zeros.
+// - .func definitions and declarations are dropped, since the modules make no calls.
 namespace batmanac::physx_bridge {
 
 struct LiftInputs {
@@ -36,14 +36,14 @@ struct LiftInputs {
   std::map<std::string, std::uint32_t> symbols;
   // Texture reference name -> GPU virtual address of its TextureSlot.
   std::map<std::string, std::uint64_t> texture_slots;
-  // Texture fetches read through the coherent cache path (ld.global) instead of the read-only one (ld.global.nc).
+  // Whether texture fetches use the coherent cache path (ld.global) instead of the read-only one (ld.global.nc).
   bool coherent_texture_loads = false;
 };
 
 struct LiftResult {
   std::string ptx;
   std::vector<std::string> entries;
-  // The entries that read a texture reference.
+  // Entries that read a texture reference.
   std::vector<std::string> texture_entries;
   std::vector<std::string> errors;
 };
@@ -68,7 +68,7 @@ struct LiftResult {
   bool func_opened = false;
   bool entry_has_parameters = false;
   std::uint32_t label = 0u;
-  // Tracks braces of a dropped .func; it ends at its closing brace, or at its ';' when it is a declaration.
+  // Tracks the braces of a dropped .func. It ends at its closing brace, or at its ';' for a declaration.
   auto skip_func_line = [&](const std::string& line) {
     for (const char c : line) {
       if (c == '{') {
@@ -82,8 +82,8 @@ struct LiftResult {
       state = State::TOP;
     }
   };
-  // A 32-bit address operand (register, symbol or immediate) zero-extended into %pxa and moved by base_delta; the
-  // returned operand keeps the original offset.
+  // Zero-extends a 32-bit address operand (register, symbol or immediate) into %pxa and adds base_delta. The returned
+  // operand keeps the original offset.
   auto global_address = [&](const std::string& operand, std::string* prefix) -> std::string {
     std::smatch match;
     if (!std::regex_match(operand, match, ADDRESS)) {
@@ -125,7 +125,7 @@ struct LiftResult {
           func_opened = false;
           skip_func_line(line);
         } else if (line.starts_with(".global .texref ") || line.starts_with(".const ")) {
-          // No-op: texture references and constant symbols are dropped; the mirror holds their data.
+          // No-op: drop texture references and constant symbols, since the mirror holds their data.
         } else if (std::regex_search(line, match, ENTRY)) {
           result.entries.push_back(match[1]);
           if (line.find(')') != std::string::npos) {

@@ -4,9 +4,9 @@
  */
 
 // 64-bit helper that runs NVIDIA DLAA, or AMD FSR at native resolution, for the 32-bit Batman: Arkham City add-on. The
-// add-on starts it with its process id, shares the inputs and the output as textures on the same adapter, ordered by a
-// shared fence, and signals one event per frame. Started with "physx" after the process id, it runs PhysXCore CUDA work
-// for the add-on instead (physx_bridge_host.hpp).
+// add-on starts it with its process id and shares the inputs and the output as textures on the same adapter. A shared
+// fence orders access to them, and one event is signaled per frame.
+// With "physx" after the process id, it instead runs PhysXCore's CUDA work for the add-on (physx_bridge_host.hpp).
 
 #include <d3d11_4.h>
 #include <d3d12.h>
@@ -46,7 +46,7 @@ void Log(const std::string& message) {
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR command_line, int show_command) {
   namespace protocol = batmanac::upscaling;
-  // The adapter with this LUID, or null.
+  // Returns the adapter with this LUID, or null.
   auto find_adapter = [](std::uint32_t luid_low, std::int32_t luid_high) -> IDXGIAdapter1* {
     IDXGIFactory1* factory = nullptr;
     IDXGIAdapter1* found = nullptr;
@@ -70,7 +70,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
   const std::filesystem::path host_folder = std::filesystem::path(executable_path.data()).parent_path();
   wchar_t* mode = nullptr;
   const DWORD game_process_id = std::wcstoul(command_line, &mode, 10);
-  // "<process id> physx" runs the PhysX bridge in place of the upscaler.
+  // "<process id> physx" runs the PhysX bridge instead of the upscaler.
   if (std::wstring_view(mode).find(batmanac::physx_bridge::HOST_MODE_ARGUMENT) != std::wstring_view::npos) {
     return batmanac::physx_bridge::RunHost(game_process_id, host_folder, find_adapter);
   }
@@ -90,7 +90,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
     Log("shared block missing or from another version");
     return 1;
   }
-  // The text the add-on menu shows, truncated to fit.
+  // Writes the text shown in the add-on's menu, truncated to fit.
   auto write_status = [&](const std::string& status) {
     const std::size_t length = std::min(status.size(), sizeof(block->upscaler_status) - 1u);
     std::memcpy(block->upscaler_status, status.data(), length);
@@ -103,7 +103,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
     block->host_state = protocol::HostState::FAILED;
   };
 
-  // A device on the game adapter, so the shared textures stay on the same GPU.
+  // Create the device on the game's adapter, so the shared textures stay on the same GPU.
   IDXGIAdapter1* game_adapter = find_adapter(block->adapter_luid_low, block->adapter_luid_high);
   if (game_adapter == nullptr) {
     fail("the game's adapter was not found", 0);
@@ -132,7 +132,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
   }
   base_device->Release();
 
-  // NGX looks for nvngx_dlss.dll in the folder of this executable. Without DLSS the host still serves FSR.
+  // NGX looks for nvngx_dlss.dll in this executable's folder. Without DLSS, the host still runs FSR.
   NVSDK_NGX_Result ngx_result = NVSDK_NGX_D3D11_Init_with_ProjectID(
       "b5a1c6e2-7d3f-4e8a-9c21-6f0e4d2b8a17", NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0", host_folder.c_str(), device);
   const bool ngx_initialized = NVSDK_NGX_SUCCEED(ngx_result);
@@ -144,14 +144,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
   if (ngx_initialized && NVSDK_NGX_SUCCEED(ngx_result)) {
     ngx_result = parameters->Get(NVSDK_NGX_Parameter_SuperSampling_Available, &dlss_available);
   }
-  // DLSS is never tried again in this host; the add-on switches to FSR.
+  // Disables DLSS for the rest of this host's lifetime. The add-on then switches to FSR.
   auto give_up_dlss = [&](const std::string& reason, int error) {
     Log(std::format("{} (0x{:08X}); FSR replaces DLSS", reason, static_cast<unsigned int>(error)));
     block->dlss_available = 0u;
   };
   block->dlss_available = (dlss_available != 0 ? 1u : 0u);
-  // The game exposure, handed to DLSS in place of auto exposure: a scene value of 1 is the game white, with no eye
-  // adaptation. 0x3C00 is 1 in half precision.
+  // The game's exposure, passed to DLSS instead of using its auto exposure. A scene value of 1 is the game's white,
+  // with no eye adaptation. 0x3C00 is 1 in half precision.
   ID3D11Texture2D* exposure_texture = nullptr;
   if (block->dlss_available == 0u) {
     give_up_dlss("DLSS is not available on this GPU or driver", ngx_result);
@@ -173,11 +173,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
   ID3D11Fence* fence = nullptr;
   NVSDK_NGX_Handle* feature = nullptr;
   protocol::FsrUpscaler fsr;
-  // When FSR last evaluated a frame.
+  // Time when FSR last evaluated a frame.
   std::uint64_t fsr_used_tick = 0u;
   std::uint32_t opened_generation = 0u;
   std::uint32_t created_preset = 0u;
-  // The last request taken up: each is answered once, also when its frame was not evaluated.
+  // The last request accepted. Each one is answered once, even when its frame was not evaluated.
   std::uint32_t handled_frame = 0u;
   auto release_shared = [&]() {
     if (feature != nullptr) {
@@ -191,7 +191,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
       texture = nullptr;
     }
   };
-  // The version of a DLL the process loaded, as the add-on menu shows it.
+  // Returns the version of a DLL loaded in this process, formatted for the add-on's menu.
   auto loaded_version = [](const wchar_t* module_name) {
     std::array<wchar_t, MAX_PATH> module_path = {};
     HMODULE module = GetModuleHandleW(module_name);
@@ -213,8 +213,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
     write_status(status);
     Log(std::format("{}: {}x{}, generation {}", status, block->width, block->height, block->texture_generation));
   };
-  // S_OK once the D3D11 work submitted so far finished, else the timeout or the error. At most 3 s, so a stall is
-  // reported before the add-on ends this host after its 5 s wait for the answer.
+  // Waits for the D3D11 work submitted so far. Returns S_OK when it finished, otherwise the timeout or the error. The
+  // limit is 3 s, so a stall is reported before the add-on's 5 s wait for the answer ends this host.
   auto wait_for_d3d11_idle = [&]() {
     const D3D11_QUERY_DESC idle_desc = {.Query = D3D11_QUERY_EVENT};
     ID3D11Query* idle_query = nullptr;
@@ -232,13 +232,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
     }
     return (idle_result == S_FALSE ? HRESULT_FROM_WIN32(WAIT_TIMEOUT) : idle_result);
   };
-  // Tells the add-on the answer is on its way: the value after the request value is signalled or queued.
+  // Tells the add-on that the request's answer is coming. The value after the request's has been signaled or queued.
   auto publish = [&]() {
     block->done_value = block->request_value + 1u;
     SetEvent(done_event);
   };
-  // Signals the value after the request value, failed or not, so the game GPU never waits for a frame that will not
-  // come. False when the signal failed: the host then stops.
+  // Signals the value after the request's, whether or not the frame succeeded, so the game's GPU never waits for a
+  // frame that will not arrive. Returns false when the signal failed, and the host then stops.
   auto answer = [&]() {
     if (const HRESULT result = context4->Signal(fence, block->request_value + 1u); FAILED(result)) {
       fail("cannot signal the add-on", result);
@@ -253,8 +253,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
     const std::array<HANDLE, 2> waits = {game_process, request_event};
     const DWORD woken = WaitForMultipleObjects(static_cast<DWORD>(waits.size()), waits.data(), FALSE, 1000u);
     if (woken == WAIT_OBJECT_0) break;
-    // The FSR device, context and DLLs are freed after 10 s without an FSR frame (DLSS chosen, anti-aliasing off); its
-    // next frame starts them anew.
+    // Release FSR's device, context and DLLs after 10 s without an FSR frame (DLSS selected, or anti-aliasing off). The
+    // next FSR frame starts them again.
     constexpr std::uint64_t FSR_IDLE_MILLISECONDS = 10000u;
     if (fsr.device != nullptr && GetTickCount64() - fsr_used_tick > FSR_IDLE_MILLISECONDS) {
       if (!fsr.WaitIdle()) {
@@ -264,16 +264,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
       fsr.Release();
       Log("FSR unused for 10 s: released");
     }
-    // Only the request event orders the add-on writes before the reads below: a timeout takes up no request.
+    // Only the request event guarantees that the add-on's writes are visible to the reads below, so do not process a
+    // request after a timeout.
     if (woken != WAIT_OBJECT_0 + 1u || block->texture_generation == 0u || block->frame == handled_frame) continue;
     handled_frame = block->frame;
     const bool new_generation = block->texture_generation != opened_generation;
 
-    // The previous evaluation may still run on the GPU: the DLSS feature, the FSR context and the old textures are
-    // released only once it finished.
+    // The previous evaluation may still be running on the GPU. Release DLSS's feature, FSR's context and the old
+    // textures only after it has finished.
     if (feature != nullptr && (new_generation || block->preset != created_preset)) {
       if (const HRESULT idle_result = wait_for_d3d11_idle(); idle_result != S_OK) {
-        // Releasing the feature now could fault in the driver: the host ends without cleanup.
+        // Releasing the feature now could fault in the driver, so exit the host without cleanup.
         fail("the previous frame did not finish", idle_result);
         return 1;
       }
@@ -287,13 +288,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
         fence->Release();
       }
       fence = nullptr;
-      // The add-on duplicated the fence handle of the new set into this process.
+      // The add-on duplicated the new set's fence handle into this process.
       if (const HRESULT result = device->OpenSharedFence(reinterpret_cast<HANDLE>(block->fence_handle), IID_PPV_ARGS(&fence)); FAILED(result)) {
         fail("cannot open the shared fence", result);
         break;
       }
       CloseHandle(reinterpret_cast<HANDLE>(block->fence_handle));
-      // Its handle is closed: a later request of this generation must not open it again.
+      // The handle is closed now, so a later request of this generation must not open it again.
       opened_generation = block->texture_generation;
     }
 
@@ -311,7 +312,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
         opened = opened && fsr.Open(game_process_id, *block);
         if (!opened) {
           fail((fsr.failure.empty() ? "the game's adapter was not found" : fsr.failure), fsr.failure_code);
-          // A failed wait gives no answer: the host stops.
+          // After a failed wait there is no answer, and the host stops.
           if (SUCCEEDED(context4->Wait(fence, block->request_value))) {
             answer();
           }
@@ -319,8 +320,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
         }
         publish_status(std::format("FSR {} (amd_fidelityfx_upscaler_dx12.dll {})", fsr.version, loaded_version(L"amd_fidelityfx_upscaler_dx12.dll")));
       }
-      // The FSR queue waits for the request and signals the value after it itself; without that signal there is no
-      // answer.
+      // FSR's own queue waits for the request and signals the next value. Without that signal there is no answer.
       bool evaluated = false;
       const bool answered = fsr.Evaluate(*block, &evaluated);
       fsr_used_tick = GetTickCount64();
@@ -339,13 +339,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
     if (new_generation) {
       fsr.CloseShared();
     }
-    // The add-on inputs are written once its value is signalled; every answer after this is ordered behind it. A failed
-    // wait gives no answer: the host stops.
+    // The add-on's inputs are complete once its value is signaled, and every answer after this wait is ordered behind
+    // it. After a failed wait there is no answer, and the host stops.
     if (const HRESULT result = context4->Wait(fence, block->request_value); FAILED(result)) {
       fail("cannot wait for the add-on", result);
       break;
     }
-    // Without DLSS each request is answered unevaluated. A feature that failed is released with the next texture
+    // Without DLSS, answer each request without evaluating it. A failed feature is released with the next texture
     // generation, after its idle wait.
     if (block->dlss_available == 0u) {
       if (!answer()) break;
@@ -382,7 +382,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
         continue;
       }
       created_preset = block->preset;
-      // NVSDK_NGX_DLSS_Hint_Render_Preset: 0 default, then one letter per value from A (1).
+      // NVSDK_NGX_DLSS_Hint_Render_Preset: 0 for default, then one letter per value starting at A (1).
       const std::string preset_name = (block->preset == 0u ? std::string("default") : std::string(1u, static_cast<char>('A' + block->preset - 1u)));
       publish_status(std::format("DLAA preset {} (nvngx_dlss.dll {})", preset_name, loaded_version(L"nvngx_dlss.dll")));
     }
@@ -394,7 +394,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
         },
         .pInDepth = textures[static_cast<std::uint32_t>(protocol::SharedTexture::DEPTH)],
         .pInMotionVectors = textures[static_cast<std::uint32_t>(protocol::SharedTexture::MOTION_VECTORS)],
-        // Like FSR, DLSS takes the shift the jitter gave the image.
+        // Like FSR, DLSS takes the image shift caused by the jitter.
         .InJitterOffsetX = block->jitter_x,
         .InJitterOffsetY = block->jitter_y,
         .InRenderSubrectDimensions = {.Width = block->width, .Height = block->height},
@@ -407,7 +407,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
         .InExposureScale = 1.f,
     };
     ngx_result = NGX_D3D11_EVALUATE_DLSS_EXT(context, feature, parameters, &evaluate_params);
-    // Published before the answer: the add-on keeps anti-aliasing on only for a frame marked completed.
+    // Publish this before the answer. The add-on keeps anti-aliasing on only for a frame marked as completed.
     const bool evaluated = !NVSDK_NGX_FAILED(ngx_result);
     if (evaluated) {
       block->completed_frame = block->frame;
@@ -418,13 +418,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
   }
 
   if (feature != nullptr && wait_for_d3d11_idle() != S_OK) {
-    // DLSS work still runs: nothing it uses is released.
+    // DLSS work is still running, so release nothing that it uses.
     Log("DLSS's last frame did not finish; the host ends without cleanup");
     return 1;
   }
   release_shared();
   if (!fsr.WaitIdle()) {
-    // FSR work still runs: nothing it uses is released.
+    // FSR work is still running, so release nothing that it uses.
     Log("FSR's last frame did not finish; the host ends without cleanup");
     return 1;
   }

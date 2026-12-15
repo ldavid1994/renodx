@@ -1,5 +1,5 @@
-// Particle torch flame flipbook (Torch_RGB) 0x2DC140EF: flipbook texture times the particle color. Outside Vanilla the
-// texture clipped red is rebuilt before the particle color.
+// Particle torch flame flipbook (Torch_RGB) 0x2DC140EF: flipbook texture times the particle color. Outside Vanilla,
+// rebuild the texture's clipped red before applying the particle color.
 
 #include "../common.hlsli"
 

@@ -43,11 +43,11 @@
 
 namespace batmanac::upscaling {
 
-// ResolveSceneColor(rect {x1, y1, x2, y2}), __thiscall on GSceneRenderTargets, ret 4: copies the scene color surface into
-// its resolved texture. Called, not hooked.
+// ResolveSceneColor(rect {x1, y1, x2, y2}), __thiscall on GSceneRenderTargets, ret 4. Copies the scene color surface
+// into its resolved texture. The add-on calls it but does not hook it.
 using ResolveSceneColorFunction = void(__thiscall*)(void*, const std::array<std::int32_t, 4>*);
 static ResolveSceneColorFunction resolve_scene_color = nullptr;
-// DLSS guideline: 8 Halton phases times (output / render size)^2, and the jitter here is at native resolution.
+// DLSS guideline: 8 Halton phases times (output / render size)^2. The jitter here is at native resolution.
 constexpr std::uint32_t JITTER_PHASE_COUNT = 8u;
 
 static void DestroyOutputs(reshade::api::device* device) {
@@ -65,7 +65,7 @@ static void DestroyOutputs(reshade::api::device* device) {
 }
 constexpr UINT UPSCALING_UNORDERED_ACCESSES = 8u;
 
-// A shader input bound in one stage slot, referenced.
+// A shader input bound in one stage's slot (referenced).
 struct BoundShaderResource {
   std::size_t stage = 0u;
   UINT slot = 0u;
@@ -85,17 +85,17 @@ constexpr std::array<ShaderResourceStage, 6> SHADER_RESOURCE_STAGES = {{
     {.get = &ID3D11DeviceContext::CSGetShaderResources, .set = &ID3D11DeviceContext::CSSetShaderResources},
 }};
 
-// Fixed storage, collected inside engine calls, where an allocation failure must not throw.
+// Uses fixed storage because it is filled inside engine calls, where an allocation failure must not throw.
 struct BoundShaderResources {
   std::array<BoundShaderResource, SHADER_RESOURCE_STAGES.size() * D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> views = {};
   std::size_t count = 0u;
 };
-// Render thread only, kept off the stack. The Resolve composite and the particle replay each collect and rebind within
-// one call.
+// Render thread only, and static to keep it off the stack. Resolve's composite and the particle replay each collect and
+// rebind within one call.
 static BoundShaderResources scene_input_views;
 
-// Collects into found the shader inputs of every stage that view resource. Binding resource as a render target unbinds
-// them all; RebindViews puts them back once the render targets are restored.
+// Collects the shader inputs of every stage that view resource into found. Binding resource as a render target unbinds
+// them all. RebindViews restores them after the render targets are restored.
 static void CollectViewsOf(ID3D11DeviceContext* context, ID3D11Resource* resource, BoundShaderResources* found) {
   found->count = 0u;
   for (std::size_t stage = 0u; stage < SHADER_RESOURCE_STAGES.size(); ++stage) {
@@ -115,7 +115,7 @@ static void CollectViewsOf(ID3D11DeviceContext* context, ID3D11Resource* resourc
   }
 }
 
-// Binds the views CollectViewsOf found again, releases them and empties views.
+// Rebinds the views found by CollectViewsOf, releases them and clears the list.
 static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* views) {
   for (const BoundShaderResource& bound : std::span(views->views).first(views->count)) {
     (context->*SHADER_RESOURCE_STAGES[bound.stage].set)(bound.slot, 1u, &bound.view);
@@ -124,7 +124,7 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
   views->count = 0u;
 }
 
-// Upscales the scene color surface in place: the composite draws into its render target view.
+// Upscales the scene color surface in place. The composite draws into its render target view.
 [[nodiscard]] static bool Resolve(reshade::api::command_list* cmd_list, const SceneColorSurface& surface) {
   auto* device = cmd_list->get_device();
   const reshade::api::resource scene = {reinterpret_cast<std::uintptr_t>(surface.texture)};
@@ -135,18 +135,20 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
                                     static_cast<std::uint32_t>(scene_desc.texture.format), scene_desc.texture.samples));
     return false;
   }
-  // The scene depth the base passes wrote: copied at the group 3 begin in a render it cleared, else the engine depth.
+  // Scene depth written by the base passes. Use the copy made when group 3 began in a render where group 3 cleared the
+  // depth, otherwise the engine's depth.
   const bool reads_group_three_depth = (resolve_state.group_three_depth_render == resolve_state.player_render);
   ID3D11ShaderResourceView* const scene_depth_srv = (reads_group_three_depth ? resolve_state.group_three_depth_srv : ReadSceneDepthTexture().srv);
   if (scene_depth_srv == nullptr) {
     TurnOffAntiAliasing("the engine's scene depth has no texture or no shader resource view of it");
     return false;
   }
-  // Drawn once the scene is accepted: a skipped scene can be followed by the real one, with more draws in front.
+  // Draw the batched motion only after the scene is accepted. A skipped scene can be followed by the real one, with
+  // more draws in front.
   DrawBatchedMotion(reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()));
 
   resolve_state.last_attempt_frame = resolve_state.player_render;
-  // The view of this render and of the previous player render for the same view state, as InitViews left them.
+  // View of this render and of the previous player render for the same view state, as InitViews left them.
   const auto player_views = resolve_state.player_views.find(resolve_state.player_view_state);
   if (player_views == resolve_state.player_views.end() || player_views->second[0].render != resolve_state.player_render) {
     return CountSkip(Skip::NO_PLAYER_VIEW, 0u);
@@ -198,7 +200,7 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
         return false;
       }
     }
-    // The glass depth keeps the nearest pane by MIN blending its single channel.
+    // The glass depth target keeps the nearest pane by MIN blending its single channel.
     UINT glass_depth_support = 0u;
     if (const HRESULT result = native_device->CheckFormatSupport(DXGI_FORMAT_R32_FLOAT, &glass_depth_support);
         FAILED(result) || (glass_depth_support & D3D11_FORMAT_SUPPORT_BLENDABLE) == 0u) {
@@ -222,12 +224,12 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
     }
   }
 
-  // With one view per player render, a resolve at the previous player render and the view of the same view state in
-  // that render are the history of this view state.
+  // With one view per player render, this view state has a valid history only if the previous player render resolved
+  // and had a view of the same view state.
   const bool resolved_previous_render = resolve_state.last_resolve_frame + 1u == resolve_state.player_render;
   bool history_valid = has_previous_view && resolved_previous_render && !latest_view.engine_history_reset;
 #ifndef NDEBUG
-  // Upscaler history built from motion without camera motion does not hold for the full motion, nor the other way.
+  // Upscaler history accumulated without the camera's motion is not valid for the full motion, and vice versa.
   if (const bool upscaler_gets_tracked_motion = (shader_injection->custom_dlaa_debug_view == CUSTOM_DLAA_DEBUG_VIEW_UPSCALER_TRACKED_MOTION);
       upscaler_gets_tracked_motion != resolve_state.upscaler_got_tracked_motion) {
     resolve_state.upscaler_got_tracked_motion = upscaler_gets_tracked_motion;
@@ -237,7 +239,7 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
   const bool size_changed = (resolve_state.width != scene_desc.texture.width || resolve_state.height != scene_desc.texture.height);
   if (size_changed) {
     DestroyOutputs(device);
-    // write_usage: unordered_access for compute passes, render_target for draws.
+    // write_usage is unordered_access for compute passes or render_target for draws.
     auto create_targets = [&](std::span<ComputeTarget> targets, reshade::api::format format, reshade::api::resource_usage write_usage) {
       const reshade::api::resource_desc target_desc(
           scene_desc.texture.width, scene_desc.texture.height, 1u, 1u, format, 1u,
@@ -260,7 +262,7 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
       TurnOffAntiAliasing("cannot create the output textures");
       return false;
     }
-    // Half precision, as the scene alpha is; the second channel counts the frames the average holds.
+    // Half precision, matching the scene's alpha. The second channel counts the frames in the average.
     if (!create_targets(resolve_state.depth_history, reshade::api::format::r16g16_float, reshade::api::resource_usage::unordered_access)) {
       DestroyOutputs(device);
       TurnOffAntiAliasing("cannot create the depth history textures");
@@ -272,7 +274,7 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
       TurnOffAntiAliasing("cannot create the color history textures");
       return false;
     }
-    // In the swap chain encoding, copied over the finished frame at present.
+    // Uses the swap chain's encoding. Copied over the finished frame at present.
     if (!create_targets(std::span(resolve_state.outputs).subspan(1u, 1u), reshade::api::format::r10g10b10a2_unorm, reshade::api::resource_usage::unordered_access)) {
       DestroyOutputs(device);
       TurnOffAntiAliasing("cannot create the debug view texture");
@@ -296,9 +298,9 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
     }
     return result;
   };
-  // The shader rebuilds each pixel as a camera-relative point of the current view and maps it with inverse(view) *
-  // previous view * previous projection (unjittered, in double): only the camera relative motion enters the float math,
-  // so distant surfaces keep precise motion.
+  // The shader reconstructs each pixel as a camera-relative point in the current view, then transforms it by
+  // inverse(view) * previous view * previous projection (unjittered, computed in double). Only the camera's relative
+  // motion enters the float math, so distant surfaces keep precise motion.
   const Matrix4d previous_view_projection = multiply(previous_view.view_matrix.m, previous_view.projection_matrix.m);
   const std::array<float, 16> current_projection = current_view.projection_matrix.m;
   resolve_state.previous_view = current_view;
@@ -318,7 +320,8 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
           pivot = row;
         }
       }
-      // The engine inverts the view-projection of this view itself: its view matrix is a rigid transform.
+      // The engine inverts this view's view-projection itself, since its view matrix is a rigid transform. The matrix
+      // is therefore never singular.
       assert(std::abs(work[pivot * 4 + column]) >= 1e-12);
       for (int k = 0; k < 4; ++k) {
         std::swap(work[column * 4 + k], work[pivot * 4 + k]);
@@ -340,14 +343,14 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
     }
   }
   const Matrix4d view_to_previous = multiply(inverse_current, previous_view_projection);
-  // 1/P[0][0], 1/P[1][1], 1 - P[2][2], 1/P[3][2]: with device depth d, the view point of a pixel is
-  // (ndc.x / P[0][0], ndc.y / P[1][1], 1, (d - P[2][2]) / P[3][2]) up to scale.
+  // 1/P[0][0], 1/P[1][1], 1 - P[2][2], 1/P[3][2]. With device depth d, a pixel's view-space point up to scale is:
+  // (ndc.x / P[0][0], ndc.y / P[1][1], 1, (d - P[2][2]) / P[3][2])
   const std::array<float, 4> projection_terms = {
       1.f / current_projection[0], 1.f / current_projection[5], 1.f - current_projection[10], 1.f / current_projection[14]};
 
   UpscalingConstants constants = {
       .projection_terms = projection_terms,
-      // The mask exists once a skinned draw was marked; it is cleared after every present.
+      // The mask exists once a skinned draw was marked. It is cleared after every present.
       .character_mask_valid = (resolve_state.character_mask_srv != nullptr ? 1.f : 0.f),
       .jitter_pixels = current_view.jitter_pixels,
       .depth_history_valid = (history_valid ? 1.f : 0.f),
@@ -364,7 +367,7 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
   if (!StartHost(context, scene_desc.texture.width, scene_desc.texture.height)) return false;
   constants.fsr_masks = (host_link.upscaler == static_cast<float>(Upscaler::FSR) ? 1.f : 0.f);
 
-  // The dispatches run inside an engine call: save the compute bindings they overwrite and put them back.
+  // The dispatches run inside an engine call, so save and restore the compute bindings they overwrite.
   ID3D11ComputeShader* saved_shader = nullptr;
   context->CSGetShader(&saved_shader, nullptr, nullptr);
   std::array<ID3D11ShaderResourceView*, UPSCALING_SHADER_RESOURCES> saved_srvs = {};
@@ -383,14 +386,14 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
   const ComputeTarget& color_history_input = resolve_state.color_history[resolve_state.history_index ^ 1u];
   const ComputeTarget& color_history_output = resolve_state.color_history[resolve_state.history_index];
   auto native_view = [](IUnknown* view) { return reshade::api::resource_view{reinterpret_cast<std::uintptr_t>(view)}; };
-  // Soft particles waiting for their replay read the scene they draw into: the composite also writes their copy.
+  // Held-back soft particles read the scene they draw into, so the composite also writes a copy for them.
   const bool writes_particle_snapshot = (particle_recorder.count != 0u);
 
   const bool resolved = RunUpscaler(
       current_view, history_valid,
       [&]() {
-        // The engine still has the scene bound as a render target here, and D3D11 binds no input view of a bound output:
-        // its targets are released for the dispatch and put back after.
+        // The engine still has the scene bound as a render target here, and D3D11 cannot bind an input view of a bound
+        // output. Unbind the render targets for the dispatch and restore them afterwards.
         std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> saved_render_targets = {};
         ID3D11DepthStencilView* saved_depth_view = nullptr;
         context->OMGetRenderTargets(static_cast<UINT>(saved_render_targets.size()), saved_render_targets.data(), &saved_depth_view);
@@ -415,7 +418,7 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
         cmd_list->push_constants(reshade::api::shader_stage::compute, resolve_state.layout, 3u, 0u,
                                  sizeof(ShaderInjectData) / sizeof(std::uint32_t), shader_injection);
         cmd_list->dispatch((resolve_state.width + 7u) / 8u, (resolve_state.height + 7u) / 8u, 1u);
-        // The host reads and writes the shared textures: they must not stay bound here.
+        // The host reads and writes the shared textures, so they must not stay bound here.
         const std::array<ID3D11ShaderResourceView*, UPSCALING_SHADER_RESOURCES> no_shader_resources = {};
         const std::array<ID3D11UnorderedAccessView*, UPSCALING_UNORDERED_ACCESSES> no_unordered_accesses = {};
         context->CSSetShaderResources(0u, static_cast<UINT>(no_shader_resources.size()), no_shader_resources.data());
@@ -432,8 +435,8 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
       },
       [&]() {
         ID3D11ShaderResourceView* const composite_input = MotionBlurredOutput(cmd_list, constants, history_valid);
-        // The engine state is saved and put back. Binding the scene as a render target unbinds it wherever it is bound
-        // as an input, so the render targets are put back before the shader inputs.
+        // Save and restore the engine's state. Binding the scene as a render target unbinds it everywhere it is bound
+        // as an input, so restore the render targets before the shader inputs.
         std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> saved_render_targets = {};
         ID3D11DepthStencilView* saved_depth_view = nullptr;
         context->OMGetRenderTargets(static_cast<UINT>(saved_render_targets.size()), saved_render_targets.data(), &saved_depth_view);
@@ -460,7 +463,7 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
         context->GSGetShader(&saved_geometry_shader, nullptr, nullptr);
         ID3D11PixelShader* saved_pixel_shader = nullptr;
         context->PSGetShader(&saved_pixel_shader, nullptr, nullptr);
-        // The slots the composite binds; every other view of the scene is rebound after the draw.
+        // Save the slots used by the composite. Every other view of the scene is rebound after the draw.
         std::array<ID3D11ShaderResourceView*, 3> saved_pixel_resources = {};
         context->PSGetShaderResources(0u, static_cast<UINT>(saved_pixel_resources.size()), saved_pixel_resources.data());
         ID3D11Buffer* saved_pixel_constants_b0 = nullptr;
@@ -544,7 +547,8 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
       saved->Release();
     }
   }
-  // A failed exchange was logged where it failed; otherwise DLSS could not evaluate the frame and FSR takes over.
+  // A failed exchange was already logged where it failed. Otherwise DLSS could not evaluate the frame, so switch to
+  // FSR.
   if (!resolved) {
     if (!host_link.failed) {
       CountSkip(Skip::NO_UPSCALER_FRAME, 0u);
@@ -561,25 +565,26 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
   return true;
 }
 
-// Where a player render enters the upscaler. When a view holds a group-1, lighting-only-0 effect (x-ray and filter
-// views), the group 1 World MaterialEffects runner call replays the held-back draws without upscaling, so that those
-// effects and depth priority group 2 draw into the jittered scene against group 1 jittered depth; the upscale follows
-// at the entry of the group 3 begin if group 3 begins, before it clears the depth. The group-6 call upscales any render
-// without an attempt by then.
+// Where a player render runs the upscaler.
+// - Group 1 effects: when a view has a group-1, lighting-only-0 effect (x-ray and filter views), group 1's World
+//   MaterialEffects runner call replays the held-back draws without upscaling. Those effects and depth priority group 2
+//   then draw into the jittered scene against group 1's jittered depth.
+// - Group 3 begin: such a render upscales here if group 3 begins, before it clears the depth.
+// - Group 6 call: upscales any render that has not attempted an upscale yet.
 enum class UpscalePlace : std::uint8_t {
   GROUP_ONE_EFFECTS,
   GROUP_THREE_BEGIN,
   GROUP6
 };
 
-// At the entry of a post-process runner call or of the group 3 begin in a player render (renderer: the scene renderer):
-// upscales the scene color surface (not at the group 1 effect call), replays the held-back draws into it, and has the
-// engine copy it into its resolved texture, which the effects and post passes read, as the player Render does before
-// its group-6 call; with nothing to replay, the copy follows only an upscale. One upscale attempt per render: an entry
-// after it finds nothing held back.
+// Runs at the start of a post-process runner call or of group 3 in a player render (renderer is the scene renderer).
+// Upscales the scene color surface (except at group 1's effect call) and replays the held-back draws into it. Then has
+// the engine copy the surface into its resolved texture, as the player Render does before its group-6 call, because the
+// effects and post passes read that texture. With nothing to replay, the copy runs only after an upscale.
+// Each render makes one upscale attempt. Later calls find no held-back draws.
 static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
   reshade::api::command_queue* queue = game_queue.load();
-  // ReShade fires init_command_queue for the immediate context right after the device init_device.
+  // ReShade fires init_command_queue for the immediate context right after the device's init_device.
   assert(queue != nullptr);
   reshade::api::command_list* cmd_list = queue->get_immediate_command_list();
   const SceneColorSurface surface = ReadSceneColorSurface();
@@ -587,9 +592,10 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
     const std::array<std::int32_t, 4> rect = {0, 0, EngineField<std::int32_t>(renderer, RENDERER_FAMILY_SIZE_X_FIELD), EngineField<std::int32_t>(renderer, RENDERER_FAMILY_SIZE_Y_FIELD)};
     resolve_scene_color(reinterpret_cast<void*>(game_image + SCENE_TARGETS_OFFSET), &rect);
   };
-  // With MSAA on, the upscaler would run without the moving object motion, on top of the MSAA cost. Read at every
-  // player render, so that the settings show it before anti-aliasing is turned on; this read also gates the upscale,
-  // which a setting write that parsed before the hold could have turned back on.
+  // With MSAA on, the upscaler would run without per-object motion and add to MSAA's cost. Check at every player render
+  // so the settings show it before anti-aliasing is turned on.
+  // This check also gates the upscale, because a setting write that was parsed before anti-aliasing was held off could
+  // have turned it back on.
   D3D11_TEXTURE2D_DESC scene_desc = {};
   surface.texture->GetDesc(&scene_desc);
   const bool multisampled = (scene_desc.SampleDesc.Count != 1u);
@@ -603,7 +609,7 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
       resolved = Resolve(cmd_list, surface);
     }
   }
-  // The twins end with the upscale attempt.
+  // Restore the game's samplers once the upscale has been attempted.
   if (!BindsBiasedSamplers()) {
     RestoreGameSamplers(reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()));
   }
@@ -614,11 +620,12 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
     return;
   }
 
-  // Replays the held-back particle draws into the scene, then restores the engine state. Soft particles read the
-  // upscaler composite (same scene, whether or not a debug view was shown; the group 1 alpha when it was copied at the
-  // group 2 begin, the accumulated alpha otherwise) in place of either scene texture. Without a composite this frame
-  // (before the upscale at the group 1 effect call, or after a failed upscale) they keep the resolved texture and read
-  // nothing in place of the surface.
+  // Replays the held-back particle draws into the scene, then restores the engine's state.
+  // Soft particles read the upscaler's composite in place of either scene texture. It is the same scene whether or not
+  // a debug view was shown. Its alpha is group 1's when that was copied as group 2 began, otherwise the accumulated
+  // alpha.
+  // Without a composite this frame (before the upscale at group 1's effect call, or after a failed upscale), they keep
+  // the resolved texture, and nothing replaces the surface.
   ID3D11ShaderResourceView* composite_copy = nullptr;
   if (resolve_state.composite_output_frame == resolve_state.player_render) {
     composite_copy = reinterpret_cast<ID3D11ShaderResourceView*>(resolve_state.outputs[0].srv.handle);
@@ -677,7 +684,7 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
   context->OMGetDepthStencilState(&saved_depth_state, &saved_stencil_ref);
 
   CollectViewsOf(context, surface.texture, &scene_input_views);
-  // While BindsBiasedSamplers() holds (before the upscale, LOD bias on), the replayed draws get the twins of their
+  // While BindsBiasedSamplers() is true (before the upscale, LOD bias on), replayed draws use the twins of their
   // recorded game samplers at the slots that held twins when recorded.
   const bool binds_biased_samplers = BindsBiasedSamplers();
   const bool group_one_copied = (resolve_state.group_one_copy_render == resolve_state.player_render);
@@ -688,7 +695,7 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
   context->DSSetShader(nullptr, nullptr, 0u);
   for (std::size_t i = 0u; i < particle_recorder.count; ++i) {
     RecordedDraw& draw = particle_recorder.draws[i];
-    // An engine lock that wrote one of its buffers since the draw leaves it without the bytes it drew.
+    // If an engine lock wrote one of the draw's buffers since it was recorded, the bytes it drew are gone.
     bool written_since = false;
     for (std::size_t buffer_slot = 0u; buffer_slot < draw.buffer_versions.size(); ++buffer_slot) {
       if (!draw.buffer_versions[buffer_slot].has_value()) continue;
@@ -704,7 +711,7 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
       CountSkip(Skip::PARTICLE_WRITTEN_BEFORE_REPLAY, draw.pixel_shader_hash);
       continue;
     }
-    // The CPU values, held in the slot buffers since the draw.
+    // CPU values stored in the slot's own buffers at the draw.
     std::array<std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>, RECORDED_CONSTANT_STAGES> stage_constants = {};
     for (std::size_t stage = 0u; stage < RECORDED_CONSTANT_STAGES; ++stage) {
       for (std::size_t slot = 0u; slot < VERTEX_CONSTANT_SLOTS; ++slot) {
@@ -717,12 +724,12 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
     std::array<UINT, RECORDED_VERTEX_BUFFER_SLOTS> offsets = draw.offsets;
     DrawArguments arguments = draw.arguments;
     if (draw.draws_cpu_vertices) {
-      // The CPU vertices start the upload at byte 0, in place of the ring buffer and its offset at slot 0.
+      // The CPU vertices start at byte 0 of the upload, which replaces the ring buffer and its offset at slot 0.
       vertex_buffers[0] = draw.cpu_vertex_upload;
       offsets[0] = 0u;
       arguments.first = 0u;
     }
-    // A draw that tested against the engine depth texture tests against the group 1 copy of it.
+    // A draw that depth-tested against the engine's depth texture uses group 1's copy of it.
     ID3D11DepthStencilView* depth_view = draw.depth_view;
     if (group_one_copied && depth_view != nullptr) {
       ID3D11Resource* depth_resource = nullptr;
@@ -761,7 +768,7 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
         view = composite_copy;
       }
     }
-    // Render target first: binding the scene as a target unbinds it from the pixel shader inputs.
+    // Bind the render target first. Binding the scene as a target unbinds it from the pixel shader inputs.
     context->OMSetRenderTargets(1u, &surface.rtv, depth_view);
     context->OMSetBlendState(draw.blend_state, draw.blend_factor.data(), draw.sample_mask);
     context->OMSetDepthStencilState(draw.depth_state, draw.stencil_ref);
@@ -777,7 +784,7 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
     context->PSSetShaderResources(0u, RECORDED_RESOURCE_SLOTS, pixel_resources.data());
     if (binds_biased_samplers && draw.twinned_sampler_slots != 0u) {
       std::array<ID3D11SamplerState*, RECORDED_SAMPLER_SLOTS> pixel_samplers = draw.pixel_samplers;
-      // Referenced while bound: the map can drop a twin once the lock is released.
+      // Hold a reference while bound, because the map can drop a twin once the lock is released.
       {
         const std::shared_lock lock(biased_samplers.mutex);
         for (std::size_t slot = 0u; slot < pixel_samplers.size(); ++slot) {
@@ -814,7 +821,7 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
   }
   ClearRecordedDraws(false);
 
-  // Render targets first again, so the restored pixel shader inputs (the scene) stay bound.
+  // Restore the render targets first again, so the restored pixel shader inputs (the scene) stay bound.
   context->OMSetRenderTargets(static_cast<UINT>(saved_render_targets.size()), saved_render_targets.data(), saved_depth_view);
   context->OMSetBlendState(saved_blend_state, saved_blend_factor.data(), saved_sample_mask);
   context->OMSetDepthStencilState(saved_depth_state, saved_stencil_ref);
@@ -873,9 +880,9 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
   copy_to_resolved_texture();
 }
 
-// Uploads of a destroyed constant buffer, the replay copy of a destroyed vertex buffer and the records listed under a
-// destroyed index buffer are erased with it: a new buffer at its address starts without values or a last frame. Render
-// thread only.
+// Erases the uploads of destroyed constant buffers, the replay copies of destroyed vertex buffers and the records
+// listed under destroyed index buffers. A new buffer at the same address then starts without values or a last frame.
+// Render thread only.
 static void ForgetDestroyedBuffers() {
   if (!destroyed_buffers.pending.load(std::memory_order_acquire)) return;
   const std::unique_lock lock(destroyed_buffers.mutex);

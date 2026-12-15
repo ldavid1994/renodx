@@ -4,8 +4,8 @@
 #include "./shared.h"
 #include "./prism.hlsl"
 
-// Prism formation matrices from Jon's Prism Primary Tool: BT.709 reference, D65, red / green / blue reach 0.87 / 0.835 /
-// 0.9025 and hue offsets 2.85 / -2.85 / -2.2 degrees.
+// Prism formation matrices from Jon's Prism Primary Tool: BT.709 reference, D65, red / green / blue reach 0.87 / 0.835
+// / 0.9025 and hue offsets 2.85 / -2.85 / -2.2 degrees.
 static const float3x3 PRISM_INSET = {
   0.837994375f, 0.121985708f, 0.040019924f,
   0.053515674f, 0.840078424f, 0.106405900f,
@@ -22,9 +22,10 @@ static const float3x3 PRISM_OUTSET = {
   -0.031037839f, -0.078318328f, 1.109356184f
 };
 
-// Emissive flame sheets author their cool (edge) color above SDR white but their hot (core) color at it, darkening the
-// core once nothing clips. Outside Vanilla a dimmer hot color is raised, hue kept, by the cool color luminance above
-// white; cool colors at or below white keep the game colors.
+// Emissive flame sheets have their cool (edge) color above SDR white but their hot (core) color at it, so the core
+// looks darker once nothing clips.
+// Outside Vanilla, scale a dimmer hot color by the cool color's luminance above white, keeping its hue. When the cool
+// color is at or below white, both colors are unchanged.
 float3 MatchHotLuminance(float3 cool_color, float3 hot_color) {
   if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) return hot_color;
   const float cool_luminance = renodx::color::y::from::BT709(cool_color);
@@ -34,8 +35,8 @@ float3 MatchHotLuminance(float3 cool_color, float3 hot_color) {
   return hot_color * (target_luminance / hot_luminance);
 }
 
-// Green / red (linear) of each flipbook fire texture just below its red ceiling; the torch and Exp-test4_16 values are
-// softened so stacked torch layers keep their color and the explosion stays orange instead of salmon.
+// Green / red ratio (linear) of each flipbook fire texture just below its red ceiling. The torch and Exp-test4_16
+// values are reduced, so that stacked torch layers keep their color and the explosion stays orange instead of salmon.
 static const float EXPLOSION_GREEN_RATIO = 0.25f;      // Exp-test4_16 explosion
 static const float EXPLOSION_SET_GREEN_RATIO = 0.22f;   // Exp-test, Exp-test4, museum and theatre explosions
 static const float FLAMES_GREEN_RATIO = 0.4f;           // Flames_Upright, Low_Flames
@@ -43,8 +44,9 @@ static const float EXPLOSION_ANIM_GREEN_RATIO = 0.36f;  // fx_Explosion2Big
 static const float TORCH_GREEN_RATIO = 0.2f;            // Torch_RGB
 static const float FIRE_GREEN_RATIO = 0.3f;             // Flaming_Torch_RGB, Low_Flames
 
-// 8-bit flipbook fire textures store red at 1 over their bright body while green keeps rising. Outside Vanilla, red
-// there is rebuilt from green at the texture green / red ratio below 1; texels with blue (white, gray) keep theirs.
+// 8-bit flipbook fire textures store red at 1 across their bright body while green keeps rising. Outside Vanilla,
+// rebuild red there from green, using the texture's green / red ratio measured below 1. Texels with blue (white, gray)
+// are unchanged.
 float3 RebuildClippedRed(float3 texel, float green_ratio) {
   if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) return texel;
   const float flame = smoothstep(0.9f, 1.f, texel.r) * (1.f - smoothstep(0.1f, 0.3f, texel.b));
@@ -52,23 +54,23 @@ float3 RebuildClippedRed(float3 texel, float green_ratio) {
   return texel;
 }
 
-// A green-heavy particle color over a yellow fire texture, which the vanilla clip turned yellow once its layers summed
-// past white. Outside Vanilla the color takes the hue it has with green no higher than red (OKLab hue).
+// Corrects a green-heavy particle color over a yellow fire texture. The original clip turned it yellow once its layers
+// summed past white. Outside Vanilla, use the hue that the color has with green limited to red (OKLab hue).
 float3 YellowFireHue(float3 color) {
   if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) return color;
   color = max(0.f, color);
   return renodx::color::correct::HueOKLab(color, float3(color.r, min(color.g, color.r), color.b));
 }
 
-// Glows and reflections clamp their color at 1 though their inputs go far above it: the clamp at 1 applies in Vanilla
-// only.
+// Glows and reflections clamp their color at 1 although their inputs go far above it. Apply that clamp only in Vanilla.
 float3 ClampGlow(float3 color) {
   if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) return saturate(color);
   return max(0.f, color);
 }
 
-// Renders encoded pass output: decoded as sRGB, as Vanilla does; Gamma Correction then shows it as a 2.2 display would.
-// Prism tone maps and grades it; None applies Exposure only. The passes apply the Vanilla clip at white themselves.
+// Renders a pass's encoded output. Decode it as sRGB like Vanilla, then apply Gamma Correction to show it as a 2.2
+// display would. Prism tone maps and grades it, and None applies only Exposure. The passes themselves apply Vanilla's
+// clip at white.
 float3 RenderEncoded(float3 encoded) {
   float3 color = renodx::color::srgb::DecodeSafe(encoded);
   [branch]
@@ -102,8 +104,8 @@ float3 RenderEncoded(float3 encoded) {
   return renodx::draw::RenderIntermediatePass(color);
 }
 
-// Shader garbage: a channel far below 0 or infinite. Materials can write small negatives that the DOF lerp needs;
-// garbage goes far beyond them.
+// Detects garbage shader output: a channel far below 0, or infinite. Materials can write small negatives that the DOF
+// lerp needs, and garbage values are far below those.
 bool IsGarbageColor(float3 color) {
   return any(color < -0.5f) || any(isinf(color));
 }

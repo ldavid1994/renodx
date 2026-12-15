@@ -1,7 +1,8 @@
-// The upscaler output with the accumulated scene alpha (1 - device depth, read by the later passes), drawn over the
-// scene. The second target, bound only while held-back particles wait for their replay, keeps a copy for soft
-// particles, which read the scene they draw into. When the depth priority group 1 scene was copied before groups 2-3
-// overwrote its alpha, that copy takes the group 1 alpha.
+// Draws the upscaler's output over the scene, with the accumulated scene alpha (1 - device depth, read by the later
+// passes).
+// The second target is bound only while held-back particles wait for their replay. It stores a copy for soft particles,
+// which read the scene they draw into. If depth priority group 1's scene was copied before groups 2-3 overwrote its
+// alpha, that copy uses group 1's alpha.
 
 Texture2D<float4> upscaler_output_texture : register(t0);
 Texture2D<float> accumulated_alpha_texture : register(t1);

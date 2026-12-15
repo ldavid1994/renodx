@@ -1,21 +1,25 @@
-// What the motion blur passes read of the upscaler inputs: the blur half-vector and view distance of each pixel.
+// Derives what the motion blur passes need from the upscaler's inputs: each pixel's blur half-vector and view distance.
 
 #include "../shaders/upscaling_common.hlsli"
 
-// The motion handed to the upscaler: pixels from the current position to the previous one, x right, y down.
+// The motion passed to the upscaler, in pixels from this frame's position to the previous frame's (x right, y down).
 Texture2D<float2> motion_vector_texture : register(t1);
-// The depth handed to the upscaler: device depth / P[2][2], 1 at infinity; the depth the motion was computed at.
+// The depth passed to the upscaler, as device depth / P[2][2] (1 at infinity). Each pixel's motion was computed at this
+// depth.
 Texture2D<float> upscaler_depth_texture : register(t2);
 
-// The blur half-vector in pixels: the motion over half the shutter of a 30 fps frame, at most the tile size long.
-// Object Only keeps the on-screen motion direction and shortens it to the motion left without camera motion at the same
-// depth (the camera term rounded to half as the motion texture stores it): a static surface and a character the camera
-// follows both stay sharp. A remainder under a quarter pixel is that rounding.
+// Returns the blur half-vector in pixels. It is the motion over half the shutter of a 30 fps frame, limited to the tile
+// size.
+// Object Only keeps the direction of the on-screen motion and shortens it to the length of the motion left after
+// removing the camera's motion at the same depth. Static surfaces and a character that the camera follows both stay
+// sharp.
+// The camera term is rounded to half, as stored in the motion texture. A remainder under a quarter pixel is only that
+// rounding.
 float2 BlurHalfVector(int2 pixel, float2 screen_size) {
   float2 motion = motion_vector_texture.Load(int3(pixel, 0));
   if (CUSTOM_MOTION_BLUR == CUSTOM_MOTION_BLUR_OBJECT_ONLY) {
     const float infinite_depth = 1.f - projection_terms.z;
-    // The same expression as the upscaler input pass, for the same rounding.
+    // Use the same expression as the upscaler's input pass to get the same rounding.
     const float2 uv = (float2(pixel) + 0.5f) / screen_size;
     const float2 unjittered_uv = uv - jitter_pixels / screen_size;
     const float device_depth = upscaler_depth_texture.Load(int3(pixel, 0)) * infinite_depth;
@@ -38,8 +42,8 @@ float2 BlurHalfVector(int2 pixel, float2 screen_size) {
   return half_vector;
 }
 
-// The view distance of a depth handed to the upscaler; the sky (1) and anything nearer than a millionth of the inverse
-// distance stay at a million units.
+// Returns the view distance of a depth passed to the upscaler. The inverse distance is clamped to at least one
+// millionth, so the sky (1) and anything farther are at a million units.
 float ViewDistance(float upscaler_depth) {
   const float infinite_depth = 1.f - projection_terms.z;
   return 1.f / max((upscaler_depth * infinite_depth - infinite_depth) * projection_terms.w, 1e-6f);

@@ -14,7 +14,7 @@
 #include <span>
 #include <vector>
 
-// Reading game shader bytecode: DXBC containers, program instructions and operands.
+// Reads the game's shader bytecode: DXBC containers and their programs' instructions and operands.
 namespace batmanac::upscaling::dxbc {
 
 constexpr std::uint32_t DXBC_MAGIC = 0x43425844u;
@@ -80,12 +80,12 @@ constexpr std::uint32_t USUBB_OPCODE = 133u;
 constexpr std::uint32_t SWAPC_OPCODE = 142u;
 constexpr std::uint32_t FIRST_UAV_DECLARATION_OPCODE = 156u;
 constexpr std::uint32_t LAST_UAV_DECLARATION_OPCODE = 160u;
-// SV_Position system value, in a signature element or a system-value declaration.
+// The SV_Position system value in a signature element or a system-value declaration.
 constexpr std::uint32_t POSITION_VALUE = 1u;
-// The registers of one interface between shader stages.
+// Number of registers in one interface between shader stages.
 constexpr std::uint32_t INTERFACE_REGISTERS = 32u;
 
-// A container chunk with its header (fourcc, size in bytes); empty when there is none.
+// Returns a container's chunk with its header (fourcc, size in bytes), or an empty span when there is none.
 inline std::span<const std::uint32_t> FindChunk(std::span<const std::uint32_t> container, std::uint32_t fourcc) {
   if (container.size() <= 8u || container[0] != DXBC_MAGIC) return {};
   for (std::uint32_t chunk = 0u; chunk < container[7] && 8u + chunk < container.size(); ++chunk) {
@@ -98,14 +98,14 @@ inline std::span<const std::uint32_t> FindChunk(std::span<const std::uint32_t> c
   return {};
 }
 
-// The container program chunk (SHEX, or SHDR for shader model 4); empty when there is none.
+// Returns the container's program chunk (SHEX, or SHDR for shader model 4), or an empty span when there is none.
 inline std::span<const std::uint32_t> FindProgram(std::span<const std::uint32_t> container) {
   const std::span<const std::uint32_t> program = FindChunk(container, SHEX_FOURCC);
   return (program.empty() ? FindChunk(container, SHDR_FOURCC) : program);
 }
 
-// Visits the instructions of a program chunk (index of the opcode token in the chunk, opcode, length in tokens) while
-// visit returns true. The chunk header is followed by the program version and its length in tokens.
+// Visits a program chunk's instructions (index of the opcode token in the chunk, opcode, length in tokens) while visit
+// returns true. The chunk header is followed by the program's version and its length in tokens.
 template <typename Visit>
 void ForEachInstruction(std::span<const std::uint32_t> program, const Visit& visit) {
   if (program.size() < 4u) return;
@@ -121,7 +121,7 @@ void ForEachInstruction(std::span<const std::uint32_t> program, const Visit& vis
   }
 }
 
-// The first token after a token and its extended tokens.
+// Returns the position of the first token after a token and its extended tokens.
 inline std::size_t SkipExtended(std::span<const std::uint32_t> code, std::size_t t) {
   while ((code[t] >> 31u) != 0u) {
     ++t;
@@ -133,9 +133,10 @@ inline std::uint32_t OperandType(std::span<const std::uint32_t> code, std::size_
   return (code[position] >> 12u) & 0xFFu;
 }
 
-// Walks the operand at position: its token and extended tokens, its indices (a relative index is an operand, walked
-// first) and its immediate values. visit(operand position, index, position of the index immediate part or SIZE_MAX)
-// sees each index of this operand and of the operands in its relative indices; returns the operand length in tokens.
+// Walks the operand at position: its token and extended tokens, its indices and its immediate values. A relative index
+// is itself an operand and is walked first. Returns the operand's length in tokens.
+// visit(operand position, index, position of the index's immediate part or SIZE_MAX) is called for each index of this
+// operand and of the operands in its relative indices.
 template <typename Visit>
 std::size_t WalkOperand(std::span<const std::uint32_t> code, std::size_t position, const Visit& visit) {
   const std::uint32_t token = code[position];
@@ -162,8 +163,8 @@ std::size_t WalkOperand(std::span<const std::uint32_t> code, std::size_t positio
 }
 
 
-// A container of the given chunks in order. The runtime checks its checksum: the MD5 block function over everything
-// after the checksum, with the length in bits at the start of the last block and (bits >> 2) | 1 at its end.
+// Builds a container from the given chunks in order. The runtime validates its checksum, which is MD5's block function
+// over everything after the checksum. The last block starts with the length in bits and ends with (bits >> 2) | 1.
 inline std::vector<std::uint8_t> BuildContainer(const std::vector<std::span<const std::uint32_t>>& chunks) {
   std::vector<std::uint32_t> container = {dxbc::DXBC_MAGIC, 0u, 0u, 0u, 0u, 1u, 0u, static_cast<std::uint32_t>(chunks.size())};
   std::size_t chunk_offset = container.size() + chunks.size();
@@ -247,8 +248,9 @@ inline std::vector<std::uint8_t> BuildContainer(const std::vector<std::span<cons
   const auto* bytes = reinterpret_cast<const std::uint8_t*>(container.data());
   return std::vector<std::uint8_t>(bytes, bytes + container.size() * sizeof(std::uint32_t));
 }
-// An add-on pixel shader that reads SV_Position from v0, with the input signature element, the declaration and the
-// reads moved to the register the last game vertex processing stage writes SV_Position to.
+// Returns an add-on pixel shader that reads SV_Position from v0, changed to read it from the register where the game's
+// last vertex processing stage writes SV_Position. The input signature element, the declaration and all reads are
+// moved.
 inline std::vector<std::uint8_t> MovePositionInput(std::span<const std::uint8_t> code, std::uint32_t position_register) {
   std::vector<std::uint32_t> tokens(code.size() / sizeof(std::uint32_t));
   std::memcpy(tokens.data(), code.data(), tokens.size() * sizeof(std::uint32_t));
@@ -268,7 +270,7 @@ inline std::vector<std::uint8_t> MovePositionInput(std::span<const std::uint8_t>
           tokens[program_start + immediate] = position_register;
         }
       });
-      // The only operand of a declaration is its first; the rest are values.
+      // A declaration has only one operand, the first. The remaining tokens are values.
       if (opcode == DCL_INPUT_PS_SIV_OPCODE) break;
     }
     return true;

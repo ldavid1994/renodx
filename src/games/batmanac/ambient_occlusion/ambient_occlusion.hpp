@@ -32,32 +32,34 @@
 
 namespace batmanac::upscaling {
 
-// Sampling sphere of both techniques, in world units.
+// Sampling radius of both techniques, in world units.
 constexpr float AMBIENT_OCCLUSION_RADIUS = 75.f;
-// CORTAOParameters.h defaults.
+// CORTAOParameters.h's defaults.
 constexpr float CORTAO_MAX_SCREEN_RADIUS_HEIGHT_RATIO = 0.2f;
 constexpr float CORTAO_MIP_BIAS = -4.f;
 constexpr float CORTAO_MAX_SLOPE_COMPENSATION = 4.f;
 constexpr float CORTAO_BACKFACE_THRESHOLD = 0.5f;
 constexpr float CORTAO_FILTER_DEPTH_SENSITIVITY = 512.f;
 constexpr float CORTAO_FILTER_NORMAL_SENSITIVITY = 128.f;
-// The prepass writes at most this many mips of the packed buffer.
+// Maximum number of mips of the packed buffer that the prepass writes.
 constexpr UINT CORTAO_MAX_MIPS = 8u;
-// GT-VBAO: the bitmask thickness behind each sample in world units, and the XeGTAO constants its passes read from the
-// constant buffer (the XeGTAO.h defaults; the radius multiplier and sample distribution power are compiled in, and the
-// bitmask applies no final power). The depth-mip offset is the XeGTAO default of 3.3 plus 1: samples read a coarser mip
-// only past twice the distance, as an averaged mip depth at a full-resolution sample sets sectors on flat surfaces.
+// GT-VBAO's bitmask thickness behind each sample, in world units, and the XeGTAO constants that its passes read from
+// the constant buffer (XeGTAO.h's defaults). The radius multiplier and sample distribution power are compiled in, and
+// the bitmask applies no final power.
+// The depth-mip offset is XeGTAO's default of 3.3 plus 1, so samples read a coarser mip only beyond twice the distance.
+// A mip's averaged depth at a full-resolution sample would otherwise set sectors on flat surfaces.
 constexpr float GTVBAO_THICKNESS = 60.f;
 constexpr float GTVBAO_FALLOFF_RANGE = 0.615f;
 constexpr float GTVBAO_DEPTH_MIP_SAMPLING_OFFSET = 4.3f;
 constexpr float GTVBAO_DENOISE_BLUR_BETA = 1.2f;
-// XeGTAO view-depth pyramid (XE_GTAO_DEPTH_MIP_LEVELS).
+// XeGTAO's view-depth pyramid (XE_GTAO_DEPTH_MIP_LEVELS).
 constexpr UINT GTVBAO_DEPTH_MIPS = 5u;
-// The compute output slots the passes bind, saved and put back around them.
+// Compute UAV slots that the passes bind. They are saved and restored around them.
 constexpr UINT AMBIENT_OCCLUSION_UAV_SLOTS = 8u;
 static_assert(AMBIENT_OCCLUSION_UAV_SLOTS >= CORTAO_MAX_MIPS && AMBIENT_OCCLUSION_UAV_SLOTS >= GTVBAO_DEPTH_MIPS);
 
-// Pass constant buffers as the shaders declare them: CORTAO parameter structs, then the normal-from-depth terms.
+// The passes' constant buffers in the layout the shaders declare: CORTAO's parameter structs, then the
+// normal-from-depth terms.
 struct CortaoPrepassConstants {
   std::uint32_t packed_resolution = 0u;
   float depth_scale = 0.f;
@@ -80,7 +82,7 @@ struct CortaoMainConstants {
   float backface_threshold = 0.f;
   float backface_boost = 0.f;
   std::array<std::uint32_t, 3> padding = {};
-  // The prepass depth scale and offset; the shader reads two floats of the row.
+  // The prepass's depth scale and offset. The shader reads two floats of the row.
   std::array<float, 4> depth_terms = {};
 };
 struct CortaoFilterConstants {
@@ -90,8 +92,8 @@ struct CortaoFilterConstants {
   std::uint32_t padding = 0u;
 };
 static_assert(sizeof(CortaoPrepassConstants) == 48u && sizeof(CortaoMainConstants) == 96u && sizeof(CortaoFilterConstants) == 16u);
-// GT-VBAO constant buffer: XeGTAO GTAOConstants, then scene depth linearization for the normal from depth, and bitmask
-// thickness.
+// GT-VBAO's constant buffer: XeGTAO's GTAOConstants, then the scene depth's linearization for the normal from depth,
+// and the bitmask's thickness.
 struct GtvbaoConstants {
   std::array<std::int32_t, 2> viewport_size = {};
   std::array<float, 2> viewport_pixel_size = {};
@@ -116,16 +118,17 @@ struct GtvbaoConstants {
   float padding1 = 0.f;
 };
 static_assert(sizeof(GtvbaoConstants) == 112u);
-// The apply shader settings: ShaderInjectData padded to whole constant buffer rows.
+// The apply shader's settings: ShaderInjectData padded to whole constant buffer rows.
 constexpr UINT AMBIENT_OCCLUSION_INJECTION_BYTES = (sizeof(ShaderInjectData) + 15u) & ~15u;
 
-// The ambient occlusion technique the Mode setting chooses in place of vanilla HBAO (0 is Game Default).
+// The ambient occlusion technique that the Mode setting selects instead of the game's HBAO (0 is Game Default).
 enum class AmbientOcclusionTechnique : std::uint8_t {
   CORTAO = 1,
   GTVBAO = 2,
 };
 
-// CORTAO shaders, lookup table and constant buffers, made on first use, and its targets, made for the render size.
+// CORTAO's shaders, lookup table and constant buffers, created on first use, and its targets, created for the render
+// size.
 struct CortaoObjects {
   ID3D11ComputeShader* prepass_shader = nullptr;
   // By Quality: 4, 8 and 16 samples.
@@ -137,44 +140,45 @@ struct CortaoObjects {
   ID3D11Buffer* prepass_constants = nullptr;
   ID3D11Buffer* main_constants = nullptr;
   ID3D11Buffer* filter_constants = nullptr;
-  // The views hold their textures: linear depth and normal packed in one float with its mips, the main pass occlusion,
-  // and the filtered occlusion the apply multiplies by.
+  // The views keep their textures alive: linear depth and normal packed in one float with its mips, the main pass's
+  // occlusion, and the filtered occlusion that the apply multiplies by.
   ID3D11ShaderResourceView* packed_srv = nullptr;
   std::array<ID3D11UnorderedAccessView*, CORTAO_MAX_MIPS> packed_mip_uavs = {};
   ID3D11ShaderResourceView* occlusion_srv = nullptr;
   ID3D11UnorderedAccessView* occlusion_uav = nullptr;
   ID3D11ShaderResourceView* filtered_srv = nullptr;
   ID3D11UnorderedAccessView* filtered_uav = nullptr;
-  // The render size the targets were made for (0 without targets) and the packed buffer mip count.
+  // Render size that the targets were created for (0 without targets), and the packed buffer's mip count.
   std::uint32_t width = 0u;
   std::uint32_t height = 0u;
   std::uint32_t mip_count = 0u;
 };
 
-// GT-VBAO shaders and constant buffer, made on first use, and its targets, made for the render size.
+// GT-VBAO's shaders and constant buffer, created on first use, and its targets, created for the render size.
 struct GtvbaoObjects {
   ID3D11ComputeShader* prefilter_shader = nullptr;
-  // By Quality: 1 slice of 6 steps on each side, 2 of 6 and 3 of 8: 12, 24 and 48 samples.
+  // By Quality: 1 slice of 6 steps on each side, 2 of 6 and 3 of 8, which gives 12, 24 and 48 samples.
   std::array<ID3D11ComputeShader*, 3> main_shaders = {};
   ID3D11ComputeShader* denoise_shader = nullptr;
   ID3D11ComputeShader* last_denoise_shader = nullptr;
   ID3D11Buffer* constants = nullptr;
-  // The views hold their textures: the view-depth pyramid; two occlusion terms the main pass and the denoise passes
-  // alternate between, written through R8_UINT views and read through R8_UNORM ones, the second ending as the filtered
-  // occlusion the apply multiplies by; and the depth edges.
+  // The views keep their textures alive: the view-depth pyramid, two occlusion terms and the depth edges.
+  // The main pass and the denoise passes alternate between the two terms, writing through R8_UINT views and reading
+  // through R8_UNORM ones. The second term ends up as the filtered occlusion that the apply multiplies by.
   ID3D11ShaderResourceView* view_depth_srv = nullptr;
   std::array<ID3D11UnorderedAccessView*, GTVBAO_DEPTH_MIPS> view_depth_mip_uavs = {};
   std::array<ID3D11ShaderResourceView*, 2> occlusion_term_srvs = {};
   std::array<ID3D11UnorderedAccessView*, 2> occlusion_term_uavs = {};
   ID3D11ShaderResourceView* edges_srv = nullptr;
   ID3D11UnorderedAccessView* edges_uav = nullptr;
-  // The render size the targets were made for (0 without targets).
+  // Render size that the targets were created for (0 without targets).
   std::uint32_t width = 0u;
   std::uint32_t height = 0u;
 };
 
-// The chosen technique in place of vanilla HBAO: objects both techniques share, made when either first runs, and
-// per-technique objects, kept only for the chosen one. Render thread only, except failed, which the settings read.
+// State of the technique that replaces the game's HBAO. The shared objects are created when either technique first
+// runs. Of the per-technique objects, only the selected technique's are kept.
+// Render thread only, except failed, which the settings read.
 struct AmbientOcclusionState {
   ID3D11VertexShader* vertex_shader = nullptr;
   ID3D11PixelShader* apply_shader = nullptr;
@@ -182,27 +186,28 @@ struct AmbientOcclusionState {
   ID3D11SamplerState* border_sampler = nullptr;
   ID3D11SamplerState* clamp_sampler = nullptr;
   ID3D11Buffer* injection_constants = nullptr;
-  // Range markers for the technique passes in Nsight; null where the context has none.
+  // Range markers that Nsight shows around the technique's passes. Null when the context does not support them.
   ID3DUserDefinedAnnotation* annotation = nullptr;
   CortaoObjects cortao;
   GtvbaoObjects gtvbao;
-  // The technique of the base pass call PrepareAmbientOcclusion accepted, which RunAmbientOcclusion runs.
+  // The technique of the base pass call that PrepareAmbientOcclusion accepted. RunAmbientOcclusion runs it.
   AmbientOcclusionTechnique technique = AmbientOcclusionTechnique::CORTAO;
-  // Set over a base pass call whose HBAO the technique replaces: the HBAO calls inside it are skipped.
+  // Set during a base pass call whose HBAO is replaced. The HBAO calls inside it are skipped.
   bool replacing_hbao = false;
-  // Whether the last HBAO compute call was skipped: its late apply is skipped too.
+  // Whether the last HBAO compute call was skipped. Its late apply is then skipped too.
   bool hbao_compute_skipped = false;
-  // Set when the technique cannot run: vanilla ambient occlusion stays until the device ends.
+  // Set when the technique cannot run. The game's ambient occlusion is then used until the device is destroyed.
   bool failed = false;
-  // Whether GT-VBAO already logged skipping a scene depth whose size is not the view family size.
+  // Whether GT-VBAO has already logged that it skipped a scene depth whose size differs from the view family's.
   bool gtvbao_size_mismatch_logged = false;
 };
 
 static AmbientOcclusionState ambient_occlusion;
 
-// BatmanAC.exe D3D11 RHI HBAO compute (depth texture, four floats; ret 14h) and apply (scene color surface, the view 0
-// +0x708 float; ret 8), __thiscall, and the DPG begin veto function. The base pass calls both for the view; with one
-// global set the apply runs instead after the final copy (0x9A23C7), for the compute the base pass ran.
+// BatmanAC.exe's D3D11 RHI HBAO compute (depth texture, four floats; ret 14h) and apply (scene color surface, view 0's
+// +0x708 float; ret 8), both __thiscall, and the DPG begin's veto function.
+// The base pass calls both for the view. With one global set, the apply instead runs after the final copy (0x9A23C7),
+// for the compute that the base pass ran.
 using HbaoComputeFunction = void(__thiscall*)(void*, void*, float, float, float, float);
 static HbaoComputeFunction hbao_compute_trampoline = nullptr;
 using HbaoApplyFunction = void(__thiscall*)(void*, void*, float);
@@ -299,7 +304,7 @@ static void DestroyGtvbao() {
   ReleaseAmbientOcclusionObject(&gtvbao.constants);
 }
 
-// Releases every ambient occlusion object; the failure latch stays.
+// Releases every ambient occlusion object. The failure flag stays set.
 static void DestroyAmbientOcclusion() {
   DestroyCortao();
   DestroyGtvbao();
@@ -312,10 +317,11 @@ static void DestroyAmbientOcclusion() {
   ReleaseAmbientOcclusionObject(&ambient_occlusion.annotation);
 }
 
-// At a base pass call (renderer: the scene renderer): whether the chosen technique replaces the HBAO inside it, with
-// its objects made for this render. The test is the DPG begin HBAO gate without its HBAO_GATE_GLOBAL term (so also with
-// vanilla ambient occlusion off), then the base pass view test, with Ambient Occlusion set to a technique. Switching
-// techniques releases the outgoing objects; Game Default releases all of them.
+// Runs at a base pass call (renderer is the scene renderer). Returns whether the selected technique replaces the HBAO
+// inside it, after creating its objects for this render.
+// The test is the DPG begin's HBAO gate without its HBAO_GATE_GLOBAL term, so it also passes when the game's ambient
+// occlusion is off. It then applies the base pass's view test and requires Ambient Occlusion to be set to a technique.
+// Switching to the other technique releases the previous one's objects. Switching to Game Default releases all of them.
 [[nodiscard]] static bool PrepareAmbientOcclusion(void* renderer, std::uint32_t group, [[maybe_unused]] bool player_render) {
   const auto mode = static_cast<std::uint32_t>(shader_injection->custom_ambient_occlusion);
   if (mode == 0u) {
@@ -335,7 +341,7 @@ static void DestroyAmbientOcclusion() {
   if (ambient_occlusion.failed || scene_multisampled.load() || hbao_compute_trampoline == nullptr || group != 1u) return false;
   const char* technique_name = (technique == AmbientOcclusionTechnique::GTVBAO ? "GT-VBAO" : "CORTAO");
 
-  // In DPG begin order: its veto function runs only after the other terms hold.
+  // Use the same order as the DPG begin, whose veto function runs only after the other terms hold.
   const auto group_global = *reinterpret_cast<const std::uint32_t*>(game_image + SLOT_10_FILL_GATE_OFFSET);
   const auto view_count = EngineField<std::int32_t>(renderer, RENDERER_VIEW_COUNT_FIELD);
   std::optional<bool> vetoed;
@@ -396,7 +402,7 @@ static void DestroyAmbientOcclusion() {
   if (scene_depth.texture == nullptr || scene_depth.srv == nullptr) return turn_off("the engine's scene depth has no texture view", S_OK);
   D3D11_TEXTURE2D_DESC depth_desc = {};
   scene_depth.texture->GetDesc(&depth_desc);
-  // With MSAA the scene color is multisampled, and the depth the base pass draws is not this texture.
+  // With MSAA the scene color is multisampled, and the base pass does not draw to this depth texture.
   const SceneColorSurface scene_color = ReadSceneColorSurface();
   if (scene_color.texture == nullptr || scene_color.rtv == nullptr) return turn_off("the engine's scene color has no texture or render target view", S_OK);
   D3D11_TEXTURE2D_DESC scene_desc = {};
@@ -409,7 +415,7 @@ static void DestroyAmbientOcclusion() {
   const auto height = EngineField<std::uint32_t>(renderer, RENDERER_FAMILY_SIZE_Y_FIELD);
   // The family renders into the scene depth.
   assert(width != 0u && height != 0u && width <= depth_desc.Width && height <= depth_desc.Height);
-  // XeGTAO passes address the scene depth by the family size; where the depth is larger, vanilla HBAO stays.
+  // XeGTAO's passes address the scene depth by the family's size. Where the depth is larger, keep the game's HBAO.
   if (technique == AmbientOcclusionTechnique::GTVBAO && (depth_desc.Width != width || depth_desc.Height != height)) {
     if (!ambient_occlusion.gtvbao_size_mismatch_logged) {
       ambient_occlusion.gtvbao_size_mismatch_logged = true;
@@ -423,7 +429,7 @@ static void DestroyAmbientOcclusion() {
 
   ID3D11Device* device = nullptr;
   scene_depth.texture->GetDevice(&device);
-  // The first failed creation result; later creations still run and are released with the rest.
+  // Store the first failed creation's result. Later creations still run and are released with the rest.
   HRESULT result = S_OK;
   auto create = [&](HRESULT created) {
     if (SUCCEEDED(result)) {
@@ -437,8 +443,8 @@ static void DestroyAmbientOcclusion() {
     const D3D11_BUFFER_DESC buffer_desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
     create(device->CreateBuffer(&buffer_desc, nullptr, buffer));
   };
-  // A render-size target: its texture in texture_format, its input view in srv_format and one output view per mip in
-  // uav_format.
+  // Creates a render-size target: its texture in texture_format, its input view in srv_format and one output view per
+  // mip in uav_format.
   auto target = [&](DXGI_FORMAT texture_format, DXGI_FORMAT srv_format, DXGI_FORMAT uav_format, UINT mips, ID3D11ShaderResourceView** srv,
                     std::span<ID3D11UnorderedAccessView*> uavs) {
     const D3D11_TEXTURE2D_DESC texture_desc = {.Width = width,
@@ -464,7 +470,7 @@ static void DestroyAmbientOcclusion() {
   if (ambient_occlusion.vertex_shader == nullptr) {
     create(device->CreateVertexShader(__upscaling_composite_vertex.data(), __upscaling_composite_vertex.size(), nullptr, &ambient_occlusion.vertex_shader));
     create(device->CreatePixelShader(__ambient_occlusion_apply.data(), __ambient_occlusion_apply.size(), nullptr, &ambient_occlusion.apply_shader));
-    // The scene color times the occlusion; its alpha kept.
+    // Multiply the scene color by the occlusion and keep its alpha.
     D3D11_BLEND_DESC apply_blend = {};
     apply_blend.RenderTarget[0] = {.BlendEnable = TRUE,
                                    .SrcBlend = D3D11_BLEND_ZERO,
@@ -475,7 +481,7 @@ static void DestroyAmbientOcclusion() {
                                    .BlendOpAlpha = D3D11_BLEND_OP_ADD,
                                    .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL};
     create(device->CreateBlendState(&apply_blend, &ambient_occlusion.apply_blend_state));
-    // Point samplers: outside the screen the CORTAO packed buffer reads 0, which it takes as the far plane.
+    // Point samplers. Outside the screen, CORTAO's packed buffer reads 0, which it interprets as the far plane.
     auto sampler = [&](D3D11_TEXTURE_ADDRESS_MODE address, ID3D11SamplerState** state) {
       const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT,
                                                .AddressU = address,
@@ -488,7 +494,7 @@ static void DestroyAmbientOcclusion() {
     sampler(D3D11_TEXTURE_ADDRESS_BORDER, &ambient_occlusion.border_sampler);
     sampler(D3D11_TEXTURE_ADDRESS_CLAMP, &ambient_occlusion.clamp_sampler);
     constant_buffer(AMBIENT_OCCLUSION_INJECTION_BYTES, &ambient_occlusion.injection_constants);
-    // Without the interface the passes run without range markers.
+    // Without the interface, the passes run without range markers.
     ID3D11DeviceContext* context = nullptr;
     device->GetImmediateContext(&context);
     if (FAILED(context->QueryInterface(IID_PPV_ARGS(&ambient_occlusion.annotation)))) {
@@ -511,7 +517,8 @@ static void DestroyAmbientOcclusion() {
     if (SUCCEEDED(result) && (gtvbao.width != width || gtvbao.height != height)) {
       DestroyGtvbaoTargets();
       target(DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT, GTVBAO_DEPTH_MIPS, &gtvbao.view_depth_srv, gtvbao.view_depth_mip_uavs);
-      // XeGTAO writes its terms as integers; D3D11 gathers no R8_UINT, and the apply reads the last one as R8_UNORM.
+      // XeGTAO writes its terms as integers. D3D11 cannot gather from R8_UINT, and the apply reads the last one as
+      // R8_UNORM.
       for (std::size_t term = 0u; term < gtvbao.occlusion_term_srvs.size(); ++term) {
         target(DXGI_FORMAT_R8_TYPELESS, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_UINT, 1u, &gtvbao.occlusion_term_srvs[term], std::span(&gtvbao.occlusion_term_uavs[term], 1u));
       }
@@ -555,7 +562,7 @@ static void DestroyAmbientOcclusion() {
     }
     if (SUCCEEDED(result) && (cortao.width != width || cortao.height != height)) {
       DestroyCortaoTargets();
-      // Mips down to 32 to 63 pixels on the short side.
+      // Create mips down to 32 to 63 pixels on the short side.
       const auto mip_count = static_cast<UINT>(std::clamp(std::bit_width(std::min(width, height)) - 5, 1, static_cast<int>(CORTAO_MAX_MIPS)));
       target(DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT, mip_count, &cortao.packed_srv, std::span(cortao.packed_mip_uavs.data(), mip_count));
       target(DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_UNORM, 1u, &cortao.occlusion_srv, std::span(&cortao.occlusion_uav, 1u));
@@ -576,9 +583,9 @@ static void DestroyAmbientOcclusion() {
   return true;
 }
 
-// After a base pass call PrepareAmbientOcclusion accepted (renderer: the scene renderer): runs the technique from the
-// scene depth and view 0 projection and multiplies it into the scene color. Engine pipeline state is saved and put
-// back.
+// Runs after a base pass call that PrepareAmbientOcclusion accepted (renderer is the scene renderer). Runs the
+// technique's passes from the scene depth and view 0's projection, then multiplies the result into the scene color.
+// Saves and restores the engine's pipeline state.
 static void RunAmbientOcclusion(void* renderer) {
   const SceneDepthTexture scene_depth = ReadSceneDepthTexture();
   const SceneColorSurface surface = ReadSceneColorSurface();
@@ -591,9 +598,10 @@ static void RunAmbientOcclusion(void* renderer) {
   const std::uint32_t width = (gtvbao_runs ? ambient_occlusion.gtvbao.width : ambient_occlusion.cortao.width);
   const std::uint32_t height = (gtvbao_runs ? ambient_occlusion.gtvbao.height : ambient_occlusion.cortao.height);
 
-  // View 0 projection as drawn (with the anti-aliasing jitter): row vectors, view depth z forward. The device depth is
-  // P[2][2] + P[3][2] / z; NDC x and y are (x / z) P[0][0] + P[2][0] and (y / z) P[1][1] + P[2][1], texture y runs
-  // down. The unprojection maps texture coordinates and a linear depth to view x right and y up.
+  // View 0's projection as drawn, including the anti-aliasing jitter. It uses row vectors, with view depth z forward.
+  // The device depth is P[2][2] + P[3][2] / z. NDC x is (x / z) P[0][0] + P[2][0] and NDC y is (y / z) P[1][1] +
+  // P[2][1], while texture y runs down. The unprojection maps texture coordinates and a linear depth to view x right
+  // and y up.
   const auto* view = reinterpret_cast<const void*>(EngineField<std::uintptr_t>(renderer, RENDERER_VIEWS_FIELD));
   const Matrix4 projection = EngineField<Matrix4>(view, VIEW_PROJECTION_MATRIX_FIELD);
   const float scale_x = projection.m[0];
@@ -603,7 +611,7 @@ static void RunAmbientOcclusion(void* renderer) {
   const float depth_scale = 1.f / projection.m[14];
   const float depth_offset = -projection.m[10] / projection.m[14];
   const std::array<float, 4> unproject_params = {2.f / scale_x, -2.f / scale_y, (-1.f - offset_x) / scale_x, (1.f - offset_y) / scale_y};
-  // A new noise each frame while anti-aliasing resolves, which averages it; a fixed one without.
+  // Use new noise each frame while anti-aliasing resolves, since it averages the noise out. Use fixed noise otherwise.
   const bool temporal = aa_resolving.load();
   const auto quality = std::min(static_cast<std::size_t>(shader_injection->custom_ambient_occlusion_quality), ambient_occlusion.cortao.main_shaders.size() - 1u);
 
@@ -655,12 +663,13 @@ static void RunAmbientOcclusion(void* renderer) {
   if (ambient_occlusion.annotation != nullptr) {
     ambient_occlusion.annotation->BeginEvent(gtvbao_runs ? L"GT-VBAO" : L"CORTAO");
   }
-  // The scene depth is bound as the depth target: D3D11 binds no input view of a bound output.
+  // Unbind the render targets. The scene depth is bound as the depth target, and D3D11 cannot bind an input view of a
+  // bound output.
   context->OMSetRenderTargets(0u, nullptr, nullptr);
   ID3D11ShaderResourceView* filtered_occlusion = nullptr;
   if (gtvbao_runs) {
     const GtvbaoObjects& gtvbao = ambient_occlusion.gtvbao;
-    // The fields the passes read.
+    // Set only the fields that the passes read.
     const GtvbaoConstants constants = {
         .viewport_size = {static_cast<std::int32_t>(width), static_cast<std::int32_t>(height)},
         .viewport_pixel_size = {1.f / static_cast<float>(width), 1.f / static_cast<float>(height)},
@@ -681,7 +690,7 @@ static void RunAmbientOcclusion(void* renderer) {
     context->CSSetConstantBuffers(0u, 1u, &gtvbao.constants);
     context->CSSetSamplers(0u, 1u, &ambient_occlusion.clamp_sampler);
 
-    // Each thread of the prepass writes a 2x2 block: a group covers 16x16 pixels.
+    // Each prepass thread writes a 2x2 block, so a group covers 16x16 pixels.
     std::array<ID3D11UnorderedAccessView*, AMBIENT_OCCLUSION_UAV_SLOTS> depth_outputs = {};
     std::ranges::copy(gtvbao.view_depth_mip_uavs, depth_outputs.begin());
     context->CSSetUnorderedAccessViews(0u, AMBIENT_OCCLUSION_UAV_SLOTS, depth_outputs.data(), nullptr);
@@ -689,7 +698,7 @@ static void RunAmbientOcclusion(void* renderer) {
     context->CSSetShader(gtvbao.prefilter_shader, nullptr, 0u);
     context->Dispatch((width + 15u) / 16u, (height + 15u) / 16u, 1u);
 
-    // Outputs before inputs: a texture bound as an output is not bound as an input.
+    // Bind outputs before inputs. D3D11 does not bind a texture as an input while it is bound as an output.
     const std::array<ID3D11UnorderedAccessView*, AMBIENT_OCCLUSION_UAV_SLOTS> main_outputs = {gtvbao.occlusion_term_uavs[0], gtvbao.edges_uav};
     context->CSSetUnorderedAccessViews(0u, AMBIENT_OCCLUSION_UAV_SLOTS, main_outputs.data(), nullptr);
     const std::array<ID3D11ShaderResourceView*, 2> main_inputs = {gtvbao.view_depth_srv, scene_depth.srv};
@@ -697,7 +706,8 @@ static void RunAmbientOcclusion(void* renderer) {
     context->CSSetShader(gtvbao.main_shaders[quality], nullptr, 0u);
     context->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
 
-    // Each denoise thread covers two pixels side by side. The destination term may still be bound as an input.
+    // Each denoise thread covers two pixels side by side. Unbind the inputs first, since the destination term may still
+    // be bound as one.
     auto denoise = [&](ID3D11ComputeShader* shader, std::size_t source, std::size_t destination) {
       constexpr std::array<ID3D11ShaderResourceView*, 2> NO_INPUTS = {};
       context->CSSetShaderResources(0u, static_cast<UINT>(NO_INPUTS.size()), NO_INPUTS.data());
@@ -708,7 +718,8 @@ static void RunAmbientOcclusion(void* renderer) {
       context->CSSetShader(shader, nullptr, 0u);
       context->Dispatch((width + 15u) / 16u, (height + 7u) / 8u, 1u);
     };
-    // XeGTAO "soft" (three passes) without anti-aliasing, "sharp" (one) while anti-aliasing filters over time.
+    // Use XeGTAO's "soft" setting (three passes) without anti-aliasing, and its "sharp" setting (one pass) while
+    // anti-aliasing filters over time.
     if (!temporal) {
       denoise(gtvbao.denoise_shader, 0u, 1u);
       denoise(gtvbao.denoise_shader, 1u, 0u);
@@ -727,7 +738,7 @@ static void RunAmbientOcclusion(void* renderer) {
         .mip_count = cortao.mip_count,
         .unproject_params = unproject_params,
     };
-    // CORTAO view space looks down -z with y up.
+    // CORTAO's view space looks down -z with y up.
     const float max_apparent_circle_radius = (1.f / scale_y) * CORTAO_MAX_SCREEN_RADIUS_HEIGHT_RATIO * 2.f;
     const CortaoMainConstants main_constants = {
         .packed_resolution = packed_resolution,
@@ -759,11 +770,12 @@ static void RunAmbientOcclusion(void* renderer) {
     context->CSSetUnorderedAccessViews(0u, AMBIENT_OCCLUSION_UAV_SLOTS, packed_outputs.data(), nullptr);
     context->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
 
-    // Neither pass writes far plane pixels: they keep this clear, no occlusion, which the filter may also weigh in.
+    // Neither pass writes the far plane's pixels. They keep this clear value (no occlusion), which the filter may also
+    // include in its weights.
     constexpr std::array<float, 4> NO_OCCLUSION = {1.f, 1.f, 1.f, 1.f};
     context->ClearUnorderedAccessViewFloat(cortao.occlusion_uav, NO_OCCLUSION.data());
     context->ClearUnorderedAccessViewFloat(cortao.filtered_uav, NO_OCCLUSION.data());
-    // Outputs before inputs: a texture bound as an output is not bound as an input.
+    // Bind outputs before inputs. D3D11 does not bind a texture as an input while it is bound as an output.
     const std::array<ID3D11UnorderedAccessView*, AMBIENT_OCCLUSION_UAV_SLOTS> occlusion_output = {cortao.occlusion_uav};
     context->CSSetUnorderedAccessViews(0u, AMBIENT_OCCLUSION_UAV_SLOTS, occlusion_output.data(), nullptr);
     const std::array<ID3D11ShaderResourceView*, 3> main_inputs = {cortao.packed_srv, scene_depth.srv, cortao.lookup_table_srv};
@@ -780,7 +792,7 @@ static void RunAmbientOcclusion(void* renderer) {
     context->CSSetShaderResources(0u, static_cast<UINT>(filter_inputs.size()), filter_inputs.data());
     context->CSSetShader((temporal ? cortao.small_filter_shader : cortao.large_filter_shader), nullptr, 0u);
     context->CSSetConstantBuffers(0u, 1u, &cortao.filter_constants);
-    // A thread per 2x2 quad, the quads centered on odd pixels.
+    // One thread per 2x2 quad, with the quads centered on odd pixels.
     context->Dispatch((width / 2u + 8u) / 8u, (height / 2u + 8u) / 8u, 1u);
     filtered_occlusion = cortao.filtered_srv;
   }

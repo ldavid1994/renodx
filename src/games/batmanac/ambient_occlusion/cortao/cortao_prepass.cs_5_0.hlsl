@@ -1,6 +1,6 @@
-// CORTAO prepass: linear depth and the normal from depth packed into one float per pixel, and the mips.
+// CORTAO's prepass. Packs each pixel's linear depth and its normal from depth into one float, and builds the mips.
 
-// CORTAOPrepass.h normal mask compares a signed shift with an unsigned value.
+// CORTAOPrepass.h's normal mask compares a signed shift with an unsigned value.
 #pragma warning(disable : 3203)
 
 #define CORTAO_HLSL                   1
@@ -14,7 +14,7 @@ cbuffer PrepassConstants : register(b0) {
 }
 
 Texture2D<float> depth_buffer : register(t0);
-// R32_FLOAT views: cs_5_0 has no typed R32_UINT texture reads, so the packed bits pass through asfloat and asuint.
+// Use R32_FLOAT views. cs_5_0 has no typed R32_UINT texture reads, so the packed bits pass through asfloat and asuint.
 RWTexture2D<float> packed_data_mips[8] : register(u0);
 
 cortao_float cortao_loadDepth(cortao_int2 pixel) {

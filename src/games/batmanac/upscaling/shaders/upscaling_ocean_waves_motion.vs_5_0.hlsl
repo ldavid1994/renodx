@@ -1,19 +1,20 @@
-// The Ocean Waves motion: the game Waves vertex shader position at this render and at last render, for the grid point
-// that held the same world point then, with the rim fade of that point as the game vertex buffer computes it.
+// The Ocean Waves' motion. Evaluates the position from the game's Waves vertex shader at this render and at last
+// render, for the grid point that held the same world point then. That point's rim fade is computed the same way as in
+// the game's vertex buffer.
 
 #include "./upscaling_ocean_motion.hlsli"
 
-// Adds the height and horizontal displacement of one wave, from its b0 rows: direction, frequencies and phases.
+// Adds one wave's height and horizontal displacement, from its b0 rows: direction, frequencies and phases.
 void AddWave(float4 ripple, float4 sample_position, float4 direction, float4 frequencies, float4 phases, inout float height, inout float2 horizontal) {
   const float4 phase = (ripple * 400.f + dot(direction.yx, sample_position.zw)) * frequencies + phases;
   height += dot(abs(frac(phase) - 0.5f), 0.5f);
   horizontal += dot(abs(frac(phase + 0.25f) * 2.f - 1.f) - 0.5f, frequencies) * direction.xy;
 }
 
-// The displaced, translated world position of a grid point with its rim fade, as the game shader computes it.
+// Returns the displaced, translated world position of a grid point with its rim fade, computed like the game's shader.
 float4 WavesWorld(float4 constants[29], float2 grid, float rim) {
   float4 world = GridWorld(constants, grid);
-  // The world point the waves are sampled at (the camera position added back).
+  // World point where the waves are sampled (with the camera position added back).
   const float4 sample_position = world.xyyx + constants[10].xyyx;
   const float2 scroll = constants[15].x * float2(0.05f, -0.05f);
   float4 ripple = sample_position.wwzz * float4(0.894f, 3.019f, 2.678f, 1.847f);
@@ -23,7 +24,7 @@ float4 WavesWorld(float4 constants[29], float2 grid, float rim) {
   ripple = abs(frac(ripple) - 0.5f) - 0.25f;
   float height = 0.f;
   float2 horizontal = 0.f;
-  // In the order the game sums them.
+  // Sum the waves in the game's order.
   AddWave(ripple, sample_position, constants[26], constants[18], constants[22], height, horizontal);
   AddWave(ripple, sample_position, constants[25], constants[17], constants[21], height, horizontal);
   AddWave(ripple, sample_position, constants[27], constants[19], constants[23], height, horizontal);

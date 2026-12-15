@@ -1,6 +1,6 @@
-// Puddle reflection 0x46DC3071 (translucent): a reflection cube map seen through two scrolled normal maps, weighted by
-// a bluish fresnel ramp, scaled by a mask times the reflection power (cb0[16].z) and desaturated (cb0[16].w). The
-// color clamp at 1 applies in Vanilla only.
+// Puddle reflection 0x46DC3071 (translucent): a reflection cube map seen through two scrolled normal maps and weighted
+// by a bluish fresnel ramp. It is scaled by a mask times the reflection power (cb0[16].z) and desaturated (cb0[16].w).
+// Only Vanilla clamps the color at 1.
 
 #include "../common.hlsli"
 
@@ -41,7 +41,7 @@ void main(
   float3 ramp = fresnel * float3(0.449999988f, 1.20000005f, 1.70000005f)
                 + float3(0.0500000007f, 0.300000012f, 0.300000012f);
 
-  // The tangent-space reflection vector, through the vertex tangent basis into cube map space.
+  // Transform the tangent-space reflection vector into the cube map's space with the vertex's tangent basis.
   float3 reflected = bump * dot(bump, view) * 2.f - view;
   float3 tangent = normalize(v0.xyz);
   float3 normal = normalize(v1.xyz);
