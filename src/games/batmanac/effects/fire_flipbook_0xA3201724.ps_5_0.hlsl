@@ -1,5 +1,5 @@
-// Particle explosion flipbook (Exp-test, museum and theatre explosions) 0xA3201724: flipbook texture times the particle color.
-// Outside Vanilla the texture's clipped red is rebuilt before the particle color.
+// Particle explosion flipbook (Exp-test, museum and theatre explosions) 0xA3201724: flipbook texture times the particle
+// color. Outside Vanilla the texture clipped red is rebuilt before the particle color.
 
 #include "../common.hlsli"
 

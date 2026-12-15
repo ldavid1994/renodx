@@ -1,5 +1,5 @@
-// Particle fire flipbook (Flaming_Torch_RGB, Low_Flames) 0x31BEE4DD: flipbook texture times the particle color.
-// Outside Vanilla the texture's clipped red is rebuilt before the particle color.
+// Particle fire flipbook (Flaming_Torch_RGB, Low_Flames) 0x31BEE4DD: flipbook texture times the particle color. Outside
+// Vanilla the texture clipped red is rebuilt before the particle color.
 
 #include "../common.hlsli"
 
@@ -37,7 +37,7 @@ void main(
 
   r0.xyz = t0.SampleBias(s0_s, v1.zw, 0).xyz;
   r1.xyz = t0.SampleBias(s0_s, v1.xy, 0).xyz;
-  // Each frame's red is rebuilt before the frames are blended.
+  // Red is rebuilt per flipbook frame, before the frames are blended.
   const float3 flame = lerp(RebuildClippedRed(r1.xyz, FIRE_GREEN_RATIO), RebuildClippedRed(r0.xyz, FIRE_GREEN_RATIO), v0.x);
   r0.xyzw = -r1.xyzx + r0.xyzx;
   r0.xyzw = v0.xxxx * r0.xyzw + r1.xyzx;

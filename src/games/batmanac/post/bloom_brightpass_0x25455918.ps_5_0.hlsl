@@ -37,7 +37,7 @@ void main(
     r0.xyz /= max(1.f, renodx::math::Max(r0.xyz) / 8.f);
   }
   r0.xyz = max(0, cb0[1].www + r0.xyz);
-  // Outside Vanilla the square scales by the largest channel: squaring each channel would square the glow's saturation
+  // Outside Vanilla the square scales by the largest channel: squaring each channel would square the glow saturation
   // once nothing clips.
   if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) {
     o0.xyz = min(8.f, r0.xyz * r0.xyz);

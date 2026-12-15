@@ -1,4 +1,4 @@
-// The Ocean Skirt's motion: the game's Skirt vertex shader position (no waves) at this render and at last render, for the
+// The Ocean Skirt motion: the game Skirt vertex shader position (no waves) at this render and at last render, for the
 // grid point that held the same world point then.
 
 #include "./upscaling_ocean_motion.hlsli"

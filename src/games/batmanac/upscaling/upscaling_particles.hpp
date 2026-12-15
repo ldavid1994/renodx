@@ -41,13 +41,13 @@
 
 // Translucent effects (glows, light volumes, haze, fog, smoke, fire and the like) take the motion of the surface behind
 // them: drawn as usual, and again into the effect color that biases the upscaler toward the current frame. In the later
-// post-process groups (the vision modes' overlays) only draws animated by the engine's time go into it. The rain function
+// post-process groups (the vision mode overlays) only draws animated by the engine time go into it. The rain function
 // and a few materials that change in place faster than the upscaler follows are held back and replayed at the next
 // upscaler entry.
 namespace batmanac::upscaling {
 
-// The rain function's draws are held back in world space; a scene caller's translucency draw (the function draws only for
-// a translucent blend mode or SoftMasked) and the particle upsample composite are effects.
+// The rain function draws are held back in world space; a translucency draw by a scene caller (the function draws only
+// for a translucent blend mode or SoftMasked) and the particle upsample composite are effects.
 static EffectDraw EffectDrawOf() {
   if (in_rain_function) return EffectDraw::HELD_BACK_WORLD;
   if (translucency_bracket.held_back != EffectDraw::NONE) return translucency_bracket.held_back;
@@ -57,7 +57,7 @@ static EffectDraw EffectDrawOf() {
 }
 constexpr UINT SPRITE_QUAD_STREAMED_VERTICES = 6u;
 
-// BatmanAC.exe's mesh emitter data Render(proxy, PDI, view, depth priority group), __thiscall, ret 10h.
+// BatmanAC.exe mesh emitter data Render(proxy, PDI, view, depth priority group), __thiscall, ret 10h.
 using RenderMeshEmitterFunction = void(__thiscall*)(void*, void*, void*, void*, std::uint32_t);
 static RenderMeshEmitterFunction render_mesh_emitter_trampoline = nullptr;
 
@@ -86,9 +86,9 @@ static void __fastcall OnRenderMeshEmitter(void* data, void*, void* proxy, void*
         update = record.update;
       }
     }
-    // Only the player render's draws replay last frame, so only its frames tell what last frame showed, and only a Render
-    // that draws the instances. Every view of the player render draws the update the render thread received for it; its
-    // first Render keeps it.
+    // Only draws of the player render replay last frame, so only its frames tell what last frame showed, and only a
+    // Render that draws the instances. Every view of the player render draws the update the render thread received for
+    // it; its first Render keeps it.
     const bool draws_instances = path == MeshEmitterPath::INSTANCED && (EngineField<std::uint32_t>(data, MESH_DATA_FLAGS_FIELD) & MESH_DATA_VALID_FLAG) != 0u
                                  && EngineField<std::int32_t>(data, MESH_DATA_ACTIVE_COUNT_FIELD) > 0;
     if (update != nullptr && render_bracket.render == SceneRender::PLAYER && draws_instances) {
@@ -96,7 +96,7 @@ static void __fastcall OnRenderMeshEmitter(void* data, void*, void* proxy, void*
       std::array<ResolveState::DrawnPool, 2>& drawn = resolve_state.drawn_pools[rendering_mesh_emitter.pool];
       if (drawn[0].frame != frame) {
         drawn[1] = std::move(drawn[0]);
-        // Pairing reads only the older render's frame, update and ZOffset.
+        // Pairing reads only the older render frame, update and ZOffset.
         drawn[1].last_frame = nullptr;
         drawn[0] = {.frame = frame, .update = update, .z_offset = EngineField<float>(data, MESH_DATA_Z_OFFSET_FIELD)};
       }
@@ -104,8 +104,8 @@ static void __fastcall OnRenderMeshEmitter(void* data, void*, void* proxy, void*
       if (drawn[0].update == update && drawn[0].last_frame != nullptr) {
         rendering_mesh_emitter.last_frame = drawn[0].last_frame;
       } else if (last.update != nullptr && last.frame + 1u == frame) {
-        // Instance k shows last frame's record of the same particle: the same id in the same pool, not added since last
-        // frame's update, and held once in both updates.
+        // Instance k shows the last-frame record of the same particle: the same id in the same pool, not added since
+        // the last-frame update, and held once in both updates.
         auto last_frame = std::make_shared<PoolLastFrame>(
             PoolLastFrame{.records = update->records, .unpaired = std::vector<bool>(update->ids.size(), true), .z_offset = last.z_offset});
         std::unordered_map<std::uint32_t, std::size_t> last_instances;
@@ -121,7 +121,7 @@ static void __fastcall OnRenderMeshEmitter(void* data, void*, void* proxy, void*
         }
         for (std::size_t instance = 0u; instance < update->ids.size(); ++instance) {
           const std::uint32_t id = update->ids[instance];
-          // Last frame's instance of the id: none when absent, SIZE_MAX when held twice.
+          // The last-frame instance of the id: none when absent, SIZE_MAX when held twice.
           std::optional<std::size_t> last_instance;
           if (const auto found = last_instances.find(id); found != last_instances.end()) {
             const auto& [last_id, held_instance] = *found;
@@ -145,15 +145,15 @@ static void __fastcall OnRenderMeshEmitter(void* data, void*, void* proxy, void*
   rendering_mesh_emitter = {};
 }
 
-// BatmanAC.exe's mesh emitter data Init(selected, emitter instance, mesh, static mesh component, instancing), __thiscall,
-// ret 14h, on the game thread. Every mesh emitter data with a mesh runs it before the engine hands the data on (per-particle
-// dynamic data, a pool's instanced data, replay data), after the data copied its instance's particles; the instance's
-// template (+4) is one per emitter of the particle system, where the mesh may be shared by several emitters.
+// BatmanAC.exe mesh emitter data Init(selected, emitter instance, mesh, static mesh component, instancing), __thiscall,
+// ret 14h, on the game thread. Every mesh emitter data with a mesh runs it before the engine hands the data on
+// (per-particle dynamic data, instanced pool data, replay data), after the data copied its instance particles; the
+// instance template (+4) is one per emitter of the particle system, where the mesh may be shared by several emitters.
 using InitMeshEmitterDataFunction = void(__thiscall*)(void*, std::uint32_t, void*, void*, void*, std::uint32_t);
 static InitMeshEmitterDataFunction init_mesh_emitter_data_trampoline = nullptr;
 
-// The spawn serial of each of an emitter instance's slots now, for an emitter data built from its particles: a slot no
-// recorded spawn names holds a particle spawned before the instance's record began. Called with mesh_particles.mutex
+// The current spawn serial of each emitter instance slot, for an emitter data built from its particles: a slot no
+// recorded spawn names holds a particle spawned before the instance record began. Called with mesh_particles.mutex
 // held; throws std::bad_alloc.
 static std::shared_ptr<const std::vector<std::uint64_t>> InstanceSpawns(const void* instance) {
   auto spawns = std::make_shared<std::vector<std::uint64_t>>(static_cast<std::size_t>(std::max(EngineField<std::int32_t>(instance, EMITTER_INSTANCE_MAX_ACTIVE_FIELD), 0)));
@@ -165,14 +165,14 @@ static std::shared_ptr<const std::vector<std::uint64_t>> InstanceSpawns(const vo
 }
 
 static void __fastcall OnInitMeshEmitterData(void* data, void*, std::uint32_t selected, void* instance, void* mesh, void* mesh_component, std::uint32_t instancing) {
-  // A replay frame's particles sat in slots the live instance's spawn serials do not name.
+  // Particles of a replay frame sat in slots the live instance spawn serials do not name.
   const bool replay_frame = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - game_image == REPLAY_INIT_RETURN_OFFSET;
   RunAtBoundary("out of memory in the particle emitter hooks", [&]() {
     const std::unique_lock lock(mesh_particles.mutex);
     MeshParticles::EmitterData& record = mesh_particles.emitter_datas[reinterpret_cast<std::uintptr_t>(data)];
     record.emitter_template = EngineField<std::uintptr_t>(instance, EMITTER_INSTANCE_SPRITE_TEMPLATE_FIELD);
     record.emitter_instance = reinterpret_cast<std::uintptr_t>(instance);
-    // Without its instance's spawn serials its particles take the mask. A pool's instanced data pairs its instances by id.
+    // Without the instance spawn serials its particles take the mask. Instanced pool data pairs its instances by id.
     record.spawns = nullptr;
     if (!replay_frame && instancing == 0u) {
       record.spawns = InstanceSpawns(instance);
@@ -181,8 +181,8 @@ static void __fastcall OnInitMeshEmitterData(void* data, void*, std::uint32_t se
   init_mesh_emitter_data_trampoline(data, selected, instance, mesh, mesh_component, instancing);
 }
 
-// BatmanAC.exe's sprite emitter instance GetDynamicData(selected), __thiscall, ret 4, on the game thread: a new sprite
-// emitter data per call, its copy of the instance's particles and particle indices taken inside; the data holds no
+// BatmanAC.exe sprite emitter instance GetDynamicData(selected), __thiscall, ret 4, on the game thread: a new sprite
+// emitter data per call, its copy of the instance particles and particle indices taken inside; the data holds no
 // pointer to its instance. Returns the data (null: none this frame).
 using GetDynamicDataFunction = void*(__thiscall*)(void*, std::uint32_t);
 static GetDynamicDataFunction get_sprite_dynamic_data_trampoline = nullptr;
@@ -200,7 +200,7 @@ static void* __fastcall OnGetSpriteDynamicData(void* instance, void*, std::uint3
   return data;
 }
 
-// BatmanAC.exe's emitter instance PreSpawn(particle), __thiscall, ret 4: every spawn of a particle into an instance's slot
+// BatmanAC.exe emitter instance PreSpawn(particle), __thiscall, ret 4: every spawn of a particle into an instance slot
 // passes through it, and the slot keeps the particle until the next one.
 using PreSpawnFunction = void(__thiscall*)(void*, void*);
 static PreSpawnFunction pre_spawn_trampoline = nullptr;
@@ -221,8 +221,8 @@ static void __fastcall OnPreSpawn(void* instance, void*, void* particle) {
   });
 }
 
-// BatmanAC.exe's particle pool slot add(element, value at +0x18), __thiscall, ret 8, on the game thread: the element,
-// its particle id (+0x4) included, goes into the slot after the last one. Only the mesh particle feeder's adds are kept.
+// BatmanAC.exe particle pool slot add(element, value at +0x18), __thiscall, ret 8, on the game thread: the element, its
+// particle id (+0x4) included, goes into the slot after the last one. Only adds by the mesh particle feeder are kept.
 using AddPoolSlotFunction = void(__thiscall*)(void*, const void*, std::uint32_t);
 static AddPoolSlotFunction add_pool_slot_trampoline = nullptr;
 
@@ -240,7 +240,7 @@ static void __fastcall OnAddPoolSlot(void* pool, void*, const void* element, std
   });
 }
 
-// BatmanAC.exe's pooled mesh particle update(delta time, mode, rate), __thiscall, ret 0Ch, on the game thread. It has its
+// BatmanAC.exe pooled mesh particle update(delta time, mode, rate), __thiscall, ret 0Ch, on the game thread. It has its
 // owner (+0x44) build a new emitter data (owner +0x18) with one instance record per slot in slot order, before the tick
 // removes or reorders any slot.
 using UpdateMeshPoolFunction = void(__thiscall*)(void*, float, std::uint32_t, float);
@@ -256,16 +256,17 @@ static void __fastcall OnUpdateMeshPool(void* pool, void*, float delta_time, std
     const auto* slots = EngineField<const std::byte*>(pool, POOL_SLOTS_FIELD);
     const auto stride = EngineField<std::uint32_t>(pool, POOL_SLOT_STRIDE_FIELD);
     const std::unique_lock lock(mesh_particles.mutex);
-    // The update's Init listed the emitter data it built. An update that built none (an empty pool, or one it skipped)
-    // leaves the owner's last one, already taken by its own update.
+    // The update Init listed the emitter data it built. An update that built none (an empty pool, or one it skipped)
+    // leaves the last one of the owner, already taken by the update that built it.
     const auto entry = mesh_particles.emitter_datas.find(data);
     if (entry == mesh_particles.emitter_datas.end()) return;
     auto& [listed_data, record] = *entry;
     if (record.pool != 0u) return;
-    // A data without an update (the engine's records not allocated) is still the pool's: its instanced draw takes the mask.
+    // A data without an update (the engine records not allocated) still belongs to the pool: its instanced draw takes
+    // the mask.
     record.pool = reinterpret_cast<std::uintptr_t>(pool);
     const auto* written_records = EngineField<const std::byte*>(emitter_data, MESH_DATA_INSTANCE_RECORDS_FIELD);
-    // The engine's allocation of the records can fail; the update then exits before it writes any.
+    // The engine allocation of the records can fail; the update then exits before it writes any.
     if (written_records == nullptr) return;
     auto update = std::make_shared<PoolUpdate>(PoolUpdate{.serial = ++mesh_particles.serial, .records = {written_records, written_records + count * POOL_INSTANCE_BYTES}});
     update->ids.reserve(count);
@@ -295,8 +296,8 @@ static void __fastcall OnDestroyMeshPool(void* pool, void*) {
   destroy_mesh_pool_trampoline(pool);
 }
 
-// BatmanAC.exe's emitter data base destructor body, __thiscall, which every emitter data's destructor (mesh and sprite
-// included) runs last: its record goes with it, so a later emitter data at the same address never reads it.
+// BatmanAC.exe emitter data base destructor body, __thiscall, which every emitter data destructor (mesh and sprite
+// included) runs last: its record is erased with it, so a later emitter data at the same address never reads it.
 static DestroyObjectFunction destroy_emitter_data_trampoline = nullptr;
 
 static void __fastcall OnDestroyEmitterData(void* data, void*) {
@@ -307,9 +308,9 @@ static void __fastcall OnDestroyEmitterData(void* data, void*) {
   destroy_emitter_data_trampoline(data);
 }
 
-// BatmanAC.exe's emitter instance base destructor body, __thiscall, which every emitter instance's destructor (mesh and
-// sprite included) runs: the instance's spawn serials go with it, so a later instance at the same address starts without
-// them, and the render thread's records of it are queued to end.
+// BatmanAC.exe emitter instance base destructor body, __thiscall, which every emitter instance destructor (mesh and
+// sprite included) runs: the instance spawn serials are erased with it, so a later instance at the same address starts
+// without them, and the render-thread records of it are queued to end.
 static DestroyObjectFunction destroy_emitter_instance_trampoline = nullptr;
 
 static void __fastcall OnDestroyEmitterInstance(void* instance, void*) {
@@ -321,10 +322,10 @@ static void __fastcall OnDestroyEmitterInstance(void* instance, void*) {
   destroy_emitter_instance_trampoline(instance);
 }
 
-// BatmanAC.exe's particle instanced mesh vertex factory shader parameters' Set(shader, vertex factory, view), which the
-// pools' and the APEX instanced factories share: it writes the view's PreViewTranslation (+0x240) through the
-// instanced translation parameter (+0x10: VS constant slot, byte offset, size) into the RHI's copy of that slot, at most
-// 12 bytes. __thiscall with three stack arguments: ret 0Ch.
+// BatmanAC.exe particle instanced mesh vertex factory shader parameters Set(shader, vertex factory, view), which the
+// pool and APEX instanced factories share: it writes the view PreViewTranslation (+0x240) through the instanced
+// translation parameter (+0x10: VS constant slot, byte offset, size) into the RHI copy of that slot, at most 12 bytes.
+// __thiscall with three stack arguments: ret 0Ch.
 using SetInstancedMeshParametersFunction = void(__thiscall*)(void*, void*, void*, void*);
 static SetInstancedMeshParametersFunction set_instanced_mesh_parameters_trampoline = nullptr;
 
@@ -350,15 +351,15 @@ static void __fastcall OnSetInstancedMeshParameters(void* parameters, void*, voi
   });
 }
 
-// The D3D11 RHI's DrawIndexedPrimitiveUP(primitive type, min vertex, vertex count, primitive count, index data, index
-// stride, vertex data, vertex stride): it copies the CPU's indices and vertices into the RHI's ring buffers, at new
-// offsets each call, and draws them there. __thiscall with eight stack arguments: ret 20h.
+// The D3D11 RHI DrawIndexedPrimitiveUP(primitive type, min vertex, vertex count, primitive count, index data, index
+// stride, vertex data, vertex stride): it copies the CPU indices and vertices into the RHI ring buffers, at new offsets
+// each call, and draws them there. __thiscall with eight stack arguments: ret 20h.
 using DrawIndexedPrimitiveUpFunction = void(__thiscall*)(void*, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, const void*, std::uint32_t,
                                                          const void*, std::uint32_t);
 static DrawIndexedPrimitiveUpFunction draw_indexed_primitive_up_trampoline = nullptr;
 
-// The sprite fill's last call on this thread, until the RHI draws what it wrote: its emitter data, its vertex block (the
-// RHI's scratch buffer the draw from CPU data hands on) and each quad's particle slot in the instance, after the sort.
+// The last sprite fill call on this thread, until the RHI draws what it wrote: its emitter data, its vertex block (the
+// RHI scratch buffer the draw from CPU data hands on) and the instance particle slot of each quad, after the sort.
 struct SpriteFill {
   const void* data = nullptr;
   const std::byte* vertices = nullptr;
@@ -377,10 +378,10 @@ static void __fastcall OnDrawIndexedPrimitiveUp(void* rhi, void*, std::uint32_t 
   sprite_fill.vertices = nullptr;
 }
 
-// BatmanAC.exe's sprite emitter data fill(vertices, indices, order), __thiscall, ret 0Ch, on the render thread inside the
-// RHI's DrawMesh, before the draw from CPU data: quad i (vertices 4i to 4i + 3) shows the particle in slot
-// WORD [[data + 0xA4] + 2k], k the index position of order entry i (i without an order), for the first
-// min(data + 0x90, data + 0xCC) particles (all of data + 0x90 when + 0xCC is negative). It returns 1.
+// BatmanAC.exe sprite emitter data fill(vertices, indices, order), __thiscall, ret 0Ch, on the render thread inside the
+// RHI DrawMesh, before the draw from CPU data: quad i (vertices 4i to 4i + 3) shows the particle in slot WORD [[data +
+// 0xA4] + 2k], k the index position of order entry i (i without an order), for the first min(data + 0x90, data + 0xCC)
+// particles (all of data + 0x90 when + 0xCC is negative). It returns 1.
 using FillSpriteVerticesFunction = std::uint32_t(__thiscall*)(void*, void*, void*, const void*);
 static FillSpriteVerticesFunction fill_sprite_vertices_trampoline = nullptr;
 
@@ -388,7 +389,7 @@ static std::uint32_t __fastcall OnFillSpriteVertices(void* data, void*, void* ve
   const std::uint32_t result = fill_sprite_vertices_trampoline(data, vertices, indices, order);
   sprite_fill.data = nullptr;
   RunAtBoundary("out of memory in the sprite fill hook", [&]() {
-    // Only the player render keeps sprite history; other renders' depth-writing sprites take the mask.
+    // Only the player render keeps sprite history; depth-writing sprites of other renders take the mask.
     if (!aa_resolving.load() || render_bracket.render != SceneRender::PLAYER) return;
     const auto particle_count = EngineField<std::int32_t>(data, SPRITE_DATA_PARTICLE_COUNT_FIELD);
     const auto max_drawn = EngineField<std::int32_t>(data, SPRITE_DATA_MAX_DRAWN_FIELD);
@@ -424,16 +425,16 @@ static std::uintptr_t __fastcall OnRainRender(void* proxy, void*, void* a1, void
 constexpr UINT RECORDED_VERTEX_BUFFER_SLOTS = CAPTURED_VERTEX_BUFFER_SLOTS;
 constexpr UINT RECORDED_RESOURCE_SLOTS = 32u;
 constexpr UINT RECORDED_SAMPLER_SLOTS = D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
-// The vertex and pixel stages of a held-back draw's constants.
+// The vertex and pixel stages of held-back draw constants.
 constexpr std::size_t RECORDED_CONSTANT_STAGES = 2u;
 
-// The game's state at a held-back draw. Its streams are the engine's buffers, checked against the engine's writes at the
-// replay, or DrawPrimitiveUP's vertices as the CPU handed them; its constants are the engine RHI's CPU copies.
+// The game state at a held-back draw. Its streams are the engine buffers, checked against engine writes at the replay,
+// or the DrawPrimitiveUP vertices as the CPU handed them; its constants are the engine RHI CPU copies.
 struct RecordedDraw {
-  // Owned by the slot and reused from frame to frame: the uploads of the CPU's values, made and filled at the draw.
+  // Owned by the slot and reused from frame to frame: the uploads of the CPU values, made and filled at the draw.
   std::array<std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>, RECORDED_CONSTANT_STAGES> constant_uploads = {};
   ID3D11Buffer* cpu_vertex_upload = nullptr;
-  // Slot 0 was DrawPrimitiveUP's ring buffer: the replay binds cpu_vertex_upload there.
+  // Slot 0 was the DrawPrimitiveUP ring buffer: the replay binds cpu_vertex_upload there.
   bool draws_cpu_vertices = false;
   // The constant slots bound at the draw, whose uploads the replay binds.
   std::array<std::bitset<VERTEX_CONSTANT_SLOTS>, RECORDED_CONSTANT_STAGES> constant_slots = {};
@@ -446,8 +447,8 @@ struct RecordedDraw {
   ID3D11Buffer* index_buffer = nullptr;
   DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
   UINT index_offset = 0u;
-  // The engine's write version of each vertex buffer the input layout reads, then the index buffer, at the draw (0: a
-  // record without a write yet); none for a slot not compared: unbound, not read, or DrawPrimitiveUP's vertices.
+  // The engine write version of each vertex buffer the input layout reads, then the index buffer, at the draw (0: a
+  // record without a write yet); none for a slot not compared: unbound, not read, or the DrawPrimitiveUP vertices.
   std::array<std::optional<std::uint64_t>, RECORDED_VERTEX_BUFFER_SLOTS + 1u> buffer_versions = {};
   ID3D11VertexShader* vertex_shader = nullptr;
   ID3D11GeometryShader* geometry_shader = nullptr;
@@ -471,8 +472,8 @@ struct RecordedDraw {
   std::uint32_t pixel_shader_hash = 0u;
 };
 
-// Draws held back until the upscaler's entry replays them into the scene color surface with their recorded viewports,
-// world-space draws after the upscale moved by the jitter; the engine's copy of the surface follows. Render thread only.
+// Draws held back until the upscaler entry replays them into the scene color surface with their recorded viewports,
+// world-space draws after the upscale moved by the jitter; the engine copy of the surface follows. Render thread only.
 struct ParticleRecorder {
   std::vector<RecordedDraw> draws;
   std::size_t count = 0u;
@@ -511,7 +512,7 @@ static void ReleaseRecordedReferences(RecordedDraw* draw) {
   release(&draw->depth_view);
 }
 
-// Drops held-back draws that were not replayed and, on teardown, the slots' uploads.
+// Drops held-back draws that were not replayed and, on teardown, the slot uploads.
 static void ClearRecordedDraws(bool release_uploads) {
   for (std::size_t i = 0u; i < particle_recorder.count; ++i) {
     ReleaseRecordedReferences(&particle_recorder.draws[i]);
@@ -539,10 +540,10 @@ static void ClearRecordedDraws(bool release_uploads) {
   particle_recorder.draws.clear();
 }
 
-// A draw of the player render before the upscaler pass, as the engine's brackets make it: a held-back one is recorded and
-// replayed at the next upscaler entry (over the upscaler's output, into the scene after a failed upscale, or before the
-// upscale at group 1's effect call); an effect into the engine's scene color surface is drawn again into the effect color.
-// In the later groups an effect is a draw whose material's pixel constants follow the engine's time, whatever its
+// A draw of the player render before the upscaler pass, classified by the engine brackets: a held-back one is recorded
+// and replayed at the next upscaler entry (over the upscaler output, into the scene after a failed upscale, or before
+// the upscale at the group 1 effect call); an effect into the engine scene color surface is drawn again into the effect
+// color. In the later groups an effect is a draw whose material pixel constants follow the engine time, whatever its
 // bracket. True when the draw was recorded, so the original is skipped.
 [[nodiscard]] static bool RecordParticleDraw(ID3D11DeviceContext* context, const DrawArguments& draw, std::uint32_t vertex_shader_hash, std::uint32_t pixel_shader_hash, EffectDraw effect_draw,
                                              bool in_later_group, bool time_driven) {
@@ -567,10 +568,10 @@ static void ClearRecordedDraws(bool release_uploads) {
     ReleaseRecordedReferences(&recorded);
     return CountSkip(Skip::PARTICLE_NOT_QUALIFYING, pixel_shader_hash);
   }
-  // Drawn again over black into the effect color with the game's blend and depth, so that it holds what the effects add
+  // Drawn again over black into the effect color with the game blend and depth, so that it holds what the effects add
   // to each pixel; the game then draws it as usual.
   if (masked) {
-    // The upscaler makes the effect color at the scene color's size; until it remakes it after a resize, no redraw.
+    // The upscaler makes the effect color at the scene color size; until it remakes it after a resize, no redraw.
     D3D11_TEXTURE2D_DESC scene_color_desc = {};
     scene_color_texture->GetDesc(&scene_color_desc);
     if (scene_color_desc.Width != resolve_state.width || scene_color_desc.Height != resolve_state.height) {
@@ -579,8 +580,8 @@ static void ClearRecordedDraws(bool release_uploads) {
     }
     if (const ComputeTarget& effect_color = resolve_state.outputs[2]; effect_color.rtv.handle != 0u) {
       auto* effect_rtv = reinterpret_cast<ID3D11RenderTargetView*>(effect_color.rtv.handle);
-      // A draw that writes depth or stencil is drawn again without those writes: the game's draw follows and must
-      // still pass its depth and stencil tests against the values it is about to write.
+      // A draw that writes depth or stencil is drawn again without those writes: the game draw follows and must still
+      // pass its depth and stencil tests against the values it is about to write.
       CD3D11_DEPTH_STENCIL_DESC no_write_desc{CD3D11_DEFAULT{}};
       if (recorded.depth_state != nullptr) {
         recorded.depth_state->GetDesc(&no_write_desc);
@@ -626,9 +627,9 @@ static void ClearRecordedDraws(bool release_uploads) {
         context->OMSetDepthStencilState(redraw_depth_state, recorded.stencil_ref);
       }
       IssueDraw(context, draw);
-      // A museum glass draw also writes its device depth where it passes the game's depth test, into a target whose MIN
-      // blend keeps the nearest pane (a smaller device depth is nearer); the prepare pass gives that pane the camera's
-      // motion. Its shader reads SV_Position from the register the game's vertex shader writes it to.
+      // A museum glass draw also writes its device depth where it passes the game depth test, into a target whose MIN
+      // blend keeps the nearest pane (a smaller device depth is nearer); the prepare pass gives that pane the camera
+      // motion. Its shader reads SV_Position from the register the game vertex shader writes it to.
       if (const ComputeTarget& glass_depth = resolve_state.outputs[3]; translucency_bracket.museum_glass && glass_depth.rtv.handle != 0u) {
         ID3D11GeometryShader* geometry_shader = nullptr;
         context->GSGetShader(&geometry_shader, nullptr, nullptr);
@@ -719,8 +720,8 @@ static void ClearRecordedDraws(bool release_uploads) {
   context->PSGetShader(&recorded.pixel_shader, nullptr, nullptr);
   context->PSGetShaderResources(0u, RECORDED_RESOURCE_SLOTS, recorded.pixel_resources.data());
   context->PSGetSamplers(0u, RECORDED_SAMPLER_SLOTS, recorded.pixel_samplers.data());
-  // Recorded with the game's samplers; a replay binds their twins at the slots that held twins while BindsBiasedSamplers()
-  // holds (before the upscale, LOD bias on), else these.
+  // Recorded with the game samplers; a replay binds their twins at the slots that held twins while
+  // BindsBiasedSamplers() holds (before the upscale, LOD bias on), else these.
   recorded.twinned_sampler_slots = SwapTwinsForGameSamplers(recorded.pixel_samplers);
   context->RSGetState(&recorded.rasterizer_state);
   UINT viewport_count = 1u;
@@ -730,7 +731,7 @@ static void ClearRecordedDraws(bool release_uploads) {
   recorded.arguments = draw;
   recorded.world_space = effect_draw == EffectDraw::HELD_BACK_WORLD;
 
-  // The engine's write version of a buffer the draw binds. One without a lock record gets a record at version 0, so that
+  // The engine write version of a buffer the draw binds. One without a lock record gets a record at version 0, so that
   // a first engine lock before the replay shows as a rewrite; none for an RHI ring buffer (DYNAMIC without a record).
   auto engine_version = [](ID3D11Buffer* buffer) {
     std::optional<std::uint64_t> version;
@@ -754,8 +755,8 @@ static void ClearRecordedDraws(bool release_uploads) {
   std::bitset<RECORDED_VERTEX_BUFFER_SLOTS> read_slots;
   // A layout not known reads every slot: each bound buffer is kept.
   [[maybe_unused]] const bool known_layout = ReadVertexSlotsOf(recorded.input_layout, &read_slots);
-  // A DYNAMIC buffer no engine lock wrote is an RHI ring buffer, rewritten before the replay: kept only as
-  // DrawPrimitiveUP's vertices, which the RHI copies to slot 0 and the slot's upload takes now.
+  // A DYNAMIC buffer no engine lock wrote is an RHI ring buffer, rewritten before the replay: kept only as the
+  // DrawPrimitiveUP vertices, which the RHI copies to slot 0 and the slot upload takes now.
   context->IAGetVertexBuffers(0u, RECORDED_VERTEX_BUFFER_SLOTS, recorded.vertex_buffers.data(), recorded.strides.data(), recorded.offsets.data());
   for (UINT i = 0u; i < RECORDED_VERTEX_BUFFER_SLOTS; ++i) {
     ID3D11Buffer* const buffer = recorded.vertex_buffers[i];
@@ -811,8 +812,8 @@ static void ClearRecordedDraws(bool release_uploads) {
     }
   }
 
-  // The values of the constant buffers the draw's shaders declare, as the engine RHI's CPU copies have them, uploaded into
-  // the slot's own buffers. A shader not known declares every slot.
+  // The values of the constant buffers the draw shaders declare, as the engine RHI CPU copies have them, uploaded into
+  // the buffers the held-back slot owns. A shader not known declares every slot.
   std::array<std::uint16_t, RECORDED_CONSTANT_STAGES> declared_slots = {UINT16_MAX, UINT16_MAX};
   {
     const std::shared_lock lock(motion_shaders.mutex);
@@ -864,11 +865,11 @@ static void ClearRecordedDraws(bool release_uploads) {
   return true;
 }
 
-// A pool's or CPU-instanced emitter's instanced draw replays its instance stream from last frame's records, in the slot
-// bound with the engine's instance buffer, which the draw's Render creates on its first draw of the emitter data: that
-// slot, whether the engine draws as many instances as its emitter data counts (one per record), the instanced
-// translation parameter the engine's Set kept for the draw's vertex shader, and a CPU-instanced emitter's instances
-// paired with last frame's.
+// An instanced draw of a pool or CPU-instanced emitter replays its instance stream from the last-frame records, in the
+// slot bound with the engine instance buffer, which the draw Render creates on its first draw of the emitter data: that
+// slot, whether the engine draws as many instances as the emitter data counts (one per record), the instanced
+// translation parameter the engine Set kept for the draw vertex shader, and the instances of a CPU-instanced emitter
+// paired with those of last frame.
 static void PairPoolInstances(reshade::api::command_list* cmd_list, const DrawArguments& draw,
                               const std::array<ID3D11Buffer*, CAPTURED_VERTEX_BUFFER_SLOTS>& current_vertex_buffers, MarkedDraw* marked) {
   const std::uint64_t frame = resolve_state.player_render;
@@ -942,10 +943,11 @@ static void PairPoolInstances(reshade::api::command_list* cmd_list, const DrawAr
   }
 }
 
-// A sprite draw in the player's view keeps each quad's four vertices by its particle (emitter instance, slot, the slot's
-// spawn serial) and the instance's VS b0, from the engine RHI's CPU copy. Its last frame is this render's quads with
-// last render's vertices of the same particles and last render's b0 of the instance, staged before the replay changes
-// the pipeline; a quad whose particle last render did not draw keeps this render's vertices and is excluded (the mask).
+// A sprite draw in the player view keeps the four vertices of each quad by particle (emitter instance, slot, the slot
+// spawn serial) and the instance VS b0, from the engine RHI CPU copy. Its last frame is the quads of this render with
+// the last-render vertices of the same particles and the last-render b0 of the instance, staged before the replay
+// changes the pipeline; a quad whose particle last render did not draw keeps the vertices of this render and is
+// excluded (the mask).
 static void PairSpriteQuads(const std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>& current_constants, MarkedDraw* marked) {
   const std::uint64_t frame = resolve_state.player_render;
   const std::vector<std::uint16_t>& slots = sprite_fill.slots;
@@ -971,8 +973,8 @@ static void PairSpriteQuads(const std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOT
   // shader declares leave it invalid.
   const auto [recorded, inserted] = now.constants.try_emplace(constants_key);
   auto& [recorded_key, recorded_constants] = *recorded;
-  // Each particle's quad from its first fill of the render; a later fill of other bytes (the fill writes the
-  // particle's old position back after its quad) leaves it ambiguous.
+  // The quad of each particle from its first fill of the render; a later fill of other bytes (the fill writes the old
+  // particle position back after its quad) leaves it ambiguous.
   for (std::size_t quad = 0u; quad < slots.size(); ++quad) {
     const std::span<const std::byte> written(cpu_data_draw.vertices + quad * SPRITE_QUAD_BYTES, SPRITE_QUAD_BYTES);
     const auto [kept, kept_inserted] = now.quads.try_emplace(particle_key(slots[quad]));

@@ -1,16 +1,16 @@
-// The Ocean Waves' motion: the game's Waves vertex shader position at this render and at last render, for the grid point
-// that held the same world point then, with that point's rim fade as the game's vertex buffer computes it.
+// The Ocean Waves motion: the game Waves vertex shader position at this render and at last render, for the grid point
+// that held the same world point then, with the rim fade of that point as the game vertex buffer computes it.
 
 #include "./upscaling_ocean_motion.hlsli"
 
-// Adds one wave's height and horizontal displacement, from its b0 rows: direction, frequencies and phases.
+// Adds the height and horizontal displacement of one wave, from its b0 rows: direction, frequencies and phases.
 void AddWave(float4 ripple, float4 sample_position, float4 direction, float4 frequencies, float4 phases, inout float height, inout float2 horizontal) {
   const float4 phase = (ripple * 400.f + dot(direction.yx, sample_position.zw)) * frequencies + phases;
   height += dot(abs(frac(phase) - 0.5f), 0.5f);
   horizontal += dot(abs(frac(phase + 0.25f) * 2.f - 1.f) - 0.5f, frequencies) * direction.xy;
 }
 
-// The displaced, translated world position of a grid point with its rim fade, as the game's shader computes it.
+// The displaced, translated world position of a grid point with its rim fade, as the game shader computes it.
 float4 WavesWorld(float4 constants[29], float2 grid, float rim) {
   float4 world = GridWorld(constants, grid);
   // The world point the waves are sampled at (the camera position added back).

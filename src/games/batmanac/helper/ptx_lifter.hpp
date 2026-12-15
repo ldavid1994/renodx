@@ -17,17 +17,18 @@
 #include <utility>
 #include <vector>
 
-// Lifts PhysXCore's 32-bit PTX modules (.address_size 32, sm_52) to 64-bit addressing in one D3D12 buffer that mirrors
-// PhysX's device memory: every global address becomes base_delta + zext(ptr32), with base_delta an appended .u64 entry
-// parameter, so the kernels' own 32-bit pointer arithmetic is unchanged. Shared and local addresses stay 32-bit.
-//  - ld/st/atom/red .global and generic: the address register or immediate is zero-extended and moved by base_delta.
-//  - .const symbols live in the mirror at their 32-bit device address: ld.const becomes ld.global there, and mov.u32
-//    of a symbol becomes its address.
-//  - cvta.to.global.u32 is the identity on a 32-bit global address and becomes mov.b32. A cvta to or from a shared or
-//    local address is a lift error: generic accesses are lifted as global ones.
-//  - tex.1d on a texture reference reads the mirror through its TextureSlot {address, count, channels, 0} at a fixed
-//    64-bit GPU address; an index outside [0, count) reads zeros.
-//  - .func definitions and declarations are dropped: the modules make no calls.
+// Lifts the 32-bit PhysXCore PTX modules (.address_size 32, sm_52) to 64-bit addressing in one D3D12 buffer that
+// mirrors PhysX device memory: every global address becomes base_delta + zext(ptr32), with base_delta an appended .u64
+// entry parameter, so 32-bit pointer arithmetic inside the kernels is unchanged. Shared and local addresses stay
+// 32-bit.
+// - ld/st/atom/red .global and generic: the address register or immediate is zero-extended and moved by base_delta.
+// - .const symbols live in the mirror at their 32-bit device address: ld.const becomes ld.global there, and mov.u32
+// of a symbol becomes its address.
+// - cvta.to.global.u32 is the identity on a 32-bit global address and becomes mov.b32. A cvta to or from a shared or
+// local address is a lift error: generic accesses are lifted as global ones.
+// - tex.1d on a texture reference reads the mirror through its TextureSlot {address, count, channels, 0} at a fixed
+// 64-bit GPU address; an index outside [0, count) reads zeros.
+// - .func definitions and declarations are dropped: the modules make no calls.
 namespace batmanac::physx_bridge {
 
 struct LiftInputs {

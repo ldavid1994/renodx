@@ -1,4 +1,4 @@
-// GT-VBAO's first pass: XeGTAO's view-depth pyramid (5 mips) from the scene depth.
+// First GT-VBAO pass: the XeGTAO view-depth pyramid (5 mips) from the scene depth.
 
 #include "./gtvbao_common.hlsli"
 

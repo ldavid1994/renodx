@@ -41,7 +41,7 @@ void main(
   float3 ramp = fresnel * float3(0.449999988f, 1.20000005f, 1.70000005f)
                 + float3(0.0500000007f, 0.300000012f, 0.300000012f);
 
-  // The tangent-space reflection vector, through the vertex's tangent basis into the cube map's space.
+  // The tangent-space reflection vector, through the vertex tangent basis into cube map space.
   float3 reflected = bump * dot(bump, view) * 2.f - view;
   float3 tangent = normalize(v0.xyz);
   float3 normal = normalize(v1.xyz);

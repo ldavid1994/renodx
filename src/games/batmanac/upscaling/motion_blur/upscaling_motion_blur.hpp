@@ -33,23 +33,23 @@ struct MotionBlurState {
   reshade::api::pipeline tile_max_pipeline = {0};
   reshade::api::pipeline neighbor_max_pipeline = {0};
   reshade::api::pipeline gather_pipeline = {0};
-  // The longest blur half-vector of each tile and of each tile's 3x3 neighborhood, and the blurred upscaler output.
+  // The longest blur half-vector of each tile and of its 3x3 neighborhood, and the blurred upscaler output.
   ComputeTarget tile_max = {};
   ComputeTarget neighbor_max = {};
   ComputeTarget blurred = {};
   // The scene size the targets were made for; 0 without targets.
   std::uint32_t width = 0u;
   std::uint32_t height = 0u;
-  // When the previous resolve reached the composite, by the wall clock; empty before the device's first.
+  // When the previous resolve reached the composite, by the wall clock; empty before the first on this device.
   std::optional<std::chrono::steady_clock::time_point> previous_resolve_time;
-  // Set when creating its passes or targets failed: motion blur stays off until the device's end.
+  // Set when creating its passes or targets failed: motion blur stays off until the device end.
   bool failed = false;
 };
 
 static MotionBlurState motion_blur;
 
-// The game's motion blur (its launcher setting): on top of it, the add-on's would blur the frame twice. Off before the
-// engine hooks.
+// The game motion blur (its launcher setting): on top of it, add-on motion blur would blur the frame twice. Off before
+// the engine hooks.
 [[nodiscard]] static bool GameMotionBlurOn() {
   return game_image != 0u && EngineField<std::uint32_t>(reinterpret_cast<const void*>(game_image), SYSTEM_SETTINGS_MOTION_BLUR_OFFSET) != 0u;
 }
@@ -62,13 +62,14 @@ static void DestroyMotionBlurTargets(reshade::api::device* device) {
   motion_blur.height = 0u;
 }
 
-// The upscaler output the composite draws, between the wait for the host's output and the composite: blurred by the
+// The upscaler output the composite draws, between the wait for the host output and the composite: blurred by the
 // motion handed to the upscaler while Motion Blur is on and the history holds (no blur across a camera cut), else
-// host_link.output_srv. The passes use the input pass's layout and compute slots, which Resolve saves and restores.
-// Switched Off, or with the game's motion blur on, the targets are released.
+// host_link.output_srv. The passes use the input pass layout and compute slots, which Resolve saves and restores.
+// Switched Off, or with the game motion blur on, the targets are released.
 [[nodiscard]] static ID3D11ShaderResourceView* MotionBlurredOutput(reshade::api::command_list* cmd_list, const UpscalingConstants& constants, bool history_valid) {
   auto* device = cmd_list->get_device();
-  // The wall clock, not the game's time: slow motion keeps its short streaks, and a hitch's long frame is scaled down.
+  // The wall clock, not the game time: slow motion keeps its short streaks, and the long frame of a hitch is scaled
+  // down.
   const auto resolve_time = std::chrono::steady_clock::now();
   const double frame_seconds = (motion_blur.previous_resolve_time.has_value() ? std::chrono::duration<double>(resolve_time - *motion_blur.previous_resolve_time).count() : 0.0);
   motion_blur.previous_resolve_time = resolve_time;
@@ -80,7 +81,7 @@ static void DestroyMotionBlurTargets(reshade::api::device* device) {
   }
   if (motion_blur.failed || !history_valid) return host_link.output_srv;
 #ifndef NDEBUG
-  // The debug views show the upscaler's inputs: the image stays unblurred.
+  // The debug views show the upscaler inputs: the image stays unblurred.
   if (shader_injection->custom_dlaa_debug_view != 0.f) return host_link.output_srv;
 #endif
 

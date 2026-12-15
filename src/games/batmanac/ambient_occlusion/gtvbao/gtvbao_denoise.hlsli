@@ -1,4 +1,4 @@
-// GT-VBAO's denoise: XeGTAO's edge-aware blur of the occlusion term, GTVBAO_LAST_PASS 1 for the last pass (full
+// GT-VBAO denoise: the XeGTAO edge-aware blur of the occlusion term, GTVBAO_LAST_PASS 1 for the last pass (full
 // strength, the term scaled back to visibility), 0 for the passes before it.
 
 #include "./gtvbao_common.hlsli"

@@ -59,11 +59,12 @@
 #include "./upscaling_passes.hpp"
 #include "./upscaling_hooks.hpp"
 
-// Temporal anti-aliasing (NVIDIA DLAA or AMD FSR at native resolution) for a game without it. The player view's projection matrix is jittered where
-// ULocalPlayer::CalcSceneView hands it to the FSceneView constructor: every matrix the renderer derives from it
-// (view-projection, its inverse, screen to shadow) stays consistent. At the upscaler's entry (group 3's begin or the
-// group-6 post-process call, as UpscalePlace sets out), compute passes write DLSS's inputs from the scene, which
-// holds 1 - device depth in alpha, the 64-bit host runs the upscaler and its output replaces the scene.
+// Temporal anti-aliasing (NVIDIA DLAA or AMD FSR at native resolution) for a game without it. The player view
+// projection is jittered where ULocalPlayer::CalcSceneView hands it to the FSceneView constructor, so every matrix the
+// renderer derives from it (view-projection, its inverse, screen to shadow) stays consistent. At the upscaler entry
+// (the group 3 begin or the group-6 post-process call, as UpscalePlace sets out), compute passes write the DLSS inputs
+// from the scene, which holds 1 - device depth in alpha; the 64-bit host runs the upscaler and its output replaces the
+// scene.
 namespace batmanac::upscaling {
 
 static void OnDestroyPipeline(reshade::api::device* /*device*/, reshade::api::pipeline pipeline) {
@@ -71,9 +72,9 @@ static void OnDestroyPipeline(reshade::api::device* /*device*/, reshade::api::pi
   instanced_translation_parameters.erase(static_cast<std::uintptr_t>(pipeline.handle));
 }
 
-// At the player's view state's first draw into the main depth before the upscaler pass, records its views: the per-view
-// buffers the engine's view setup last wrote and that view's PreViewTranslation. Without the engine's view setup hook
-// there are no view state records.
+// At the first draw of the player view state into the main depth before the upscaler pass, records its views: the
+// per-view buffers the engine view setup last wrote and the PreViewTranslation of that view. Without the engine view
+// setup hook there are no view state records.
 static void CaptureViewBuffer(ID3D11DeviceContext* context) {
   if (set_view_parameters_trampoline == nullptr) return;
   const std::uint64_t frame = resolve_state.player_render;
@@ -97,7 +98,7 @@ static void CaptureViewBuffer(ID3D11DeviceContext* context) {
   depth_view->Release();
   if (static_cast<float>(depth_desc.Width) != resolve_state.render_width || static_cast<float>(depth_desc.Height) != resolve_state.render_height
       || depth_desc.SampleDesc.Count != 1u) return;
-  // Only the render thread adds records, and only the view state's end erases one: the record outlives the lock.
+  // Only the render thread adds records, and only the view state end erases one: the record outlives the lock.
   FamilyView* recording = nullptr;
   {
     const std::unique_lock lock(view_state_views.mutex);
@@ -117,14 +118,14 @@ static void CaptureViewBuffer(ID3D11DeviceContext* context) {
   }
 }
 
-// The CPU's whole uploads of constant buffers.
+// Whole constant buffer uploads by the CPU.
 static bool OnUpdateBufferRegion(reshade::api::device* device, const void* data, reshade::api::resource dest, uint64_t dest_offset, uint64_t size) {
   // The scene render hook prunes these records; without it none are kept.
   if (device != game_device.load() || render_scene_trampoline == nullptr) return false;
   const reshade::api::resource_desc desc = device->get_resource_desc(dest);
   const reshade::api::resource_usage usage = desc.usage;
-  // A whole-buffer update reports its size as UINT64_MAX: the buffer's own size bounds the copy.
-  // Uploads into vertex and index buffers also come from the engine's other threads, which must not read the settings.
+  // A whole-buffer update reports its size as UINT64_MAX: the buffer size bounds the copy. Uploads into vertex and
+  // index buffers also come from other engine threads, which must not read the settings.
   if ((usage & reshade::api::resource_usage::constant_buffer) != 0 && aa_enabled != 0.f) {
     RunAtBoundary("out of memory at a constant buffer upload", [&]() {
       ForgetDestroyedBuffers();
@@ -136,7 +137,7 @@ static bool OnUpdateBufferRegion(reshade::api::device* device, const void* data,
         values.assign(uploaded, uploaded + std::min(size, desc.buffer.size) / sizeof(float));
         frame = resolve_state.player_render;
       } else {
-        // Another update leaves the buffer's last whole upload behind its contents.
+        // Another update leaves the last whole upload behind the buffer contents.
         resolve_state.uploaded_constants.erase(dest.handle);
       }
     });
@@ -144,9 +145,9 @@ static bool OnUpdateBufferRegion(reshade::api::device* device, const void* data,
   return false;
 }
 
-// The game can destroy resources on any thread: an engine-written buffer's record ends here, before a new buffer can take
-// its address; the render thread, which alone touches the upload maps, forgets the rest at the scene render hook;
-// without that hook none are queued.
+// The game can destroy resources on any thread: the record of an engine-written buffer ends here, before a new buffer
+// can take its address; the render thread, which alone touches the upload maps, forgets the rest at the scene render
+// hook; without that hook none are queued.
 static void OnDestroyResource(reshade::api::device* device, reshade::api::resource resource) {
   if (device != game_device.load()) return;
   const reshade::api::resource_usage usage = device->get_resource_desc(resource).usage;
@@ -162,9 +163,9 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
   });
 }
 
-// Offers a game draw to held back, motion takeover, then pass detection. True when one recorded or issued it, so the game's
-// is skipped; an effect-color redraw draws it again and lets it continue. A game's draw already issued stays skipped when
-// the work after it runs out of memory.
+// Offers a game draw to held back, motion takeover, then pass detection. True when one recorded or issued it, so the
+// game draw is skipped; an effect-color redraw draws it again and lets it continue. A game draw already issued stays
+// skipped when the work after it runs out of memory.
 [[nodiscard]] static bool DispatchDraw(reshade::api::command_list* cmd_list, const DrawArguments& draw) {
   game_draw_issued = false;
   bool handled = false;
@@ -179,9 +180,9 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
     renodx::utils::state::CommandListStateCache state_cache;
     const std::uint32_t vertex_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader, &state_cache);
     CaptureViewBuffer(context);
-    // At a player-view draw of a tessellated or shader-animated mesh, whatever moves: the rows of the slots the engine sets,
-    // from the engine RHI's CPU copies, per primitive section. A draw without its own last frame rebuilds last frame's constants
-    // from the material Set's values instead.
+    // At a player-view draw of a tessellated or shader-animated mesh, whatever moves: the rows of the slots the engine
+    // sets, from the engine RHI CPU copies, per primitive section. A draw without kept last-frame constants rebuilds
+    // them from the material Set values instead.
     if (aa_resolving.load() && SetUpForDrawnMesh(next_scene_info.mesh) && InReplayedPass()) {
       const std::uint64_t frame = resolve_state.player_render;
       const auto view_slot = static_cast<std::uint32_t>(frame & 1u);
@@ -189,14 +190,14 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
       const bool history_draw = hull_shader != 0u
                                 || ShaderAnimatedDraw(mesh_bracket.material, next_scene_info.scene_info, (SetUpForDrawnMesh(next_scene_info.mesh) ? next_scene_info.mesh : 0u),
                                                       mesh_bracket.static_element, mesh_bracket.pass, false);
-      // The draws of a view family with the player's view this frame only.
+      // Only draws of a view family with the player view this frame.
       const bool player_view = IsPlayerViewDraw();
-      // The material values each stage the draw runs read, from the stage's last Set, which is the draw's: a later Set of the
-      // proxy for another draw does not replace what this one read.
+      // The material values read by each stage the draw runs, from the last Set of the stage, which belongs to the
+      // draw: a later Set of the proxy for another draw does not replace what this one read.
       if (player_view && render_bracket.render == SceneRender::PLAYER && mesh_bracket.material != 0u) {
         std::vector<DrawnMaterialValues>& entries = resolve_state.drawn_material_values[next_scene_info.scene_info];
         const bool kept_proxy = KeptProxy(mesh_bracket.material);
-        // Draws of a record's entry that read other values in one render leave no single value a later draw could take.
+        // Draws of one record entry that read different values in one render leave no single value for a later draw.
         auto record = [&](std::vector<DrawnMaterialValues>* records, std::size_t stage, const std::shared_ptr<const MaterialValues>& read_values) {
           auto entry = std::ranges::find_if(*records, [&](const DrawnMaterialValues& drawn) {
             return drawn.proxy == mesh_bracket.material && drawn.stage == stage && drawn.pass == mesh_bracket.pass;
@@ -208,7 +209,7 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
           if (entry->frames[view_slot] != frame) {
             entry->ambiguous[view_slot] = false;
           } else if (recorded != read_values) {
-            // The cache's bytes, compared as the draws read them.
+            // The cache bytes, compared as the draws read them.
             auto same_bytes = [](const std::vector<float>& first, const std::vector<float>& second) {
               return first.size() == second.size() && (first.empty() || std::memcmp(first.data(), second.data(), first.size() * sizeof(float)) == 0);
             };
@@ -218,18 +219,18 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
           entry->frames[view_slot] = frame;
           entry->values[view_slot] = read_values;
         };
-        // Only the stages the draw runs (the vertex stage, and the hull and domain stages when tessellated), each with the
-        // stage's last Set before the draw: the Set on this thread just before it, none when that Set was another proxy's.
-        // A later draw of the scene info that switches to tessellation finds no hull or domain entry and reads the proxy's
-        // record.
+        // Only the stages the draw runs (the vertex stage, and the hull and domain stages when tessellated), each with
+        // the last Set of the stage before the draw: the Set on this thread just before it, none when that Set was for
+        // another proxy. A later draw of the scene info that switches to tessellation finds no hull or domain entry and
+        // reads the proxy record.
         for (std::size_t stage = 0u; stage < material_set_calls.size(); ++stage) {
           if (stage != 0u && hull_shader == 0u) continue;
           const MaterialSetCall& set_call = material_set_calls[stage];
           const bool proxy_set = set_call.proxy == mesh_bracket.material && set_call.frame == frame;
           const std::shared_ptr<const MaterialValues> read_values = (proxy_set ? set_call.values : nullptr);
           record(&entries, stage, read_values);
-          // A kept proxy's record takes the draw's stages from the proxy's own Set: the values the engine evaluated into
-          // the proxy's cache, which every scene info's draw with the proxy reads.
+          // The record of a kept proxy takes the draw stages from the Set of that proxy: the values the engine
+          // evaluated into the proxy cache, which the draws of every scene info with the proxy read.
           if (kept_proxy && proxy_set) {
             const std::unique_lock lock(proxy_material_records.mutex);
             record(&proxy_material_records.records[mesh_bracket.material], stage, read_values);
@@ -238,7 +239,7 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
       }
       if (history_draw && player_view) {
         const std::uint32_t domain_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::domain_shader, &state_cache);
-        // The constant buffer slots each stage's shader declares, and the rows it declares in each.
+        // The constant buffer slots each stage shader declares, and the rows it declares in each.
         std::array<std::uint16_t, 3> declared_slots = {};
         std::array<std::array<std::uint16_t, VERTEX_CONSTANT_SLOTS>, 3> declared_rows = {};
         {
@@ -260,7 +261,7 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
           }
         }
         const std::size_t stages = (hull_shader == 0u ? 1u : 3u);
-        // Each stage's buffers from its first to its last declared slot.
+        // The buffers of each stage, from the first to the last declared slot.
         std::array<std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>, 3> constants = {};
         for (std::size_t stage = 0u; stage < stages; ++stage) {
           if (declared_slots[stage] == 0u) continue;
@@ -325,16 +326,17 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
     // again.
     if (draw.count == 0u || draw.instance_count == 0u) return;
 
-    // After this render's upscale attempt, failed or not: held-back draws would be replayed after the effects drawn since.
+    // After the upscale attempt of this render, failed or not: held-back draws would be replayed after the effects
+    // drawn since.
     const bool after_upscale_attempt = resolve_state.last_attempt_frame == resolve_state.player_render;
     const bool after_fog = render_bracket.after_fog_calls != 0u;
-    // Only the player render draws the upscaled scene: scene captures render their own views into their own targets, and
-    // the HUD and other draws are outside FSceneRenderer::Render.
+    // Only the player render draws the upscaled scene: scene captures render other views into other targets, and the
+    // HUD and other draws are outside FSceneRenderer::Render.
     const bool scene_draw = render_bracket.render == SceneRender::PLAYER;
-    // An Ocean draw of the player render draws its motion into the character targets at the draw, tested as the game draws
-    // it (no depth write; nearer than or at the scene's depth, with the stencil test bound at the draw): the game's shader
-    // position at this render and at last render's grid point of the same world point. Without last render's draw of it,
-    // the mask.
+    // An Ocean draw of the player render draws its motion into the character targets at the draw, tested as the game
+    // draws it (no depth write; nearer than or at the scene depth, with the stencil test bound at the draw): the game
+    // shader position at this render and at the last-render grid point of the same world point. Without a draw of it in
+    // last render, the mask.
     if (ocean_call.has_value() && ocean_call->frame == resolve_state.player_render && scene_draw && aa_resolving.load() && !after_upscale_attempt) {
       const std::uint64_t frame = resolve_state.player_render;
       std::array<ID3D11Buffer*, 2> ocean_buffers = {};
@@ -343,12 +345,12 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
       ID3D11DepthStencilView* depth_view = nullptr;
       context->OMGetRenderTargets(static_cast<UINT>(saved_render_targets.size()), saved_render_targets.data(), &depth_view);
       [&]() {
-        // The b0 rows the Waves and Skirt shaders read, as the engine's RHI held them at the draw.
+        // The b0 rows the Waves and Skirt shaders read, as the engine RHI held them at the draw.
         constexpr std::size_t OCEAN_CONSTANT_FLOATS = 29u * 4u;
         const std::span<const float> constants = RhiConstants(0u, 0u, ocean_buffers[0]);
         if (constants.size() < OCEAN_CONSTANT_FLOATS || ocean_buffers[1] == nullptr) return;
-        // The character targets of the main depth, made here when no other draw made them first. Remaking them for a new size
-        // forgets every Ocean draw, so before this render's is kept.
+        // The character targets of the main depth, made here when no other draw made them first. Remaking them for a
+        // new size forgets every Ocean draw, so this comes before the draw of this render is kept.
         bool targets_ready = false;
         if (depth_view != nullptr) {
           ID3D11Resource* depth_resource = nullptr;
@@ -369,17 +371,18 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
         if (!targets_ready) return;
         ID3D11DepthStencilView* const read_only_depth_view = ReadOnlyDepthView(context, depth_view);
         if (read_only_depth_view == nullptr) return;
-        // The draw's view family's views of this render and last render, with the PreViewTranslations SetParameters took.
+        // The views of the draw view family in this render and last render, with the PreViewTranslations SetParameters
+        // took.
         std::array<FamilyView, 2>* const view_state_records = DrawViewStateViews();
         const FamilyView* const current_view = (view_state_records != nullptr && (*view_state_records)[frame & 1u].frame == frame ? &(*view_state_records)[frame & 1u] : nullptr);
         const FamilyView* const previous_view = (view_state_records != nullptr && (*view_state_records)[(frame - 1u) & 1u].frame + 1u == frame ? &(*view_state_records)[(frame - 1u) & 1u] : nullptr);
-        // The motion's pixel shader reads the jitter buffer, which remaking the targets releases until the next frame's
+        // The motion pixel shader reads the jitter buffer, which remaking the targets releases until the next-frame
         // jitter upload; the mask reads none.
         bool has_previous = resolve_state.jitter_buffer != nullptr && previous->frame + 1u == frame && current_view != nullptr && previous_view != nullptr && current_view->translation == ocean_call->translation
                             && previous_view->translation == previous->translation;
-        // The map from this render's translated world to last render's grid: the change of PreViewTranslation, the rim
-        // fade's slope, and the columns of the inverse of last render's LocalToWorld rows 0-2 (b0 rows 11-13), from the rows'
-        // cross products.
+        // The map from the translated world of this render to the last-render grid: the change of PreViewTranslation,
+        // the rim fade slope, and the columns of the inverse of the last-render LocalToWorld rows 0-2 (b0 rows 11-13),
+        // from the row cross products.
         std::array<float, 12> grid = {};
         if (has_previous) {
           auto row = [&](std::size_t index) {
@@ -412,7 +415,7 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
             WarnOnce("cannot create an Ocean motion vertex shader; the Ocean keeps the camera's motion", result);
           }
         }
-        // The game's depth and stencil test at the draw, as the engine's Ocean draws set it: depth tested less or equal
+        // The game depth and stencil test at the draw, as the engine Ocean draws set it: depth tested less or equal
         // without a write, and the bound stencil test (its stencil setup runs only for some Ocean proxies) with every
         // stencil operation keeping the value, which the read-only depth view requires.
         ID3D11DepthStencilState* game_depth_state = nullptr;
@@ -474,7 +477,7 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
         UINT saved_sample_mask = 0u;
         context->OMGetBlendState(&saved_blend_state, saved_blend_factor.data(), &saved_sample_mask);
 
-        // The mask reads only this render's position: last render's buffers are this render's.
+        // The mask reads only the position of this render: the last-render buffers are those of this render.
         const std::array<ID3D11Buffer*, 2> previous_constants = {(has_previous ? resolve_state.previous_ocean_constants : ocean_buffers[0]),
                                                                  (has_previous ? resolve_state.ocean_grid_constants : ocean_buffers[0])};
         context->VSSetConstantBuffers(2u, 2u, previous_constants.data());
@@ -517,8 +520,8 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
         }
       }
     }
-    // A draw of a replayed pass in the player render notes the version of each engine-written buffer it reads, before the
-    // particle replay or the after-fog skip can take it, and takes each one's write state.
+    // A draw of a replayed pass in the player render notes the version of each engine-written buffer it reads, before
+    // the particle replay or the after-fog skip can take it, and takes the write state of each.
     DrawnStreams drawn_streams;
     if (scene_draw && aa_resolving.load() && mesh_bracket.mesh != 0u && InReplayedPass()) {
       ID3D11InputLayout* input_layout = nullptr;
@@ -529,7 +532,7 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
         input_layout->Release();
       }
       const std::uint64_t frame = resolve_state.player_render;
-      // A draw through an input layout not known may not read the buffer: it takes the buffer's state and notes only that
+      // A draw through an unknown input layout may not read the buffer: it takes the buffer state and notes only that
       // this render bound it at a binding that may be read. A buffer without a record is an RHI ring buffer: written.
       auto note_drawn = [&](ID3D11Buffer* buffer, bool notes, std::uint32_t offset, std::uint32_t stride, StreamWrite* stream_write) {
         auto note = [&](EngineWrittenBuffer* record) {
@@ -598,7 +601,7 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
         }
       }
     }
-    // Held back only while the previous frame resolved, so this frame's upscaler entry is expected to replay them.
+    // Held back only while the previous frame resolved, so the upscaler entry of this frame is expected to replay them.
     if (after_upscale_attempt || !scene_draw) {
       CountSkip(Skip::PARTICLE_AFTER_RESOLVE, 0u);
     } else if (aa_enabled == 0.f || resolve_state.last_resolve_frame == UINT64_MAX || resolve_state.last_resolve_frame + 1u != resolve_state.player_render) {
@@ -606,8 +609,8 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
     } else {
       const bool in_later_group = after_fog
                                   && (render_bracket.after_fog_bracket == AfterFogBracket::GROUP_BEGIN || render_bracket.after_fog_bracket == AfterFogBracket::RENDER_DPG_END);
-      // Whether the pixel uniform expressions of the draw's material read the engine's time: the trees of its shader
-      // map's pixel vectors and scalars ([FMaterial + 0x5C] + 0xE0, then + 0xEC).
+      // Whether the pixel uniform expressions of the draw material read the engine time: the pixel vector and scalar
+      // trees of its shader map ([FMaterial + 0x5C] + 0xE0, then + 0xEC).
       bool time_driven = false;
       // Held from the material lookup through the walk; with a material writer in flight the stage is not walked.
       std::shared_lock writers_lock(material_writers.mutex, std::defer_lock);
@@ -630,7 +633,7 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
       handled = RecordParticleDraw(context, draw, vertex_shader, pixel_shader, EffectDrawOf(), in_later_group, time_driven);
       if (handled) return;
     }
-    // Translucent draws (after the fog, or after the upscaler where the fog is missing) carry no motion of their own, and
+    // Translucent draws (after the fog, or after the upscaler where the fog is missing) carry no per-object motion, and
     // without a resolve at the previous player render no motion is read.
     if (aa_enabled == 0.f || after_fog || after_upscale_attempt || !scene_draw || !aa_resolving.load()) {
       CountSkip(Skip::AFTER_UPSCALER, 0u);
@@ -660,7 +663,8 @@ static void OnInitPipeline(
     for (std::uint32_t i = 0u; i < subobject_count; ++i) {
       if (subobjects[i].type != reshade::api::pipeline_subobject_type::input_layout) continue;
       const std::span elements(static_cast<const reshade::api::input_element*>(subobjects[i].data), subobjects[i].count);
-      // The elements, then their copies for last frame's streams, in the same order per slot so that appended offsets match.
+      // The elements, then their copies for the last-frame streams, in the same order per slot so that appended offsets
+      // match.
       std::vector<D3D11_INPUT_ELEMENT_DESC> descs(2u * elements.size());
       {
         // The game names few semantics: once all are known, a shared lock finds them without allocating.
@@ -709,7 +713,7 @@ static void OnInitPipeline(
       if (shader->code == nullptr) continue;
       const std::span<const std::uint32_t> tokens(static_cast<const std::uint32_t*>(shader->code), shader->code_size / sizeof(std::uint32_t));
       const std::span<const std::uint32_t> program = dxbc::FindProgram(tokens);
-      // Our velocity copies, created through the device, come back here: their signatures name last frame's registers.
+      // Velocity copies, created through the device, come back here: their signatures name the last-frame registers.
       auto names_previous = [](std::span<const std::uint32_t> chunk) {
         if (chunk.size() < 4u) return false;
         const auto* data_bytes = reinterpret_cast<const char*>(chunk.data() + 2);
@@ -735,7 +739,7 @@ static void OnInitPipeline(
         const std::unique_lock lock(motion_shaders.mutex);
         motion_shaders.pixel_constant_slots.try_emplace(hash, constant_slots);
       } else if (type == reshade::api::pipeline_subobject_type::vertex_shader) {
-        // dcl_constantbuffer cb7[N], immediateIndexed, N >= 4: a static mesh's local-to-world rows and more.
+        // dcl_constantbuffer cb7[N], immediateIndexed, N >= 4: the local-to-world rows of a static mesh and more.
         constexpr std::array<std::uint32_t, 3> OBJECT_TRANSFORM_DECLARATION = {0x04000059u, 0x00208E46u, 7u};
         bool reads_object_transform = false;
         for (std::size_t t = 0u; t + OBJECT_TRANSFORM_DECLARATION.size() < tokens.size(); ++t) {
@@ -755,8 +759,8 @@ static void OnInitPipeline(
         const std::unique_lock lock(motion_shaders.mutex);
         motion_shaders.vertex_shaders.try_emplace(hash, MotionVertexShader{.code = {code, code + shader->code_size}, .position_register = position_register, .reads_object_transform = reads_object_transform, .constant_slots = constant_slots, .constant_rows = constant_rows});
       } else if (type == reshade::api::pipeline_subobject_type::geometry_shader) {
-        // The register of its SV_Position output, which then reaches the pixel shader; a shader model 5 geometry shader's
-        // output signature also names each element's stream (OSG5: seven tokens per element, the stream first).
+        // The register of its SV_Position output, which then reaches the pixel shader; a shader model 5 geometry shader
+        // output signature also names the stream of each element (OSG5: seven tokens per element, the stream first).
         const std::span<const std::uint32_t> outputs = dxbc::FindChunk(tokens, dxbc::OSGN_FOURCC);
         const std::span<const std::uint32_t> stream_outputs = dxbc::FindChunk(tokens, dxbc::OSG5_FOURCC);
         const bool streams = outputs.empty();
@@ -790,7 +794,7 @@ static void OnInitPipeline(
 }
 
 static void OnInitDevice(reshade::api::device* device) {
-  // The engine's device: the D3D11 device its RHI holds at +0x44, which at init_device is still the native one.
+  // The engine device: the D3D11 device its RHI holds at +0x44, which at init_device is still the native one.
   const auto* exe_image = reinterpret_cast<const std::byte*>(GetModuleHandleW(nullptr));
   const auto rhi = EngineField<std::uintptr_t>(exe_image + GLOBAL_RHI_OFFSET, 0u);
   const std::uintptr_t engine_device = (rhi != 0u ? EngineField<std::uintptr_t>(reinterpret_cast<const void*>(rhi), RHI_D3D11_DEVICE_FIELD) : 0u);
@@ -805,7 +809,7 @@ static void OnInitDevice(reshade::api::device* device) {
   game_device.store(device);
   resolve_state.shader_state_rhi = reinterpret_cast<void*>(rhi);
 
-  // The game's GPU, where the host makes its devices, and whether DLSS can run there (an NVIDIA GPU and nvngx_dlss.dll
+  // The game GPU, where the host makes its devices, and whether DLSS can run there (an NVIDIA GPU and nvngx_dlss.dll
   // next to the host): read now, so the menu offers only what can run.
   IDXGIDevice* dxgi_device = nullptr;
   IDXGIAdapter* adapter = nullptr;
@@ -870,7 +874,7 @@ static void OnDestroyCommandQueue(reshade::api::command_queue* queue) {
 
 static void OnDestroyDevice(reshade::api::device* device) {
   if (device != game_device.load()) return;
-  // First, so that no engine detour on the game's threads fills the state this teardown clears.
+  // First, so that no engine detour on the game threads fills the state this teardown clears.
   UninstallEngineHooks();
   // The held states and kept declarations hold D3D11 objects of this device: the states first, as each was built from a
   // kept declaration. Released outside the lock, as the state destructors release D3D11 objects.
@@ -918,7 +922,7 @@ static void OnDestroyDevice(reshade::api::device* device) {
       device->destroy_pipeline(pipeline);
     }
   }
-  // Also ends a creation failure's hold: the next device tries again.
+  // Also ends the hold of a creation failure: the next device tries again.
   motion_blur = {};
   DestroyAmbientOcclusion();
   ambient_occlusion = {};
@@ -1046,7 +1050,7 @@ static void OnDestroyDevice(reshade::api::device* device) {
   RunAtBoundary("out of memory while ending the host", [&]() { [[maybe_unused]] const bool answered = ReadHostAnswer(1000u); });
   constexpr DWORD TEARDOWN_WAIT_MILLISECONDS = 5000u;
   // The host is ended in any case: after a failure it may still wait for requests from this live process, and a healthy
-  // one holds the names a new device's host would use. Its last signal runs first.
+  // one holds the names the host of a new device would use. Its last signal runs first.
   if (const HRESULT signal_result = WaitForFenceValue(host_link.done_value, 5000u); FAILED(signal_result)) {
     WarnOnce("the host's last fence signal was not confirmed; the host is ended anyway", signal_result);
   }
@@ -1076,9 +1080,9 @@ static void OnDestroyDevice(reshade::api::device* device) {
   }
   const bool failed = host_link.failed;
   host_link = {};
-  // Cleared before the setting's write below, which its parse holds off while the scene is multisampled.
+  // Cleared before the setting write below, which its parse holds off while the scene is multisampled.
   const bool multisampled = scene_multisampled.exchange(false);
-  // A failure or MSAA only held the binding off: once it is cleared, the setting's current value (a preset or Reset All
+  // A failure or MSAA only held the binding off: once it is cleared, the current setting value (a preset or Reset All
   // may have changed it) applies again on the next device.
   if ((failed || multisampled) && renodx::utils::settings::settings != nullptr) {
     if (auto* setting = renodx::utils::settings::FindSetting(AA_SETTING_KEY); setting != nullptr) {
@@ -1090,10 +1094,10 @@ static void OnDestroyDevice(reshade::api::device* device) {
     upscaler_status.text.clear();
   }
 
-  // Cleared after the last boundary above, so no marker of this device reaches the next one's first present.
+  // Cleared after the last boundary above, so no marker of this device reaches the first present of the next one.
   out_of_memory_operation.store(nullptr);
-  // Released last, so no device starts on this teardown's half-cleared state; one created before this point is left
-  // alone, like any device created while the game's device exists.
+  // Released last, so no device starts on the half-cleared state of this teardown; one created before this point is
+  // left alone, like any device created while the game device exists.
   game_device.store(nullptr);
 }
 
@@ -1110,7 +1114,7 @@ static void OnPresent(
   }
   const reshade::api::resource_desc back_buffer_desc = swapchain->get_device()->get_resource_desc(swapchain->get_current_back_buffer());
 #ifndef NDEBUG
-  // A debug view replaces the finished frame, after the game's post passes and the HUD, at the first Present after a
+  // A debug view replaces the finished frame, after the game post passes and the HUD, at the first Present after a
   // player render that resolved; the count rises when that render returns. The swap chain proxy registers its present
   // event first, so the back buffer already holds its HDR10 output.
   const bool first_present_after_render = (resolve_state.presented_render != resolve_state.player_render);

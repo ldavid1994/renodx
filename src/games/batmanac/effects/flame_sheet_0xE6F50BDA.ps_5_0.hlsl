@@ -1,5 +1,5 @@
-// Masked flame sheet 0xE6F50BDA: 0x2A25E549 without the refracted scene. Emissive sheets raise a dimmer hot color
-// to the cool color's luminance outside Vanilla.
+// Masked flame sheet 0xE6F50BDA: 0x2A25E549 without the refracted scene. Emissive sheets raise a dimmer hot color to
+// the cool color luminance outside Vanilla.
 
 #include "../common.hlsli"
 

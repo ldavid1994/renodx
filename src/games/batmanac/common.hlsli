@@ -23,8 +23,8 @@ static const float3x3 PRISM_OUTSET = {
 };
 
 // Emissive flame sheets author their cool (edge) color above SDR white but their hot (core) color at it, darkening the
-// core once nothing clips. Outside Vanilla a dimmer hot color is raised, hue kept, by the cool color's luminance above
-// white; cool colors at or below white keep the game's colors.
+// core once nothing clips. Outside Vanilla a dimmer hot color is raised, hue kept, by the cool color luminance above
+// white; cool colors at or below white keep the game colors.
 float3 MatchHotLuminance(float3 cool_color, float3 hot_color) {
   if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) return hot_color;
   const float cool_luminance = renodx::color::y::from::BT709(cool_color);
@@ -44,7 +44,7 @@ static const float TORCH_GREEN_RATIO = 0.2f;            // Torch_RGB
 static const float FIRE_GREEN_RATIO = 0.3f;             // Flaming_Torch_RGB, Low_Flames
 
 // 8-bit flipbook fire textures store red at 1 over their bright body while green keeps rising. Outside Vanilla, red
-// there is rebuilt from green at the texture's green / red ratio below 1; texels with blue (white, grey) keep theirs.
+// there is rebuilt from green at the texture green / red ratio below 1; texels with blue (white, gray) keep theirs.
 float3 RebuildClippedRed(float3 texel, float green_ratio) {
   if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) return texel;
   const float flame = smoothstep(0.9f, 1.f, texel.r) * (1.f - smoothstep(0.1f, 0.3f, texel.b));
@@ -52,8 +52,8 @@ float3 RebuildClippedRed(float3 texel, float green_ratio) {
   return texel;
 }
 
-// A green-heavy particle color over a yellow fire texture, which the original's clip turned yellow once its layers
-// summed past white. Outside Vanilla the color takes the hue it has with green no higher than red (OKLab hue).
+// A green-heavy particle color over a yellow fire texture, which the vanilla clip turned yellow once its layers summed
+// past white. Outside Vanilla the color takes the hue it has with green no higher than red (OKLab hue).
 float3 YellowFireHue(float3 color) {
   if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) return color;
   color = max(0.f, color);
@@ -67,9 +67,8 @@ float3 ClampGlow(float3 color) {
   return max(0.f, color);
 }
 
-// Renders a pass's encoded output: decoded as sRGB, as Vanilla does; Gamma Correction then shows it as a 2.2 display
-// would. Prism tone maps and grades it; None applies Exposure only. Vanilla's clip at white is done by the passes
-// themselves.
+// Renders encoded pass output: decoded as sRGB, as Vanilla does; Gamma Correction then shows it as a 2.2 display would.
+// Prism tone maps and grades it; None applies Exposure only. The passes apply the Vanilla clip at white themselves.
 float3 RenderEncoded(float3 encoded) {
   float3 color = renodx::color::srgb::DecodeSafe(encoded);
   [branch]

@@ -1,6 +1,6 @@
-// The motion blur's second pass: the longest tile half-vector among each tile and those of its eight neighbors whose
-// blur reaches into it (Jimenez 2014), so that a fast silhouette blurs out over the static tiles it streaks across and
-// a mover beside a tile but not moving into it leaves that tile's direction alone.
+// Second motion blur pass: the longest tile half-vector among each tile and those of its eight neighbors whose blur
+// reaches into it (Jimenez 2014), so that a fast silhouette blurs out over the static tiles it streaks across and a
+// mover beside a tile but not moving into it leaves the direction of that tile alone.
 
 Texture2D<float2> tile_max_texture : register(t0);
 RWTexture2D<float2> neighbor_max_output : register(u0);

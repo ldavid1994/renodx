@@ -1,5 +1,5 @@
-// Particle flame flipbook (Flames_Upright, Low_Flames) 0xC88BC031: flipbook texture times the particle color.
-// Outside Vanilla the texture's clipped red is rebuilt before the particle color.
+// Particle flame flipbook (Flames_Upright, Low_Flames) 0xC88BC031: flipbook texture times the particle color. Outside
+// Vanilla the texture clipped red is rebuilt before the particle color.
 
 #include "../common.hlsli"
 

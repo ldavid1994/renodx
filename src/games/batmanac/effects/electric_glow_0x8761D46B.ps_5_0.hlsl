@@ -1,4 +1,4 @@
-// Electric discharge glow 0x8761D46B: one vertex factory's inputs passed to the shared material.
+// Electric discharge glow 0x8761D46B: inputs of one vertex factory, passed to the shared material.
 
 #include "./particle_glow.hlsli"
 

@@ -1,5 +1,6 @@
 // Marks a tessellated draw in the character mask and writes its motion (previous minus current NDC) and device depth,
-// from the clip positions its velocity copies computed for this frame and the last, each without its frame's jitter.
+// from the clip positions its velocity copies computed for this frame and the last, each without the jitter of its
+// frame.
 
 #include "../../shared.h"
 #include "./upscaling_motion.hlsli"

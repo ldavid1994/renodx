@@ -7,7 +7,7 @@
 #include "../common.hlsli"
 #include "../../../shaders/tonemap/c_infinity_rolloff.hlsl"
 
-// Linear max channel where the bridge's roll-off into the LUT starts; below it the roll-off and its inverse are the
+// Linear max channel where the bridge roll-off into the LUT starts; below it the roll-off and its inverse are the
 // identity. The roll-off is Musa's CInfinityRollOff.
 #define BRIDGE_ANCHOR 0.375f
 
@@ -24,7 +24,7 @@ cbuffer cb2 : register(b2) {
   float4 cb2[2];
 }
 
-// Vanilla's 2D-strip addressing of the 16^3 LUT, encoded in and out; input must be in [0, 1].
+// Vanilla 2D-strip addressing of the 16^3 LUT, encoded in and out; input must be in [0, 1].
 float3 SampleLut(Texture2D<float4> lut, SamplerState lut_sampler, float3 encoded) {
   float blue_slice = floor(encoded.b * 14.9999f);
   float2 uv = float2(blue_slice * 0.0625f + encoded.r * 0.05859375f, encoded.g * 0.9375f);
@@ -38,8 +38,8 @@ float3 DropGarbage(float3 scene) {
   return (RENODX_TONE_MAP_TYPE != renodx::draw::TONE_MAP_TYPE_VANILLA && IsGarbageColor(scene)) ? 0.f : scene;
 }
 
-// Adds the bloom (a thresholded bright pass) in linear light, then grades and renders. max(0) keeps the scene's
-// negatives out of the 2.2 encode.
+// Adds the bloom (a thresholded bright pass) in linear light, then grades and renders. max(0) keeps the scene negatives
+// out of the 2.2 encode.
 float4 GradeAndRender(float3 untonemapped, float3 bloom, Texture2D<float4> lut, SamplerState lut_sampler) {
   untonemapped = max(0, untonemapped + bloom * CUSTOM_BLOOM);
 
@@ -48,7 +48,7 @@ float4 GradeAndRender(float3 untonemapped, float3 bloom, Texture2D<float4> lut, 
     float3 graded_encoded = SampleLut(lut, lut_sampler, min(1.f, renodx::color::gamma::Encode(untonemapped, 2.2f)));
     return float4(RenderEncoded(graded_encoded), dot(graded_encoded, float3(0.299f, 0.587f, 0.114f)));
   } else {
-    // Rolled off and scaled back in linear; only the LUT's input and output are 2.2-encoded.
+    // Rolled off and scaled back in linear; only the LUT input and output are 2.2-encoded.
     float sdr_scale = renodx::tonemap::c_infinity_rolloff::ComputeMaxChannelScale(untonemapped, 1.f, BRIDGE_ANCHOR);
     float3 sdr = saturate(renodx::color::gamma::Encode(untonemapped * sdr_scale, 2.2f));
     float3 graded_sdr_linear = lerp(renodx::color::gamma::Decode(sdr, 2.2f),
@@ -60,11 +60,12 @@ float4 GradeAndRender(float3 untonemapped, float3 bloom, Texture2D<float4> lut, 
   }
 }
 
-// focus: focus distance, scale and exponent of the blur curve; blur_limits: near and far maximums.
-// dof_offset: the blurred image's tap offset, in a different cb0 register per variant.
+// focus: focus distance, scale and exponent of the blur curve; blur_limits: near and far maximums. dof_offset: the
+// blurred image tap offset, in a different cb0 register per variant.
 float4 TonemapUberPass(float2 scene_uv, float2 downsampled_uv, float4 focus, float4 blur_limits, float2 dof_offset) {
-  // Depth of field: the larger of this pixel's own blur and the blurred image's, then a lerp toward the blurred image.
-  // Depth buffer value (scene alpha) to view distance (cb2[1].zw), then the distance from the focus plane.
+  // Depth of field: the larger of the blur at this pixel and the blur in the blurred image, then a lerp toward the
+  // blurred image. Depth buffer value (scene alpha) to view distance (cb2[1].zw), then the distance from the focus
+  // plane.
   float depth = t0.SampleLevel(s0_s, scene_uv, 0).w;
   float focus_distance = 1 / (depth * cb2[1].z - cb2[1].w) - focus.x;
   // Scaled and raised to a power, capped by the near or far maximum, doubled.

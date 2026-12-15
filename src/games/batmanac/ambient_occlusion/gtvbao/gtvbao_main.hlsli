@@ -1,8 +1,8 @@
-// GT-VBAO's main pass with GTVBAO_SLICE_COUNT slices of GTVBAO_STEPS_PER_SIDE steps on each side: XeGTAO's slices,
-// steps, noise and depth-mip sampling, with the horizon search replaced by a visibility bitmask (Therrien, Levesque,
-// Gilet 2023, "Screen Space Indirect Lighting with Visibility Bitmask"). A sample occludes the sectors between its
-// front point and a point the bitmask's thickness behind it along the view ray, of 32 sectors uniform in angle across
-// the hemisphere around the projected normal; a slice's visibility is its unoccluded share.
+// GT-VBAO main pass with GTVBAO_SLICE_COUNT slices of GTVBAO_STEPS_PER_SIDE steps on each side: XeGTAO slices, steps,
+// noise and depth-mip sampling, with the horizon search replaced by a visibility bitmask (Therrien, Levesque, Gilet
+// 2023, "Screen Space Indirect Lighting with Visibility Bitmask"). A sample occludes the sectors between its front
+// point and a point one bitmask thickness behind it along the view ray, of 32 sectors uniform in angle across the
+// hemisphere around the projected normal; slice visibility is the unoccluded share.
 
 #include "./gtvbao_common.hlsli"
 #include "../cortao/cortao_depth_normal.hlsli"
@@ -15,15 +15,15 @@ RWTexture2D<unorm float> edges_output : register(u1);
 
 static const uint GTVBAO_SECTOR_COUNT = 32u;
 
-// XeGTAO's vaGTAO.hlsl noise: a Hilbert curve index driving the R2 sequence, moved on by the frame index with TAA.
+// XeGTAO vaGTAO.hlsl noise: a Hilbert curve index driving the R2 sequence, moved on by the frame index with TAA.
 float2 SpatioTemporalNoise(uint2 pixel, uint temporal_index) {
   const uint index = HilbertIndex(pixel.x, pixel.y) + 288u * (temporal_index % 64u);
   return frac(0.5f + index * float2(0.75487766624669276005f, 0.5698402909980532659114f));
 }
 
-// The sectors between two angles from the view vector, the hemisphere centered on the projected normal's angle: a
-// sector counts when the range covers at least half of it. A range of half a sector or more covers half of exactly the
-// sectors between its ends rounded outwards at ties; a shorter one covers half of none.
+// The sectors between two angles from the view vector, the hemisphere centered on the projected normal angle: a sector
+// counts when the range covers at least half of it. A range of half a sector or more covers half of exactly the sectors
+// between its ends rounded outwards at ties; a shorter one covers half of none.
 uint OccludedSectors(float first_angle, float second_angle, float normal_angle) {
   const float2 sector_range = saturate((float2(min(first_angle, second_angle), max(first_angle, second_angle)) - normal_angle + XE_GTAO_PI_HALF) / XE_GTAO_PI) * GTVBAO_SECTOR_COUNT;
   if (sector_range.y - sector_range.x < 0.5f) return 0u;
@@ -42,26 +42,26 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const float4 depths_down_right = view_depth.GatherRed(point_clamp_sampler, float2(pixel) * consts.ViewportPixelSize, int2(1, 1));
   float view_z = depths_up_left.y;
   edges_output[pixel] = XeGTAO_PackEdges(XeGTAO_CalculateEdges(view_z, depths_up_left.x, depths_down_right.z, depths_up_left.z, depths_down_right.x));
-  // The far plane, and depths past XeGTAO_ClampDepth's limit, take no occlusion.
+  // The far plane, and depths past the XeGTAO_ClampDepth limit, take no occlusion.
   if (view_z >= 65504.f) {
     XeGTAO_OutputWorkingTerm(pixel, 1.f, 0.f, occlusion_term_output);
     return;
   }
 
-  // The normal from depth looks down -z; XeGTAO's view space looks down +z.
+  // The normal from depth looks down -z; the XeGTAO view space looks down +z.
   const float3 depth_normal = CortaoDepthNormal(depth_buffer, int2(pixel), uint2(consts.ViewportSize), depth_scale, depth_offset,
                                                 float4(consts.NDCToViewMul, consts.NDCToViewAdd));
   const float3 view_normal = float3(depth_normal.xy, -depth_normal.z);
 
-  // XeGTAO's pull towards the camera against FP32 depth imprecision.
+  // XeGTAO pull towards the camera against FP32 depth imprecision.
   view_z *= 0.99999f;
   const float3 center_position = XeGTAO_ComputeViewspacePosition(screen_position, view_z, consts);
   const float3 view_vector = normalize(-center_position);
   const float effect_radius = consts.EffectRadius * XE_GTAO_DEFAULT_RADIUS_MULTIPLIER;
   const float2 noise = SpatioTemporalNoise(pixel, uint(consts.NoiseIndex));
-  // At most a quarter of the viewport's height: close up, the radius would reach far past the screen.
+  // At most a quarter of the viewport height: close up, the radius would reach far past the screen.
   const float screen_radius = min(effect_radius / (view_z * consts.NDCToViewMul_x_PixelSize.x), float(consts.ViewportSize.y) * 0.25f);
-  // XeGTAO's first step past the center pixel.
+  // First XeGTAO step past the center pixel.
   float visibility = 0.f;
   const float min_step = 1.3f / screen_radius;
 
@@ -81,12 +81,12 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     uint occluded_sectors = 0u;
     [unroll]
     for (uint step_index = 0u; step_index < GTVBAO_STEPS_PER_SIDE; ++step_index) {
-      // XeGTAO's R1 sequence per step and its sample distribution.
+      // XeGTAO R1 sequence per step and its sample distribution.
       const float step_noise = frac(noise.y + float(slice + step_index * GTVBAO_STEPS_PER_SIDE) * 0.6180339887498948482f);
       const float step_distance = pow((float(step_index) + step_noise) / float(GTVBAO_STEPS_PER_SIDE), XE_GTAO_DEFAULT_SAMPLE_DISTRIBUTION_POWER) + min_step;
       const float2 pixel_offset = step_distance * screen_direction;
       const float mip = clamp(log2(length(pixel_offset)) - consts.DepthMIPSamplingOffset, 0.f, float(XE_GTAO_DEPTH_MIP_LEVELS - 1u));
-      // XeGTAO's snap to the texel center, whose depth the sample takes.
+      // XeGTAO snap to the texel center, whose depth the sample takes.
       const int2 snapped_offset = int2(round(pixel_offset));
       // Side 0 steps along the slice direction, at positive angles from the view vector; side 1 against it.
       [unroll]
@@ -104,12 +104,12 @@ void main(uint2 pixel : SV_DispatchThreadID) {
         while (level > 0u && any((sample_pixel >> level) >= (int2(consts.ViewportSize) >> level))) --level;
         const float sample_z = view_depth.Load(int3(sample_pixel >> level, level));
         const float3 front_position = XeGTAO_ComputeViewspacePosition(sample_screen_position, sample_z, consts);
-        // A point on or under the tangent plane occludes nothing. Off the slice after the snap, a point of the same flat
-        // surface would otherwise measure above the hemisphere's edge and set sectors.
+        // A point on or under the tangent plane occludes nothing. Off the slice after the snap, a point of the same
+        // flat surface would otherwise measure above the hemisphere edge and set sectors.
         if (dot(front_position - center_position, view_normal) <= 0.f) continue;
         const float3 back_position = front_position - thickness * view_vector;
-        // Exact angles: XeGTAO_FastACos's error alone sets sectors on a flat surface. Rounding can take a normalized dot
-        // product past 1.
+        // Exact angles: the XeGTAO_FastACos error alone sets sectors on a flat surface. Rounding can take a normalized
+        // dot product past 1.
         const float front_angle = side_sign * acos(clamp(dot(normalize(front_position - center_position), view_vector), -1.f, 1.f));
         const float back_angle = side_sign * acos(clamp(dot(normalize(back_position - center_position), view_vector), -1.f, 1.f));
         occluded_sectors |= OccludedSectors(front_angle, back_angle, normal_angle);

@@ -39,7 +39,7 @@ constexpr std::array<float, 4> CLEAR_COLOR = {0.f, 0.f, 0.f, 0.f};
 // The motion targets clear to unknown motion: no draw wrote a vector there.
 constexpr std::array<float, 4> MOTION_CLEAR_COLOR = {CHARACTER_MOTION_UNKNOWN, CHARACTER_MOTION_UNKNOWN, 0.f, 0.f};
 
-// BatmanAC.exe's InitViews, __thiscall on the renderer without stack arguments.
+// BatmanAC.exe InitViews, __thiscall on the renderer without stack arguments.
 using InitViewsFunction = void(__thiscall*)(void*);
 
 // UE3 FMatrix: row-major, row vectors (clip = position * matrix).
@@ -51,31 +51,31 @@ struct ViewMatrices {
   Matrix4 view_matrix = {};
   // Without the jitter the add-on wrote.
   Matrix4 projection_matrix = {};
-  // Where the jitter moved this view's image, in pixels (x right, y down).
+  // Where the jitter moved the image of this view, in pixels (x right, y down).
   std::array<float, 2> jitter_pixels = {};
 };
 
-// The jitter the add-on wrote into a view's projection: in pixels of CalcSceneView's size, and the NDC offsets it added to
-// the projection's [2][0] and [2][1]. It travels with the camera's ViewTarget.Target at that CalcSceneView (0 for none).
+// The jitter the add-on wrote into a view projection: in pixels of the CalcSceneView size, and the NDC offsets it added
+// to the projection [2][0] and [2][1]. It travels with the camera ViewTarget.Target at that CalcSceneView (0 for none).
 struct WrittenJitter {
   std::array<float, 2> pixels = {};
   std::array<float, 2> ndc = {};
   std::uintptr_t view_target = 0u;
 };
 
-// The player's view as InitViews left it in a player render.
+// The player view as InitViews left it in a player render.
 struct PlayerView {
   std::uint64_t render = UINT64_MAX;
   ViewMatrices view = {};
   std::array<float, 2> jitter_ndc = {};
-  // Whether the view's projection got a jitter sample.
+  // Whether the view projection got a jitter sample.
   bool jittered = false;
   // FViewInfo +0x240: minus the view origin.
   std::array<float, 3> pre_view_translation = {};
-  // The camera's ViewTarget.Target at the view's CalcSceneView; 0 for none or without a jitter record.
+  // The camera ViewTarget.Target at the view CalcSceneView; 0 for none or without a jitter record.
   std::uintptr_t view_target = 0u;
-  // FViewInfo +0x1608 bit 0x10 after InitViews: the engine does not use last frame's results for this view. With the
-  // ViewTarget of the view state's previous record, InitViews' instant-switch term is left out.
+  // FViewInfo +0x1608 bit 0x10 after InitViews: the engine does not use the last-frame results for this view. With the
+  // ViewTarget of the previous view state record, the InitViews instant-switch term is left out.
   bool engine_history_reset = false;
 };
 
@@ -87,7 +87,7 @@ struct ComputeTarget {
   reshade::api::resource_view rtv = {0};
 };
 
-// Destroys the target's views and texture and empties it.
+// Destroys the target views and texture and empties it.
 static void DestroyComputeTarget(reshade::api::device* device, ComputeTarget* target) {
   for (const reshade::api::resource_view view : {target->srv, target->uav, target->rtv}) {
     if (view.handle != 0u) {
@@ -100,7 +100,7 @@ static void DestroyComputeTarget(reshade::api::device* device, ComputeTarget* ta
   *target = {};
 }
 
-// A game draw's arguments, to issue the same draw again: in place of the game's, or with other targets and shaders.
+// Arguments of a game draw, to issue the same draw again: in place of the game draw, or with other targets and shaders.
 struct DrawArguments {
   bool indexed = false;
   // Index count of an indexed draw, vertex count otherwise.
@@ -114,23 +114,23 @@ struct DrawArguments {
 };
 
 constexpr UINT VERTEX_CONSTANT_SLOTS = D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT;
-// The game's vertex streams a moving draw keeps; a tessellated draw's velocity copies read last frame's this many input
-// slots past the game's.
+// The game vertex streams a moving draw keeps; the velocity copies of a tessellated draw read the last-frame streams
+// this many input slots past the game ones.
 constexpr UINT CAPTURED_VERTEX_BUFFER_SLOTS = 16u;
 constexpr UINT PREVIOUS_VERTEX_BUFFER_SLOT = CAPTURED_VERTEX_BUFFER_SLOTS;
-// Signature elements and input layout elements of last frame's registers in a velocity copy: this prefix and the game's
+// Signature elements and input layout elements of the last-frame registers in a velocity copy: this prefix and the game
 // semantic.
 constexpr std::string_view VELOCITY_SEMANTIC_PREFIX = "PREV_";
 
-// Where one constant buffer's kept values lie in a draw's kept constants (count 0: none).
+// Where the kept values of one constant buffer lie in the constants a draw kept (count 0: none).
 struct KeptConstantRange {
   std::uint32_t offset = 0u;
   std::uint32_t count = 0u;
 };
 
-// The engine objects among a hashed-key record's key parts whose end erases the record: the scene info, the GPU-skin mesh
-// object, the emitter instance (a CPU-instanced mesh emitter's or a sprite emitter's), the pool, the vertex factory and
-// the index buffer (by its resource handle).
+// The engine objects among the key parts of a hashed-key record whose end erases the record: the scene info, the
+// GPU-skin mesh object, the emitter instance (of a CPU-instanced mesh emitter or a sprite emitter), the pool, the
+// vertex factory and the index buffer (by its resource handle).
 enum class KeyedObject : std::uint8_t {
   SCENE_INFO,
   MESH_OBJECT,
@@ -141,7 +141,7 @@ enum class KeyedObject : std::uint8_t {
   COUNT,
 };
 
-// The record maps whose keys are hashes of their parts, in the order of a keyed object's lists.
+// The record maps whose keys are hashes of their parts, in the order of the keyed object lists.
 enum class HashedRecord : std::uint8_t {
   CAPTURED_CONSTANTS,
   PRIMITIVE_CONSTANTS,
@@ -149,32 +149,32 @@ enum class HashedRecord : std::uint8_t {
   COUNT,
 };
 
-// One engine object among a record's key parts (object 0: none).
+// One engine object among the key parts of a record (object 0: none).
 struct KeyedObjectPart {
   KeyedObject kind = KeyedObject::COUNT;
   std::uint64_t object = 0u;
 };
 
-// What a moving draw keeps for its motion. A tessellated draw keeps the engine's bytes of its vertex, hull and domain
-// shader constant buffers (bones, object transform, view) and its vertex buffer bindings from its last two frames, which
-// its velocity copies read as last frame's; any other draw streams its clip positions into one of two buffers each frame,
-// so last frame's stay in the other.
+// What a moving draw keeps for its motion. A tessellated draw keeps the engine bytes of its vertex, hull and domain
+// shader constant buffers (bones, object transform, view) and its vertex buffer bindings from its last two frames,
+// which its velocity copies read for last frame; any other draw streams its clip positions into one of two buffers each
+// frame, so the last-frame positions stay in the other.
 struct CapturedConstants {
-  // The engine's bytes of each constant buffer the velocity copies read, back to back, with each one's range at stage
+  // The engine bytes of each constant buffer the velocity copies read, back to back, with the range of each at stage
   // (vertex, hull, domain) * VERTEX_CONSTANT_SLOTS + slot (no ranges for a draw that is not tessellated), and whether a
   // read slot had none.
   std::array<std::vector<float>, 2> constants = {};
   std::array<std::vector<KeptConstantRange>, 2> constant_ranges = {};
   std::array<bool, 2> constants_without_engine_bytes = {};
   // The vertex buffers it bound (compared only, not held), the identifiers of their records (0: none), the versions it
-  // drew and their offsets and strides: last frame's bytes of a stream are read at last frame's binding.
+  // drew and their offsets and strides: the last-frame bytes of a stream are read at the last-frame binding.
   std::array<std::array<std::uintptr_t, CAPTURED_VERTEX_BUFFER_SLOTS>, 2> vertex_streams = {};
   std::array<std::array<std::uint64_t, CAPTURED_VERTEX_BUFFER_SLOTS>, 2> vertex_stream_lifetimes = {};
   std::array<std::array<std::uint64_t, CAPTURED_VERTEX_BUFFER_SLOTS>, 2> vertex_stream_versions = {};
   std::array<std::array<UINT, CAPTURED_VERTEX_BUFFER_SLOTS>, 2> vertex_offsets = {};
   std::array<std::array<UINT, CAPTURED_VERTEX_BUFFER_SLOTS>, 2> vertex_strides = {};
   // The record identifier of the index buffer it drew through (0: none), and its input layout (compared only), whose
-  // elements its velocity copies read last frame's streams with.
+  // elements its velocity copies read the last-frame streams with.
   std::array<std::uint64_t, 2> index_lifetimes = {};
   std::array<std::uintptr_t, 2> input_layouts = {};
   std::uint32_t latest = 0u;
@@ -192,9 +192,10 @@ struct CapturedConstants {
   std::array<KeyedObjectPart, 5> listed_under = {};
 };
 
-// The velocity copies of a tessellated draw's vertex, hull and domain shaders, which also evaluate last frame's shape
-// (null when the shaders do not fit or a copy failed); the slot where each copy reads last frame's copy of each constant
-// buffer its game shader reads (NO_SLOT for the others); and the vertex shader copy's bytecode, for its input layouts.
+// The velocity copies of the vertex, hull and domain shaders of a tessellated draw, which also evaluate the last-frame
+// shape (null when the shaders do not fit or a copy failed); the slot where each copy reads the last-frame copy of each
+// constant buffer its game shader reads (NO_SLOT for the others); and the vertex shader copy bytecode, for its input
+// layouts.
 struct VelocityPipeline {
   static constexpr std::uint8_t NO_SLOT = 0xFFu;
   ID3D11VertexShader* vertex_shader = nullptr;
@@ -205,10 +206,10 @@ struct VelocityPipeline {
 };
 
 
-// A non-tessellated draw's streamed-out clip positions: this frame's and last frame's.
+// Streamed-out clip positions of a non-tessellated draw, for this frame and last frame.
 struct MotionObject {
   ID3D11Buffer* current = nullptr;
-  // Null for a draw without last frame's positions, which marks its mask and depth without motion.
+  // Null for a draw without last-frame positions, which marks its mask and depth without motion.
   ID3D11Buffer* previous = nullptr;
 };
 
@@ -216,7 +217,7 @@ struct MotionObject {
 struct MotionBatch {
   ID3D11DepthStencilView* depth_view = nullptr;
   D3D11_VIEWPORT viewport = {};
-  // The game's rasterizer state of the batch's draws without culling (the batch holds meshes of every cull mode): the
+  // The game rasterizer state of the batch draws without culling (the batch holds meshes of every cull mode): the
   // motion triangles must equal the depth those draws wrote, depth bias included.
   ID3D11RasterizerState* rasterizer_state = nullptr;
   D3D11_RASTERIZER_DESC rasterizer_desc = {};
@@ -229,7 +230,7 @@ struct BoneTransform {
   std::array<float, 4> translation_scale = {};
 };
 
-// The morph targets and weights a GPU-skin mesh object's morph delta rebuild last read, in its order.
+// The morph targets and weights the morph delta rebuild of a GPU-skin mesh object last read, in its order.
 struct MorphInputs {
   std::vector<std::pair<std::uintptr_t, float>> targets;
 };
@@ -245,9 +246,9 @@ struct MorphDeltasSource {
   bool operator==(const MorphDeltasSource&) const = default;
 };
 
-// The pose a GPU-skinned mesh object showed until the engine's first update of it this frame: its bones (none before
-// its first update), which of them its level of detail's bone list wrote (the others hold stale values), and whether it
-// drew with morph target deltas, with the inputs of the rebuild that made them (null when not seen).
+// The pose a GPU-skinned mesh object showed until its first engine update this frame: its bones (none before its first
+// update), which of them the bone list of its level of detail wrote (the others hold stale values), and whether it drew
+// with morph target deltas, with the inputs of the rebuild that made them (null when not seen).
 struct ReplacedPose {
   std::vector<BoneTransform> bones;
   std::vector<bool> lod_bones;
@@ -258,23 +259,24 @@ struct ReplacedPose {
   std::uint64_t frame = UINT64_MAX;
 };
 
-// The rows a bone palette array of the engine (3x4 rows per bone at +0, their count at +4) held until its owner's first
-// write of it this frame: the explosive gel's GPU-skin vertex factories and UE3's APEX bone buffers rewrite theirs in place.
+// The rows a bone palette array of the engine (3x4 rows per bone at +0, their count at +4) held until the first write
+// by its owner this frame: the explosive gel GPU-skin vertex factories and the UE3 APEX bone buffers rewrite theirs in
+// place.
 struct ReplacedPalette {
   std::vector<std::array<float, 12>> rows;
   std::uint64_t frame = UINT64_MAX;
 };
 
-// The per-view constant buffers of the tessellated stages that the engine's view setup writes, which it binds whole:
+// The per-view constant buffers of the tessellated stages that the engine view setup writes, which it binds whole:
 // (stage, 1 hull or 2 domain; slot).
 constexpr std::array<std::pair<std::size_t, UINT>, 2> PER_VIEW_STAGE_SLOTS = {{{1u, 4u}, {2u, 5u}}};
 
-// A view family's view buffers in one frame, each kept in an add-on buffer with its frame: its view's VS b1 (the motion
-// reads its view-projection rows, replays the whole buffer) with that view's PreViewTranslation, and the tessellated
-// stages' per-view buffers (PER_VIEW_STAGE_SLOTS). With the engine hooks they are the values the engine's view setup
-// wrote for the family's first draw into the main depth; without them, the family-0 view is the engine's upload of a
-// draw's VS b1 (else DS b5, whose view-projection rows are the same) with a player view's jitter, and has no
-// translation or stage buffers.
+// The view buffers of a view family in one frame, each kept in an add-on buffer with its frame: VS b1 of its view (the
+// motion reads the view-projection rows, replays the whole buffer) with the PreViewTranslation of that view, and the
+// tessellated stage per-view buffers (PER_VIEW_STAGE_SLOTS). With the engine hooks they are the values the engine view
+// setup wrote for the first family draw into the main depth; without them, the family-0 view is the engine upload of
+// the VS b1 of a draw (else DS b5, whose view-projection rows are the same) with the jitter of a player view, and has
+// no translation or stage buffers.
 struct FamilyView {
   std::uint64_t frame = UINT64_MAX;
   std::array<float, 3> translation = {};
@@ -283,8 +285,8 @@ struct FamilyView {
   std::array<ID3D11Buffer*, PER_VIEW_STAGE_SLOTS.size()> stage_views = {};
 };
 
-// A material render proxy's expression cache values for one shader stage as one material Set uploaded them in a player
-// render: packed scalars and vectors, four floats per element, as the stage's binding entries read them.
+// Expression cache values of a material render proxy for one shader stage as one material Set uploaded them in a player
+// render: packed scalars and vectors, four floats per element, as the stage binding entries read them.
 struct MaterialValues {
   std::uint64_t frame = UINT64_MAX;
   // The shader map the proxy resolved to at the Set, whose binding entries index the values.
@@ -293,21 +295,21 @@ struct MaterialValues {
   std::vector<float> vectors;
 };
 
-// An Ocean draw (Waves or Skirt) as a player render drew it: its vertex shader's b0 as the engine's RHI held it at the
-// draw (what SetParameters set) and the PreViewTranslation of the view SetParameters took.
+// An Ocean draw (Waves or Skirt) as a player render drew it: its vertex shader b0 as the engine RHI held it at the draw
+// (what SetParameters set) and the PreViewTranslation of the view SetParameters took.
 struct OceanDraw {
   std::uint64_t frame = UINT64_MAX;
   std::array<float, 3> translation = {};
   std::vector<float> constants;
 };
 
-// Whether the vertex (0), hull (1) and domain (2) uniform expression blocks of a material's shader map hold a Time or
-// RealTime expression, and a FlipBookTextureParameter, read from that shader map and those blocks' vector and scalar
-// arrays: a material at a reused address with other arrays is read again.
+// Whether the vertex (0), hull (1) and domain (2) uniform expression blocks of a material shader map hold a Time or
+// RealTime expression, and a FlipBookTextureParameter, read from that shader map and the vector and scalar arrays of
+// those blocks: a material at a reused address with other arrays is read again.
 struct MaterialTimeReads {
   std::uint64_t frame = UINT64_MAX;
-  // The writer stamps of the FMaterial and its shader map at the walk, and the player render of the walk: a stamp since,
-  // or one of the walk's render, takes a new walk (a shader map freed and allocated again at the same address).
+  // The writer stamps of the FMaterial and its shader map at the walk, and the player render of the walk: a stamp
+  // since, or one of the walk render, takes a new walk (a shader map freed and allocated again at the same address).
   std::array<std::uint64_t, 2> stamps = {UINT64_MAX, UINT64_MAX};
   std::uint64_t walk_frame = 0u;
   const void* shader_map = nullptr;
@@ -316,24 +318,24 @@ struct MaterialTimeReads {
   std::array<bool, 3> reads_flip_book = {};
 };
 
-// A material SetMesh parameter's value as a player render's SetMesh calls of a scene info wrote it into the stages' RHI
+// Material SetMesh parameter value as the SetMesh calls of a scene info in a player render wrote it into the stage RHI
 // copies (at most 16 bytes).
 struct MeshParameterValue {
   std::uint64_t frame = UINT64_MAX;
-  // The render's first write, and how many of its leading bytes every later write of the render agreed with.
+  // The first write of the render, and how many of its leading bytes every later write of the render agreed with.
   std::array<float, 4> values = {};
   std::uint16_t agreed_bytes = 0u;
   // The mesh element every write of the render was for (0: writes for several elements).
   std::uintptr_t mesh = 0u;
 };
 
-// A scene's wind-source list at a player render: each source's address and its 0x30 bytes, in the list's order.
+// The wind-source list of a scene at a player render: the address of each source and its 0x30 bytes, in the list order.
 struct WindSourceList {
   std::uint64_t frame = UINT64_MAX;
   std::vector<std::byte> bytes;
 };
 
-// An interactive foliage proxy's impulse (3 floats) and rotation (4 floats) as they were before its first update command
+// Interactive foliage proxy impulse (3 floats) and rotation (4 floats) as they were before its first update command
 // after a player render, and the player render the command ran before.
 struct FoliageBeforeUpdate {
   std::uint64_t frame = UINT64_MAX;
@@ -346,28 +348,29 @@ struct CountAtPlayerRender {
   std::uint64_t count = 0u;
 };
 
-// An engine color's bytes read at the start of a player render.
+// Engine color bytes read at the start of a player render.
 struct ColorAtPlayerRender {
   std::uint64_t frame = UINT64_MAX;
   std::array<std::uint32_t, 4> color = {};
 };
 
-// The player renderer's view family world time and real time (their bits) at the start of a player render.
+// The player renderer view family world time and real time (their bits) at the start of a player render.
 struct TimesAtPlayerRender {
   std::uint64_t frame = UINT64_MAX;
   std::array<std::uint32_t, 2> times = {};
 };
 
-// The view origin the LOD fade of a player render's material SetMesh calls in the player's view read, kept at the first.
+// The view origin read by the LOD fade of material SetMesh calls in the player view of a player render, kept at the
+// first.
 struct ViewOriginAtPlayerRender {
   std::uint64_t frame = UINT64_MAX;
   std::array<float, 3> origin = {};
 };
 
-// The rope class whose fill recorded a render data's point keys: RRope's leaf tree, RSimpleRope's node array and its
-// spooled replacement, RRope2's simple, sphere and capsule chains and base anchors, an RRope2 refresh whose points come
-// from its end connections alone, one that carried last refresh's points (no physics updater), one an unhooked calculation
-// wrote; NONE without a fill record.
+// The rope class whose fill recorded the point keys of a render data: the RRope leaf tree, the RSimpleRope node array
+// and its spooled replacement, the RRope2 simple, sphere and capsule chains and base anchors, an RRope2 refresh whose
+// points come from its end connections alone, one that carried the points of last refresh (no physics updater), one an
+// unhooked calculation wrote; NONE without a fill record.
 enum class RopeClass : std::uint8_t {
   NONE,
   LEAF_TREE,
@@ -384,10 +387,10 @@ enum class RopeClass : std::uint8_t {
 };
 
 // Why a player-view rope draw of a build its proxy did not draw last render keeps the mask: a point key the previous
-// build lacks; points not mapped (no fill record, a capsule chain, carried or unhooked RRope2 points, ends that share one
-// point, spooled or refreshed points the hooks could not name); a leaf tree reversed, joined or split since its previous fill; a key freed since the previous build's fill;
-// last render drew no previous build of the proxy; an interpolated ring between points not consecutive in the previous
-// build; another reason.
+// build lacks; points not mapped (no fill record, a capsule chain, carried or unhooked RRope2 points, ends that share
+// one point, spooled or refreshed points the hooks could not name); a leaf tree reversed, joined or split since its
+// previous fill; a key freed since the previous build fill; last render drew no previous build of the proxy; an
+// interpolated ring between points not consecutive in the previous build; another reason.
 enum class RopeRebuildMiss : std::uint8_t {
   NEW_KEY,
   UNMAPPED,
@@ -399,11 +402,11 @@ enum class RopeRebuildMiss : std::uint8_t {
   COUNT,
 };
 
-// A render point as its fill read it: a leaf's end, a node, the end attached to an attach component, a base physics'
-// anchor, or an RRope2 end connection's point (on the render updater) appended, written over the end point, or one of the
-// two of a rope from the connections alone. A render offset may have moved it; the spooled effect's second copy of a
-// one-point rope is tagged; a spooled sub-point between the segment's first point and this one carries the bits of the
-// segment's step and its t (step bits 0: not a sub-point).
+// A render point as its fill read it: a leaf end, a node, the end attached to an attach component, a base physics
+// anchor, or an RRope2 end connection point (on the render updater) appended, written over the end point, or one of the
+// two of a rope from the connections alone. A render offset may have moved it; the second spooled effect copy of a
+// one-point rope is tagged; a spooled sub-point between the first segment point and this one carries the bits of the
+// segment step and its t (step bits 0: not a sub-point).
 struct RopePointKey {
   enum class Point : std::uint8_t {
     LEAF_END_1,
@@ -431,9 +434,9 @@ struct RopePointKey {
   bool operator==(const RopePointKey&) const = default;
 };
 
-// A fill's record of the render data it built: its serial (shared with frees and restructures), the player render it ran
-// in, a leaf tree fill's component and that component's latest restructure serial at the fill (0: none), its class, the
-// miss of a fill whose points are not mapped, and one key per render point.
+// Fill record of the render data it built: its serial (shared with frees and restructures), the player render it ran
+// in, the component of a leaf tree fill and the latest restructure serial of that component at the fill (0: none), its
+// class, the miss of a fill whose points are not mapped, and one key per render point.
 struct RopeFill {
   std::uint64_t serial = 0u;
   std::uint64_t render = 0u;
@@ -456,10 +459,10 @@ struct RopeRing {
   std::uint32_t vertex_count = 0u;
 };
 
-// A rope proxy's build: the proxy's interpolation scale and its render data's points at the rebuild, its fill's record,
-// the rings its rebuild made (and how many were at a point), each point's index in the previous build, the miss that keeps
-// its draws without last frame's shape, and the mesh builder's vertices at last frame's positions once a draw computed
-// them.
+// Rope proxy build: the proxy interpolation scale and render data points at the rebuild, the record of its fill, the
+// rings its rebuild made (and how many were at a point), the index of each point in the previous build, the miss that
+// keeps its draws without the last-frame shape, and the mesh builder vertices at the last-frame positions once a draw
+// computed them.
 struct RopeBuild {
   std::uint64_t build = UINT64_MAX;
   float interpolation_scale = 0.0f;
@@ -473,9 +476,9 @@ struct RopeBuild {
   std::vector<std::byte> last_frame_vertices;
 };
 
-// A rope proxy's mesh builds: its build, raised at each of its draw calls that rebuilds its mesh builder, by frame
-// parity the build its draw calls in the player's view drew in a player render (mixed: more than one), and its last two
-// builds by build parity.
+// Rope proxy mesh builds: its build, raised at each of its draw calls that rebuilds its mesh builder, by frame parity
+// the build its draw calls in the player view drew in a player render (mixed: more than one), and its last two builds
+// by build parity.
 struct RopeBuilds {
   struct DrawnBuild {
     std::uint64_t frame = UINT64_MAX;
@@ -495,15 +498,15 @@ struct RopeVerticesSource {
   bool operator==(const RopeVerticesSource&) const = default;
 };
 
-// A proxy's stage values the engine's evaluation gave at last player render's times in a player render.
+// Proxy stage values the engine evaluation gave in a player render at the times of the last player render.
 struct LastTimesValues {
   std::uint64_t frame = UINT64_MAX;
   std::shared_ptr<const MaterialValues> values;
 };
 
-// How a SetMesh parameter without a value of last render got one: this render's value while the engine's inputs of it
-// are unchanged, the interactive foliage values kept before their update, the bounds kept before the transform update,
-// or the LOD fade computed from last render's view origin; otherwise why it got none.
+// How a SetMesh parameter without a value of last render got one: the value of this render while the engine inputs of
+// it are unchanged, the interactive foliage values kept before their update, the bounds kept before the transform
+// update, or the LOD fade computed from the last-render view origin; otherwise why it got none.
 enum class SetMeshFallback : std::uint8_t {
   WIND_INPUTS_UNCHANGED,
   CONSTANT_FOLIAGE,
@@ -536,34 +539,34 @@ constexpr std::array<const char*, static_cast<std::size_t>(SetMeshFallback::COUN
     "no value this render", "scene info added since last render", "transform updated since last render", "wind sources of last render not kept",
     "wind sources changed", "another foliage function", "LOD fade by view distance without last render's view origin"};
 
-// The slot 10 constants a depth priority group's base pass fill left in the engine's global in a player render.
+// The slot 10 constants a depth priority group base pass fill left in the engine global in a player render.
 struct GroupConstants {
   std::uint64_t frame = UINT64_MAX;
   std::vector<float> values;
-  // The render's fills of the group for other views left other values.
+  // The render fills of the group for other views left other values.
   bool ambiguous = false;
 };
 
-// A primitive section's engine-set constants as the engine's RHI held them at its first player-view draw of a frame, by
+// Engine-set constants of a primitive section as the engine RHI held them at its first player-view draw of a frame, by
 // frame parity, by stage * 16 + slot (up to the rows the shader declares).
 struct RecordedConstants {
   std::array<std::unordered_map<std::uint32_t, std::vector<float>>, 2> rows;
   std::array<std::uint64_t, 2> frames = {UINT64_MAX, UINT64_MAX};
-  // A primitive section's: the record identifier of the index buffer it drew through (0: none), whose address another
+  // For a primitive section: the record identifier of the index buffer it drew through (0: none), whose address another
   // buffer may take.
   std::array<std::uint64_t, 2> index_lifetimes = {};
   // The engine objects its key names: the scene info and the index buffer.
   std::array<KeyedObjectPart, 2> listed_under = {};
 };
 
-// A primitive's LocalToWorld before the engine's transform update or re-attach of it this frame, which it showed until
-// then; none for a re-attach whose component was removed before the last player render.
+// Primitive LocalToWorld before the engine transform update or re-attach of it this frame, which it showed until then;
+// none for a re-attach whose component was removed before the last player render.
 struct ProxyTransform {
   std::optional<std::array<float, 16>> before;
   std::uint64_t frame = UINT64_MAX;
   // A re-attach added the scene info since the last player render.
   bool added = false;
-  // A transform update's: the scene info's bounds before it, which last frame's material SetMesh read: the origin and
+  // For a transform update: the scene info bounds before it, which last-frame material SetMesh read: the origin and
   // sphere radius (ObjectWorldPositionAndRadius), and the box extent.
   struct BoundsBefore {
     std::array<float, 4> position_and_radius = {};
@@ -572,11 +575,11 @@ struct ProxyTransform {
   std::optional<BoundsBefore> bounds_before;
 };
 
-// A mesh particle's LocalToWorld as the engine's vertex factory uploaded it (translated by the view's PreViewTranslation)
-// at its last draw in a frame.
+// Mesh particle LocalToWorld as the engine vertex factory uploaded it (translated by the view PreViewTranslation) at
+// its last draw in a frame.
 struct DrawnTransform {
   std::uint64_t frame = UINT64_MAX;
-  // The serial of the slot's last PreSpawn when drawn: the particle the slot held.
+  // The serial of the last PreSpawn in the slot when drawn: the particle the slot held.
   std::uint64_t spawn = 0u;
   std::array<float, 16> uploaded = {};
 };
@@ -587,17 +590,17 @@ struct PoolUpdate {
   std::vector<std::uint64_t> adds;
 };
 
-// For a pool or CPU-instanced mesh emitter drawn last frame, this frame's instances as last frame showed them: per
-// instance, last frame's record of the same particle (this frame's own record where it has none), whether it has none,
-// and last frame's ZOffset ([data+0x188] for pools, 0 for RenderInstanced 0xA5D2C0), which the engine added to the
-// view's PreViewTranslation z around the draw.
+// For a pool or CPU-instanced mesh emitter drawn last frame, the current-frame instances as last frame showed them: per
+// instance, the last-frame record of the same particle (the current record where it has none), whether it has none, and
+// the last-frame ZOffset ([data+0x188] for pools, 0 for RenderInstanced 0xA5D2C0), which the engine added to the view
+// PreViewTranslation z around the draw.
 struct PoolLastFrame {
   std::vector<std::byte> records;
   std::vector<bool> unpaired;
   float z_offset = 0.f;
 };
 
-// A CPU-instanced mesh emitter's (RenderInstanced 0xA5D2C0) snapshot captured at RHIUnlockVertexBuffer: the 64-byte
+// Snapshot of a CPU-instanced mesh emitter (RenderInstanced 0xA5D2C0) captured at RHIUnlockVertexBuffer: the 64-byte
 // instance records written to the dynamic instance buffer and per-instance (slot, PreSpawn serial) keys (both owned by
 // unique_ptr so construction and transfer never invoke noexcept Debug vector proxy allocations).
 struct CpuInstancedSnapshot {
@@ -607,7 +610,7 @@ struct CpuInstancedSnapshot {
   std::size_t count = 0u;
 };
 
-// Why a moving draw without its own last frame found none from the engine's data either (Debug log).
+// Why a moving draw that kept no last frame found none from engine data either (Debug log).
 enum class PreviousMiss : std::uint8_t {
   NO_SETUP,
   NO_CHUNK,
@@ -651,7 +654,7 @@ constexpr std::array<const char*, static_cast<std::size_t>(PreviousMiss::COUNT)>
 };
 
 // A version of an engine-written buffer as a player render drew it, with its bytes when they were kept and the morph
-// rebuild's inputs when it wrote it; mixed when that render drew two versions of it. The binding (offset, stride) of its
+// rebuild inputs when it wrote it; mixed when that render drew two versions of it. The binding (offset, stride) of its
 // first draw, and whether a draw bound it at another.
 struct DrawnVersion {
   std::uint64_t frame = UINT64_MAX;
@@ -663,20 +666,19 @@ struct DrawnVersion {
   bool several_bindings = false;
 };
 
-// A player render's binds of an engine-written buffer through input layouts not known: the version the first bound, and
-// whether another bound another version.
+// Binds of an engine-written buffer in a player render through input layouts not known: the version the first bound,
+// and whether another bound another version.
 struct UnknownLayoutBinds {
   std::uint64_t frame = UINT64_MAX;
   std::uint64_t version = 0u;
   bool mixed = false;
 };
 
-// A vertex or index buffer the engine's RHI locked for writing or a draw read: an identifier no other record had (a buffer
-// at a destroyed one's address gets another), the version its unlocks raised, the player render of
-// its last unlock, the return address of the lock that wrote the current version, whether it is mapped (DYNAMIC), the
-// open lock's block, range and return address, the current version's whole bytes when kept, the morph targets and
-// weights its rebuild read when the engine's morph delta rebuild wrote it, and the version each of the last two player
-// renders drew.
+// A vertex or index buffer the engine RHI locked for writing or a draw read: an identifier no other record had (a
+// buffer at the address of a destroyed one gets another), the version its unlocks raised, the player render of its last
+// unlock, the return address of the lock that wrote the current version, whether it is mapped (DYNAMIC), the open lock
+// block, range and return address, the whole bytes of the current version when kept, the morph targets and weights its
+// rebuild read when the engine morph delta rebuild wrote it, and the version each of the last two player renders drew.
 struct EngineWrittenBuffer {
   std::uint64_t lifetime = 0u;
   std::uint64_t version = 0u;
@@ -695,21 +697,21 @@ struct EngineWrittenBuffer {
   std::array<UnknownLayoutBinds, 2> unknown_layout_binds = {};
 };
 
-// An add-on copy of an engine-written vertex buffer's bytes at one version, bound in its place by replays.
+// An add-on copy of engine-written vertex buffer bytes at one version, bound in its place by replays.
 struct ReplayedStream {
   ID3D11Buffer* copy = nullptr;
   std::uint64_t version = 0u;
 };
 
-// A constant buffer's values as the CPU last uploaded it whole, and the frame of that upload.
+// Constant buffer values as the CPU last uploaded it whole, and the frame of that upload.
 struct UploadedConstants {
   std::vector<float> values;
   std::uint64_t frame = UINT64_MAX;
 };
 
-// Why a draw got no motion, mask or replay, or a frame no resolve: the game's draw or scene stays.
-// The engine calls whose draws come after the scene fog: RenderDPGEnd's calls after its lighting-only runner call for depth priority
-// group 1, and the group begin and RenderDPGEnd calls of groups 2-5.
+// Why a draw got no motion, mask or replay, or a frame no resolve: the game draw or scene stays. The engine calls whose
+// draws come after the scene fog: the RenderDPGEnd calls after its lighting-only runner call for depth priority group
+// 1, and the group begin and RenderDPGEnd calls of groups 2-5.
 enum class AfterFogBracket : std::uint8_t {
   DISTORTION,
   TRANSLUCENCY,
@@ -753,8 +755,8 @@ enum class Skip : std::uint8_t {
   COUNT,
 };
 
-// A skip's text for the debug log, the shader stage named with its first case (null: none), and whether that first case
-// is logged (not for the skips nearly every draw takes).
+// Skip text for the debug log, the shader stage named with its first case (null: none), and whether that first case is
+// logged (not for the skips nearly every draw takes).
 struct SkipInfo {
   const char* text;
   const char* shader_stage;
@@ -793,9 +795,9 @@ constexpr std::array<SkipInfo, static_cast<std::size_t>(Skip::COUNT)> SKIP_INFO 
 }};
 
 // The material values the draws of one material proxy, stage and pass read in each player render, by frame parity, kept
-// per scene info and per proxy: the values of the stage's last Set of the proxy before the render's last such draw,
-// null where that Set evaluated into a temporary instead of the proxy's cache; ambiguous where the render's draws read
-// different values.
+// per scene info and per proxy: the values of the last Set of the proxy in the stage before the last such draw of the
+// render, null where that Set evaluated into a temporary instead of the proxy cache; ambiguous where the render draws
+// read different values.
 struct DrawnMaterialValues {
   std::uintptr_t proxy = 0u;
   std::size_t stage = 0u;
@@ -803,17 +805,17 @@ struct DrawnMaterialValues {
   std::array<std::uint64_t, 2> frames = {UINT64_MAX, UINT64_MAX};
   std::array<std::shared_ptr<const MaterialValues>, 2> values;
   std::array<bool, 2> ambiguous = {};
-  // A long-lived proxy (one whose last render the proxy record keeps) at the entry's first draw: its entry ends only at the
-  // proxy's release.
+  // A long-lived proxy (one whose last render the proxy record keeps) at the first draw of the entry: its entry ends
+  // only at the proxy release.
   bool kept_proxy = false;
 };
 
-// Last render's material values of each long-lived material render proxy (a MaterialInstanceConstant or
-// MaterialInstanceTimeVarying resource, or a UMaterial default instance), read by draws of any scene info, by proxy, and
-// the player render of each MaterialInstance resource's last parameter or parent command. Written and read on the render
-// thread; the proxy's release, on the game thread for these kinds, erases both. Also the player render of the last entry
-// or return of a writer of what a proxy resolves to that stamped each FMaterial, shader map or MaterialInstance, by
-// address, written on the writers' threads.
+// Last-render material values of each long-lived material render proxy (a MaterialInstanceConstant or
+// MaterialInstanceTimeVarying resource, or a UMaterial default instance), read by draws of any scene info, by proxy,
+// and the player render of the last parameter or parent command of each MaterialInstance resource. Written and read on
+// the render thread; the proxy release, on the game thread for these kinds, erases both. Also the player render of the
+// last entry or return of a writer of what a proxy resolves to that stamped each FMaterial, shader map or
+// MaterialInstance, by address, written on the writer threads.
 struct ProxyMaterialRecords {
   std::shared_mutex mutex;
   std::unordered_map<std::uintptr_t, std::vector<DrawnMaterialValues>> records;
@@ -821,14 +823,15 @@ struct ProxyMaterialRecords {
   std::unordered_map<std::uintptr_t, std::uint64_t> resolution_stamps;
 };
 
-// Whether every input of a proxy's stage values held between last player render and this one, or the first that may not
-// have: every input held; every input but the render context's times held (the stage reads Time or RealTime, or the
-// chain holds a MaterialInstanceTimeVarying over-time curve); the stage's time reads not taken this render, an expression
-// reading a flipbook, rendering not threaded through both renders, a writer of what the proxy resolves to running or
-// stamping an object GetMaterial reads this render or last, the engine's selection colors on or its unselected color
-// changed (a default instance's color parameter), a parameter or parent command on a MaterialInstance resource of the
-// chain, or a proxy of another kind in the chain. Where only the times changed, the values evaluated at last render's
-// times, or why none: the Set's context not at this render's times, last render's times not recorded.
+// Whether every input of proxy stage values held between last player render and this one, or the first that may not
+// have: every input held; every input but the render context times held (the stage reads Time or RealTime, or the chain
+// holds a MaterialInstanceTimeVarying over-time curve); the stage time reads not taken this render; an expression
+// reading a flipbook; rendering not threaded through both renders; a writer of what the proxy resolves to running, or
+// stamping an object GetMaterial reads this render or last; the engine selection colors on or its unselected color
+// changed (the color parameter of a default instance); a parameter or parent command on a MaterialInstance resource of
+// the chain; or a proxy of another kind in the chain. Where only the times changed, the values evaluated at the
+// last-render times, or why none: the Set context not at the times of this render, or the last-render times not
+// recorded.
 enum class UnchangedMaterial : std::uint8_t {
   UNCHANGED,
   TIME_ONLY,
@@ -872,14 +875,14 @@ constexpr std::array<const char*, static_cast<std::size_t>(AnimatedReason::COUNT
 constexpr std::array<std::string_view, static_cast<std::size_t>(MeshPass::COUNT)> MESH_PASS_NAMES = {
     "base", "base with fog density", "depth only", "velocity", "shadow depth", "modulated shadow", "dynamic light", "distortion", "fog", "editor"};
 
-// BatmanAC.exe's SetMeshRenderState(view, scene info, mesh element, back-face index, entry), of every drawing policy and
+// BatmanAC.exe SetMeshRenderState(view, scene info, mesh element, back-face index, entry), of every drawing policy and
 // of FMeshDrawingPolicy. __thiscall with five stack arguments: ret 14h.
 using MeshRenderStateFunction = std::uintptr_t(__thiscall*)(void*, void*, void*, void*, std::uint32_t, void*);
 
-// The parts of a moving draw's key, in the order the key mixes them.
+// The key parts of a moving draw, in the order the key mixes them.
 using DrawKeyParts = std::array<std::uint64_t, 19>;
 
-// Which scene render a FSceneRenderer::Render call is: the player's view family, the extra family the viewport client
+// Which scene render a FSceneRenderer::Render call is: the player view family, the extra family the viewport client
 // draws before it, or one the engine builds elsewhere (scene captures).
 enum class SceneRender : std::uint8_t {
   NONE,
@@ -890,7 +893,7 @@ enum class SceneRender : std::uint8_t {
 
 // Render-thread state of the upscaling pass.
 
-// The instanced translation parameter of a particle instanced mesh vertex shader, as the engine's Set hands it to the
+// The instanced translation parameter of a particle instanced mesh vertex shader, as the engine Set hands it to the
 // RHI: VS constant slot, byte offset and size (at most 12 bytes; the engine writes none at 0). Conflicting once a Set
 // handed the same D3D shader another.
 struct InstancedTranslationParameter {
@@ -900,7 +903,7 @@ struct InstancedTranslationParameter {
   bool conflicting = false;
 };
 
-// A rigid or shader-animated mesh taking the stream-out path: with this frame's object constants (VS b7), or
+// A rigid or shader-animated mesh taking the stream-out path: with the current-frame object constants (VS b7), or
 // shader-animated without them (drawn in order).
 enum class MeshRoute : std::uint8_t {
   NONE,
@@ -908,7 +911,7 @@ enum class MeshRoute : std::uint8_t {
   ANIMATED_IN_ORDER,
 };
 
-// What MarkCharacter classified a moving draw as, from the engine's setup of its mesh element and the bound pipeline, and
+// What MarkCharacter classified a moving draw as, from the engine setup of its mesh element and the bound pipeline, and
 // what the pieces that pair it with last frame found for it.
 struct MarkedDraw {
   std::uint32_t vertex_shader = 0u;
@@ -916,21 +919,22 @@ struct MarkedDraw {
   std::uint32_t domain_shader_hash = 0u;
   bool tessellated = false;
   bool skinned = false;
-  // A sprite, beam, trail or lens flare vertex factory's draw.
+  // A sprite, beam, trail or lens flare vertex factory draw.
   bool particle_sprites = false;
   bool mesh_particle = false;
-  // A mesh particle with its emitter's spawn serials: its emitter's slot, and the particle the slot holds.
+  // A mesh particle with emitter spawn serials: the emitter slot, and the particle it holds.
   bool particle_setup = false;
   std::uint64_t particle_slot = 0u;
   std::uint64_t particle_element = 0u;
-  // A draw of the sprite fill's quads with its emitter data's record: the emitter instance and each slot's spawn serial.
+  // A draw of the sprite fill quads with its emitter data record: the emitter instance and the spawn serial of each
+  // slot.
   std::uintptr_t sprite_instance = 0u;
   std::shared_ptr<const std::vector<std::uint64_t>> sprite_spawns;
   bool sprite_quads = false;
   bool instanced_emitter = false;
   bool reads_object_transform = false;
   std::uint16_t vertex_constant_slots = 0u;
-  // The rows each stage's shader declares per slot.
+  // The rows each stage shader declares per slot.
   std::array<std::array<std::uint16_t, VERTEX_CONSTANT_SLOTS>, 3> declared_rows = {};
   ID3D11GeometryShader* stream_out_shader = nullptr;
   std::uint32_t position_register = UINT32_MAX;
@@ -945,11 +949,12 @@ struct MarkedDraw {
   bool shown_nowhere_last_frame = false;
   bool apex_chunks = false;
   bool player_view_rope_draw = false;
-  // Its draw call draws the build the proxy drew in the player's view last render, and only that one: the engine copied
-  // that build's vertices and indices unchanged into this draw's buffers, which hold last frame's shape.
+  // Its draw call draws the build the proxy drew in the player view last render, and only that one: the engine copied
+  // the vertices and indices of that build unchanged into the buffers of this draw, which hold the last-frame shape.
   bool cached_rope_build = false;
-  // Or it draws a build the proxy did not draw last render: when last render drew only the build before it, whose points
-  // hold every key of this build, this build's vertices at last frame's positions; else the miss that keeps its mask.
+  // Or it draws a build the proxy did not draw last render: when last render drew only the build before it, whose
+  // points hold every key of this build, the vertices of this build at the last-frame positions; else the miss that
+  // keeps its mask.
   bool rope_rebuild_draw = false;
   const std::vector<std::byte>* rebuilt_rope_vertices = nullptr;
   std::optional<RopeRebuildMiss> rope_rebuild_miss;
@@ -960,22 +965,23 @@ struct MarkedDraw {
   bool cpu_instanced = false;
   bool pool_instanced = false;
   bool captures = false;
-  // The engine's setup of the captured draw's mesh element: its material parameters and its mesh LocalToWorld.
+  // The engine setup of the captured draw mesh element: its material parameters and its mesh LocalToWorld.
   bool material_setup = false;
   bool mesh_transform_setup = false;
   std::uintptr_t scene_info = 0u;
   std::uintptr_t material = 0u;
-  // A pool's or CPU-instanced emitter's instanced draw: the slot of the engine's instance buffer, whether the engine draws
-  // one instance per record there, the shader's instanced translation parameter, and a CPU-instanced emitter's last frame.
+  // Instanced draw of a pool or CPU-instanced emitter: the slot of the engine instance buffer, whether the engine draws
+  // one instance per record there, the shader instanced translation parameter, and the last frame of a CPU-instanced
+  // emitter.
   std::optional<UINT> pool_instance_slot;
   bool pool_instance_stream = false;
   std::optional<InstancedTranslationParameter> pool_translation;
   std::shared_ptr<const PoolLastFrame> cpu_last_frame;
-  // A sprite draw's quads as last render drew their particles, the quads it did not, and last render's VS b0.
+  // Sprite draw quads as last render drew their particles, the quads it did not, and the last-render VS b0.
   std::vector<std::byte> sprite_previous_vertices;
   std::vector<bool> sprite_unpaired;
   const std::vector<float>* sprite_previous_constants = nullptr;
-  // Zeros for the streamed positions of the longest run of instances or quads without last frame's record.
+  // Zeros for the streamed positions of the longest run of instances or quads without the last-frame record.
   std::vector<std::byte> unpaired_zeros;
 };
 

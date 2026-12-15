@@ -33,7 +33,7 @@
 
 namespace batmanac::upscaling {
 
-// A tessellated draw's velocity copies of its vertex, hull and domain shaders, built at the first draw of the three
+// Velocity copies of the vertex, hull and domain shaders of a tessellated draw, built at the first draw of the three
 // together; their shaders stay null when the copies do not fit or cannot be created.
 [[nodiscard]] static const VelocityPipeline* GetOrCreateVelocityPipeline(ID3D11DeviceContext* context, std::uint32_t vertex_shader, std::uint32_t hull_shader_hash,
                                                                          std::uint32_t domain_shader_hash) {
@@ -57,16 +57,16 @@ namespace batmanac::upscaling {
       game_codes[2] = found->second.code;
     }
   }
-  // The copies: each program's body (each hull shader phase's) runs a second time for last frame, its temps moved past
-  // the game's, its constant buffers read from free slots where last frame's copies are bound, and the registers that
-  // carry last frame's shape to the position (traced back from the domain shader's SV_Position) moved to registers
-  // that neither side of each interface uses. The domain shader copy writes only SV_Position, this frame's clip
-  // position and last frame's.
+  // The copies: the body of each program (and of each hull shader phase) runs a second time for last frame, its temps
+  // moved past the game temps, its constant buffers read from free slots where the last-frame copies are bound, and the
+  // registers that carry the last-frame shape to the position (traced back from the domain shader SV_Position) moved to
+  // registers that neither side of each interface uses. The domain shader copy writes only SV_Position, the current
+  // clip position and the last-frame one.
   static constexpr std::uint32_t NO_REGISTER = UINT32_MAX;
   auto is_declaration = [](std::uint32_t opcode) {
     return opcode == dxbc::CUSTOMDATA_OPCODE || (opcode >= 88u && opcode <= 106u) || (opcode >= 143u && opcode <= 162u) || opcode == 206u;
   };
-  // How many of an instruction's first operands it writes; control flow writes none.
+  // How many leading operands an instruction writes; control flow writes none.
   auto destinations = [](std::uint32_t opcode) -> std::size_t {
     switch (opcode) {
       case dxbc::BREAK_OPCODE:
@@ -102,8 +102,8 @@ namespace batmanac::upscaling {
     std::uint32_t opcode;
     std::uint32_t length;
   };
-  // A run of instructions: a vertex or domain shader's program, or a hull shader's declarations or one of its
-  // phases. Declarations come first; the body, if any, starts at body and ends in the section's only ret.
+  // A run of instructions: a vertex or domain shader program, or hull shader declarations or one hull shader phase.
+  // Declarations come first; the body, if any, starts at body and ends in the only ret of the section.
   struct Section {
     std::size_t first = 0u;
     std::size_t body = 0u;
@@ -195,7 +195,7 @@ namespace batmanac::upscaling {
   };
   const Section* control_point_phase = (supported ? find_section(hull, dxbc::HS_CONTROL_POINT_PHASE_OPCODE) : nullptr);
   const Section* join_phase = (supported ? find_section(hull, dxbc::HS_JOIN_PHASE_OPCODE) : nullptr);
-  // A hull shader without its own control point phase hands its inputs on as they are: not one of the game's.
+  // A hull shader without a control point phase hands its inputs on as they are: no game shader does this.
   supported = supported && domain.position_register != NO_REGISTER && control_point_phase != nullptr && vertex.sections.size() == 1u && domain.sections.size() == 1u;
 
   // A register as the slice tracks it: its kind and index.
@@ -226,9 +226,9 @@ namespace batmanac::upscaling {
         return Kind::NONE;
     }
   };
-  // The registers a section's body needs to produce the seed registers: every instruction that writes one of them and
-  // all control flow, with the registers they read, until nothing is added. Register writes are not assumed to kill
-  // earlier values, so the slice holds every instruction that can matter.
+  // The registers a section body needs to produce the seed registers: every instruction that writes one of them and all
+  // control flow, with the registers they read, until nothing is added. Register writes are not assumed to kill earlier
+  // values, so the slice holds every instruction that can matter.
   auto slice = [&](const Program& program, const Section& section, std::unordered_set<std::uint32_t> needed) {
     struct Access {
       std::vector<std::uint32_t> reads;
@@ -250,7 +250,7 @@ namespace batmanac::upscaling {
           const bool register_index = (kind == Kind::INDEXABLE_TEMP ? index == 0u : index + 1u == dimension);
           if (kind == Kind::NONE || !register_index) return;
           if (immediate == SIZE_MAX) {
-            // A register chosen at run time: only temps' arrays are indexed so.
+            // A register chosen at run time: only temp arrays are indexed so.
             supported = false;
             return;
           }
@@ -297,8 +297,8 @@ namespace batmanac::upscaling {
     }
     return seeds;
   };
-  // From the domain shader's position back: its control points and patch constants, the hull shader's join phase and
-  // control point phase, then the vertex shader's outputs and inputs.
+  // From the domain shader position back: its control points and patch constants, the hull shader join phase and
+  // control point phase, then the vertex shader outputs and inputs.
   std::bitset<dxbc::INTERFACE_REGISTERS> domain_inputs;
   std::bitset<dxbc::INTERFACE_REGISTERS> patch_constants;
   std::bitset<dxbc::INTERFACE_REGISTERS> control_point_outputs;
@@ -323,7 +323,7 @@ namespace batmanac::upscaling {
     vertex_inputs = registers_of(slice(vertex, vertex.sections[0], seeds_of(hull_inputs)), Kind::INPUT) & ~vertex.system_inputs;
   }
 
-  // Last frame's copies of the registers crossing an interface go to registers no signature on either side uses.
+  // The last-frame copies of the registers crossing an interface go to registers no signature on either side uses.
   using RegisterMap = std::array<std::uint32_t, dxbc::INTERFACE_REGISTERS>;
   auto allocate = [&](const std::bitset<dxbc::INTERFACE_REGISTERS>& registers, std::initializer_list<std::span<const std::uint32_t>> signatures, RegisterMap* map) {
     map->fill(NO_REGISTER);
@@ -366,17 +366,17 @@ namespace batmanac::upscaling {
     }
   }
 
-  // Each section's registers: inputs, last frame's control point outputs (a join phase's), patch constant inputs and
-  // outputs, each by its map (unmapped ones keep their register in last frame's body: nothing needed reads them).
+  // Registers of each section: inputs, the last-frame control point outputs (of a join phase), patch constant inputs
+  // and outputs, each by its map (unmapped ones keep their register in the last-frame body: nothing needed reads them).
   struct Maps {
     const RegisterMap* inputs = nullptr;
     const RegisterMap* control_point_outputs = nullptr;
     const RegisterMap* patch_constants = nullptr;
     const RegisterMap* outputs = nullptr;
   };
-  // How an operand is rewritten: for last frame's body (temps moved, registers mapped, last frame's constant buffer
-  // slots, outputs nothing needs written to an unused temp), or for the domain shader's own body (outputs other than
-  // the position to the unused temp).
+  // How an operand is rewritten: for the last-frame body (temps moved, registers mapped, the last-frame constant buffer
+  // slots, outputs nothing needs written to an unused temp), or for the current-frame domain shader body (outputs other
+  // than the position to the unused temp).
   struct Rewrite {
     bool previous = false;
     std::uint32_t temp_offset = 0u;
@@ -457,7 +457,7 @@ namespace batmanac::upscaling {
   // mapped register, without a system value.
   auto previous_signature = [&](std::span<const std::uint32_t> chunk, const RegisterMap& map) {
     constexpr std::size_t ELEMENT_TOKENS = 6u;
-    // Elements and strings are addressed from the chunk's data, after its fourcc and size.
+    // Elements and strings are addressed from the chunk data, after its fourcc and size.
     const std::span<const std::uint32_t> data = chunk.subspan(2u);
     const auto* data_bytes = reinterpret_cast<const char*>(data.data());
     struct Element {
@@ -496,8 +496,8 @@ namespace batmanac::upscaling {
     return signature;
   };
 
-  // The copy of a program: per section, its declarations with those of last frame's registers added after the last
-  // of their kind, the game's body (the domain shader's with its outputs redirected), then last frame's.
+  // The copy of a program: per section, its declarations with those of the last-frame registers added after the last of
+  // their kind, the game body (with outputs redirected for the domain shader), then the last-frame body.
   auto build = [&](std::size_t stage, const std::array<Maps, 3>& section_maps, const std::array<RegisterMap, 3>& signature_maps) {
     const Program& program = programs[stage];
     const bool domain_stage = stage == 2u;
@@ -510,7 +510,7 @@ namespace batmanac::upscaling {
     for (std::size_t s = 0u; s < program.sections.size(); ++s) {
       const Section& section = program.sections[s];
       const std::uint32_t first_opcode = program.instructions[section.first].opcode;
-      // The section's maps: a hull shader's control point phase, join phase, or the program itself.
+      // The section maps: hull shader control point phase, join phase, or the program itself.
       std::size_t map_index = 0u;
       if (first_opcode == dxbc::HS_JOIN_PHASE_OPCODE) {
         map_index = 2u;
@@ -518,7 +518,7 @@ namespace batmanac::upscaling {
         map_index = 1u;
       }
       const Maps& maps = section_maps[map_index];
-      // A join phase none of whose patch constants last frame's position needs stays as it is.
+      // A join phase with no patch constant the last-frame position needs stays as it is.
       const bool copies_body = section.body < section.end && !(first_opcode == dxbc::HS_JOIN_PHASE_OPCODE && patch_constants.none());
       std::uint32_t temps = 0u;
       bool declares_temps = false;
@@ -533,7 +533,7 @@ namespace batmanac::upscaling {
         }
       }
       const Rewrite previous = {.previous = true, .temp_offset = temps, .indexable_offset = indexable_temps, .unused_temp = 2u * temps, .position_output = 2u, .maps = maps, .slots = &pipeline.previous_slots[stage]};
-      // A declaration's copy for last frame's registers, or nothing for one that declares none of them.
+      // Declaration copy for the last-frame registers, or nothing for one that declares none of them.
       auto previous_declaration = [&](const Instruction& instruction) -> std::vector<std::uint32_t> {
         std::vector<std::uint32_t> code = tokens_of(instruction);
         switch (instruction.opcode) {
@@ -583,13 +583,13 @@ namespace batmanac::upscaling {
           return {};
         }
         const std::size_t operand_length = rewrite_operand(&code, 1u, false, previous);
-        // A system value's copy is a plain input or output.
+        // The copy of a system value is a plain input or output.
         const std::uint32_t plain = (instruction.opcode <= dxbc::DCL_INPUT_SIV_OPCODE ? dxbc::DCL_INPUT_OPCODE : dxbc::DCL_OUTPUT_OPCODE);
         code.resize(1u + operand_length);
         code[0] = (code[0] & ~(0x7FFu | (0x7Fu << 24u))) | plain | (static_cast<std::uint32_t>(code.size()) << 24u);
         return code;
       };
-      // The last declaration of each kind, after which last frame's copies of that kind go.
+      // The last declaration of each kind, after which last-frame copies of that kind go.
       auto kind_of_declaration = [](std::uint32_t opcode) -> int {
         if (opcode == dxbc::DCL_CONSTANT_BUFFER_OPCODE) return 0;
         if (opcode == dxbc::DCL_INDEXABLE_TEMP_OPCODE) return 1;
@@ -612,7 +612,7 @@ namespace batmanac::upscaling {
         const Instruction& instruction = program.instructions[i];
         const int kind = kind_of_declaration(instruction.opcode);
         if (instruction.opcode == dxbc::DCL_TEMPS_OPCODE && copies_body) {
-          // The game's temps, last frame's, and the unused one.
+          // The game temps, the last-frame temps, and the unused one.
           emit(std::array<std::uint32_t, 2>{program.code[instruction.start], 2u * temps + 1u});
         } else if (domain_stage && kind == 3) {
           // dcl_output_siv o0.xyzw, position; dcl_output o1.xyzw; dcl_output o2.xyzw.
@@ -645,7 +645,7 @@ namespace batmanac::upscaling {
         }
         emit(current);
         if (writes_position) {
-          // The same value as this frame's clip position; an instruction with two destinations would write its other one
+          // The same value as the current clip position; an instruction with two destinations would write its other one
           // twice.
           supported = supported && destinations(instruction.opcode) == 1u;
           std::vector<std::uint32_t> clip = tokens_of(instruction);
@@ -686,7 +686,7 @@ namespace batmanac::upscaling {
           break;
         case dxbc::OSGN_FOURCC:
           if (domain_stage) {
-            // SV_Position, this frame's clip position and last frame's, as the motion vertex shader writes them.
+            // SV_Position, the current clip position and the last-frame one, as the motion vertex shader writes them.
             chunks.push_back(dxbc::FindChunk(std::span(reinterpret_cast<const std::uint32_t*>(__upscaling_motion_vertex.data()), __upscaling_motion_vertex.size() / sizeof(std::uint32_t)),
                                              dxbc::OSGN_FOURCC));
           } else {

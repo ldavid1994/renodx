@@ -1,4 +1,4 @@
-// Explosion shockwave 0x2A5146F2: one vertex factory's inputs passed to the shared material.
+// Explosion shockwave 0x2A5146F2: inputs of one vertex factory, passed to the shared material.
 
 #include "./shockwave.hlsli"
 

@@ -1,8 +1,8 @@
 #ifndef SRC_GAMES_BATMANAC_PARTICLE_GLOW_HLSLI_
 #define SRC_GAMES_BATMANAC_PARTICLE_GLOW_HLSLI_
 
-// Particle, additive and electric discharge glow materials, shared by each material's vertex-factory variants: the
-// particle color times a two-texture glow, faded where it nears the scene behind.
+// Particle, additive and electric discharge glow materials, shared by the vertex-factory variants of each: the particle
+// color times a two-texture glow, faded where it nears the scene behind.
 
 #include "../common.hlsli"
 

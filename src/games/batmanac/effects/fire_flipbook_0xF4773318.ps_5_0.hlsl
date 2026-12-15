@@ -1,5 +1,5 @@
-// Particle Exp-test4_16 explosion flipbook 0xF4773318: flipbook texture times the particle color.
-// Outside Vanilla the texture's clipped red is rebuilt before the particle color.
+// Particle Exp-test4_16 explosion flipbook 0xF4773318: flipbook texture times the particle color. Outside Vanilla the
+// texture clipped red is rebuilt before the particle color.
 
 #include "../common.hlsli"
 

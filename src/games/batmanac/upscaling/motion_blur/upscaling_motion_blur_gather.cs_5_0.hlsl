@@ -1,20 +1,20 @@
-// The motion blur's last pass: McGuire's reconstruction filter (2012) with Guertin's improvements (2014) and
-// Jimenez's refinements (2014). Each pixel gathers symmetric pairs of taps along its tile neighborhood's longest
-// half-vector, which find the foreground blurring over it: a nearer surface, or a faster one on its own surface, whose
-// swept path crosses the pixel (Jimenez's depth shares, coverage with a soft edge one pixel wide). What the pair leaves
-// uncovered shows the pixel's own blur, read at the same offsets both ways along its own half-vector: its surface and
-// what lies behind it as far as that blur reaches, a side hidden by a nearer surface taking the other side's (Jimenez's
-// mirror), so a slow surface blurs the same in a fast tile and a slow one and the surface behind a blurred edge comes
-// from where it shows. The center counts as one more tap; the taps' average sets the blur's opacity.
+// Last motion blur pass: McGuire's reconstruction filter (2012) with Guertin's improvements (2014) and Jimenez's
+// refinements (2014). Each pixel gathers symmetric pairs of taps along the longest half-vector of its tile
+// neighborhood, which find the foreground blurring over it: a nearer surface, or a faster one on the same surface,
+// whose swept path crosses the pixel (Jimenez's depth shares, coverage with a soft edge one pixel wide). What the pair
+// leaves uncovered shows the blur of the pixel itself, read at the same offsets both ways along the pixel half-vector:
+// its surface and what lies behind it as far as that blur reaches, with a side hidden by a nearer surface taking the
+// other side (Jimenez's mirror), so a slow surface blurs the same in a fast tile and a slow one, and the surface behind
+// a blurred edge comes from where it shows. The center counts as one more tap; the tap average sets the blur opacity.
 
 #include "./upscaling_motion_blur.hlsli"
 
-// The upscaler's output, linear HDR.
+// The upscaler output, linear HDR.
 Texture2D<float4> upscaler_output_texture : register(t0);
 Texture2D<float2> neighbor_max_texture : register(t3);
 RWTexture2D<float4> blurred_output : register(u0);
 
-// The upscaler's output at a pixel, without negative or non-finite channels, as the composite takes it.
+// The upscaler output at a pixel, without negative or non-finite channels, as the composite takes it.
 float3 OutputColor(int2 pixel) {
   const float3 color = upscaler_output_texture.Load(int3(pixel, 0)).rgb;
   return (isfinite(color) ? max(0.f, color) : 0.f);
@@ -28,7 +28,7 @@ float2 DepthShares(float center_distance, float tap_distance) {
 }
 
 // How much a blur along half-vector v from a point covers another point offset from it: 1 where its swept path crosses
-// that point's pixel, fading to 0 at the next pixel's center.
+// the pixel of that point, fading to 0 at the next pixel center.
 float Coverage(float2 offset, float2 v) {
   const float along = (dot(v, v) > 0.f ? clamp(dot(offset, v) / dot(v, v), -1.f, 1.f) : 0.f);
   const float2 miss = abs(offset - along * v);
@@ -36,7 +36,7 @@ float Coverage(float2 offset, float2 v) {
 }
 
 // A tap: its color, its reach and its depth shares against the center, and how its blur covers the center (x) and the
-// center's blur covers it (y).
+// center blur covers it (y).
 struct Tap {
   float3 color;
   float reach;
@@ -105,15 +105,15 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
       [unroll]
       for (uint side = 0u; side < 2u; ++side) {
         const Tap own_tap = ReadTap(pixel, center_vector * (side == 0u ? -t : t), last_pixel, screen_size, center_distance, center_vector);
-        // A nearer surface hides the pixel's own there, and a faster one on it blurring over the pixel is foreground:
-        // both are for the neighborhood's taps to find.
+        // A nearer surface hides the pixel surface there, and a faster one on it blurring over the pixel is foreground:
+        // both are for the neighborhood taps to find.
         const float in_front = saturate(2.f * own_tap.depth_shares.y - 1.f);
         const float same_surface = 1.f - abs(own_tap.depth_shares.x - own_tap.depth_shares.y);
         const float visible = 1.f - saturate(in_front + same_surface * saturate(own_tap.reach - center_reach) * own_tap.coverage.x);
         visible_sum += visible * (own_tap.color * own_tap.coverage.y + center_color * (1.f - own_tap.coverage.y));
         visible_weight += visible;
       }
-      // Jimenez's mirror: a side the nearer surface hides takes the other side's.
+      // Jimenez's mirror: a side the nearer surface hides takes the other side.
       if (visible_weight > 0.f) {
         rest = visible_sum / visible_weight;
       }

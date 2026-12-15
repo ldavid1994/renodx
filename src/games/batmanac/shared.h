@@ -32,9 +32,9 @@ struct ShaderInjectData {
 };
 
 #define CUSTOM_TONE_MAP_TYPE_PRISM 4.f
-// Debug view that hands the upscaler the motion without the camera's, for the upscaler's own debug overlay.
+// Debug view that hands the upscaler motion without camera motion, for the debug overlay the upscaler draws.
 #define CUSTOM_DLAA_DEBUG_VIEW_UPSCALER_TRACKED_MOTION 7.f
-// Motion Blur setting: blur only the motion of draws that move on their own.
+// Motion Blur setting: blur only the motion of draws that move independently of the camera.
 #define CUSTOM_MOTION_BLUR_OBJECT_ONLY 1.f
 // Clear value of the character motion texture where no motion was captured.
 #define CHARACTER_MOTION_UNKNOWN 32768.f
@@ -75,7 +75,7 @@ cbuffer shader_injection : register(b13) {
 #define CUSTOM_AMBIENT_OCCLUSION_STRENGTH shader_injection.custom_ambient_occlusion_strength
 
 // No peak clamp in the tone map pass (the swap chain proxy scales down colors whose largest channel exceeds Peak
-// Brightness); the rest are draw.hlsl's defaults.
+// Brightness); the rest are draw.hlsl defaults.
 #define RENODX_TONE_MAP_CLAMP_PEAK             renodx::color::convert::COLOR_SPACE_NONE
 #define RENODX_SWAP_CHAIN_CLAMP_COLOR_SPACE    renodx::color::convert::COLOR_SPACE_BT2020
 #define RENODX_SWAP_CHAIN_ENCODING             renodx::draw::ENCODING_PQ

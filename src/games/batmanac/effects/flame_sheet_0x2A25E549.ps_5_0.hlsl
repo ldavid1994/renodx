@@ -1,5 +1,5 @@
-// Masked flame sheet 0x2A25E549: as 0x8E23494B, with a tiled mask texture squared into alpha. Emissive sheets raise
-// a dimmer hot color to the cool color's luminance outside Vanilla.
+// Masked flame sheet 0x2A25E549: as 0x8E23494B, with a tiled mask texture squared into alpha. Emissive sheets raise a
+// dimmer hot color to the cool color luminance outside Vanilla.
 
 #include "../common.hlsli"
 

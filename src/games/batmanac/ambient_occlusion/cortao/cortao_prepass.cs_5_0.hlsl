@@ -1,6 +1,6 @@
-// CORTAO's prepass: each pixel's linear depth with its normal from depth packed into one float, and its mips.
+// CORTAO prepass: linear depth and the normal from depth packed into one float per pixel, and the mips.
 
-// CORTAOPrepass.h's normal mask compares a signed shift with an unsigned value.
+// CORTAOPrepass.h normal mask compares a signed shift with an unsigned value.
 #pragma warning(disable : 3203)
 
 #define CORTAO_HLSL                   1

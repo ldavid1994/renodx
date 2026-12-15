@@ -34,9 +34,9 @@ namespace batmanac::upscaling {
 
 static ProxyMaterialRecords proxy_material_records;
 
-// BatmanAC.exe's render command Execute, __thiscall on the command, returning its size.
+// BatmanAC.exe render command Execute, __thiscall on the command, returning its size.
 using RenderCommandExecuteFunction = std::uintptr_t(__thiscall*)(void*);
-// pending is the walk's stack, kept by the caller; growing it throws std::bad_alloc.
+// pending is the walk stack, kept by the caller; growing it throws std::bad_alloc.
 static EngineTimeReads ExpressionsReadEngineTime(const std::byte* expressions, std::vector<const void*>* pending) {
   pending->clear();
   for (const std::size_t array_offset : {UNIFORM_EXPRESSIONS_VECTORS_FIELD, UNIFORM_EXPRESSIONS_SCALARS_FIELD}) {
@@ -72,15 +72,15 @@ static EngineTimeReads ExpressionsReadEngineTime(const std::byte* expressions, s
 constexpr std::size_t PIXEL_STAGE = 3u;
 using NormalizeMatrixRowsFunction = void(__thiscall*)(float*, float);
 static NormalizeMatrixRowsFunction normalize_matrix_rows = nullptr;
-// BatmanAC.exe's box of a bounds' origin and extent (__thiscall on the bounds, the out box as its argument, ret 4; returns
-// the box: minimum, maximum, valid flag) and a box's squared distance to a point outside it (__thiscall on the box, the
-// point as its argument, ret 4; leaves the sum on the x87 stack).
+// BatmanAC.exe box of a bounds origin and extent (__thiscall on the bounds, the out box as its argument, ret 4; returns
+// the box: minimum, maximum, valid flag) and the squared distance from a box to a point outside it (__thiscall on the
+// box, the point as its argument, ret 4; leaves the sum on the x87 stack).
 static void* build_bounds_box = nullptr;
 static void* box_squared_distance = nullptr;
 
-// The LOD fade's distance as the SetMesh body takes it (bounds, view origin, out box, out distance): the box, its squared
-// distance to the origin, then fsqrt and fstp to a float, the body's precision. Naked, so the engine calls' register and
-// x87 stack use stays inside it.
+// The LOD fade distance as the SetMesh body takes it (bounds, view origin, out box, out distance): the box, its squared
+// distance to the origin, then fsqrt and fstp to a float, the body precision. Naked, so register and x87 stack use by
+// the engine calls stays inside it.
 __declspec(naked) static void __cdecl EngineBoundsDistance(const float*, const float*, float*, float*) {
   __asm {
     push dword ptr [esp + 8]
@@ -97,8 +97,8 @@ __declspec(naked) static void __cdecl EngineBoundsDistance(const float*, const f
 }
 
 // The LOD fade the SetMesh body writes for a scene info whose ReplacementMassiveLODDistance (+0x5C) is above 0, from a
-// view origin and the scene info's bounds (the ones kept before its transform update when given, else its current ones),
-// in the body's float steps and branch order.
+// view origin and the scene info bounds (those kept before its transform update when given, else the current ones), in
+// the body float steps and branch order.
 [[nodiscard]] static float EngineLodFade(const std::array<float, 3>& view_origin, std::uintptr_t scene_info, const ProxyTransform::BoundsBefore* bounds_before) {
   const auto* scene_info_object = reinterpret_cast<const void*>(scene_info);
   const std::array<float, 6> bounds =
@@ -115,7 +115,7 @@ __declspec(naked) static void __cdecl EngineBoundsDistance(const float*, const f
   if (half_distance >= distance) {
     fade_in = one;
   } else if (!(distance >= replacement_distance)) {
-    // Also a NaN distance, which the body's comiss and jb send here.
+    // Also a NaN distance, which the body comiss and jb send here.
     fade_in = one - ((distance - half_distance) / half_distance);
   }
   const float fade_out = one - fade_in;
@@ -123,16 +123,16 @@ __declspec(naked) static void __cdecl EngineBoundsDistance(const float*, const f
   const float fade = one - fade_out_fourth;
   return fade * fade;
 }
-// BatmanAC.exe's GetFoliageParameters (__thiscall, two out vectors, ret 8) of the primitive proxy, which returns
+// BatmanAC.exe GetFoliageParameters (__thiscall, two out vectors, ret 8) of the primitive proxy, which returns
 // constants, and of the interactive foliage proxy.
 static std::uintptr_t constant_foliage_parameters = 0u;
 static std::uintptr_t interactive_foliage_parameters = 0u;
-// The interactive foliage update command's Execute: copies the command's impulse (+8) and rotation (+0x20) into its
-// proxy (+4).
+// The interactive foliage update command Execute: copies the command impulse (+8) and rotation (+0x20) into its proxy
+// (+4).
 static RenderCommandExecuteFunction interactive_foliage_update_trampoline = nullptr;
 
-// Render thread, outside the scene renders: the proxy's values before its first update since the last player render,
-// which that render's draws read.
+// Render thread, outside the scene renders: the proxy values before its first update since the last player render, read
+// by the draws of that render.
 static std::uintptr_t __fastcall OnInteractiveFoliageUpdate(void* command, void*) {
   RunAtBoundary("out of memory in the foliage update hook", [&]() {
     const auto* proxy = EngineField<const void*>(command, FOLIAGE_UPDATE_COMMAND_PROXY_FIELD);
@@ -142,7 +142,7 @@ static std::uintptr_t __fastcall OnInteractiveFoliageUpdate(void* command, void*
   });
   return interactive_foliage_update_trampoline(command);
 }
-// The MaterialInstance parameter commands' Executes, render thread: clear or set a scalar, vector or texture parameter in
+// The MaterialInstance parameter command Executes, render thread: clear or set a scalar, vector or texture parameter in
 // the resources of the MaterialInstance at +4.
 static std::array<RenderCommandExecuteFunction, 10> material_parameter_command_trampolines = {};
 
@@ -160,7 +160,7 @@ static std::uintptr_t __fastcall OnMaterialParameterCommand(void* command, void*
   return material_parameter_command_trampolines[COMMAND](command);
 }
 
-// The SetParent command's Execute, render thread: stores the parent (+8) in the MaterialInstance resource at +4.
+// The SetParent command Execute, render thread: stores the parent (+8) in the MaterialInstance resource at +4.
 static RenderCommandExecuteFunction set_parent_command_trampoline = nullptr;
 
 static std::uintptr_t __fastcall OnSetParentCommand(void* command, void*) {
@@ -174,8 +174,8 @@ static std::uintptr_t __fastcall OnSetParentCommand(void* command, void*) {
 // The writers of what a material render proxy resolves to, each __thiscall on the written FMaterial or MaterialInstance
 // with its stack arguments, on the thread of their load, compile or destroy caller: FMaterial SetShaderMap,
 // FlushShaderMap, CacheShaders, InitShaderMap, Compile and destructor, and MaterialInstance CacheResourceShaders,
-// FinishDestroy, Serialize and PostLoad (which clears the static permutation flag). A freed shader map's address can come
-// back, so no pointer compare shows their writes.
+// FinishDestroy, Serialize and PostLoad (which clears the static permutation flag). The address of a freed shader map
+// can come back, so no pointer compare shows their writes.
 static std::array<void*, 10> material_resolution_writer_trampolines = {};
 constexpr std::size_t SET_SHADER_MAP_WRITER = 0u;
 constexpr std::size_t COMPILE_MATERIAL_WRITER = 4u;
@@ -184,18 +184,18 @@ constexpr std::size_t FIRST_MATERIAL_INSTANCE_WRITER = 6u;
 constexpr std::size_t SERIALIZE_INSTANCE_WRITER = 8u;
 constexpr std::size_t POST_LOAD_INSTANCE_WRITER = 9u;
 // Calls of those writers in flight, published with their stamps under the mutex taken exclusively at each entry and
-// return and released before the writer runs. The render thread holds it shared from its first read of a material's
-// engine objects through its walk of them or its evaluation, and keeps the mask while a call is in flight, so no writer
-// changes what it reads.
+// return and released before the writer runs. The render thread holds it shared from its first read of the engine
+// objects of a material through its walk of them or its evaluation, and keeps the mask while a call is in flight, so no
+// writer changes what it reads.
 struct MaterialWriters {
   std::shared_mutex mutex;
   std::uint32_t in_flight = 0u;
 };
 static MaterialWriters material_writers;
 
-// Stamps the written object and what GetMaterial reads through it with the player render, at the writer's entry and
-// again at its return: an FMaterial's shader map (and SetShaderMap's new map, Compile's out map), a MaterialInstance's
-// static permutation FMaterial.
+// Stamps the written object and what GetMaterial reads through it with the player render, at the writer entry and again
+// at its return: the shader map of an FMaterial (and the new SetShaderMap map, the Compile out map), the static
+// permutation FMaterial of a MaterialInstance.
 template <std::size_t WRITER, typename... Arguments>
 static std::uintptr_t __fastcall OnMaterialResolutionWrite(void* object, void*, Arguments... arguments) {
   const auto writer = reinterpret_cast<std::uintptr_t(__thiscall*)(void*, Arguments...)>(material_resolution_writer_trampolines[WRITER]);
@@ -236,7 +236,7 @@ static std::uintptr_t __fastcall OnMaterialResolutionWrite(void* object, void*, 
       --material_writers.in_flight;
     }
   };
-  // The FMaterial's end: the render thread erases its time reads.
+  // The FMaterial end: the render thread erases its time reads.
   if constexpr (WRITER == DESTROY_MATERIAL_WRITER) {
     RunAtBoundary("out of memory in the material resolution writer hooks", [&]() {
       const std::unique_lock lock(ended_objects.mutex);
@@ -258,8 +258,8 @@ static std::uintptr_t __fastcall OnMaterialResolutionWrite(void* object, void*, 
   return stamp_render;
 }
 
-// BatmanAC.exe's FMaterialShaderMap destructor body, __thiscall on the map, run when its reference count reaches zero:
-// the map's address is stamped as written, so a later map at the address does not read as this one.
+// BatmanAC.exe FMaterialShaderMap destructor body, __thiscall on the map, run when its reference count reaches zero:
+// the map address is stamped as written, so a later map at the address does not read as this one.
 static DestroyObjectFunction destroy_shader_map_trampoline = nullptr;
 
 static void __fastcall OnDestroyShaderMap(void* shader_map, void*) {
@@ -271,8 +271,8 @@ static void __fastcall OnDestroyShaderMap(void* shader_map, void*) {
   destroy_shader_map_trampoline(shader_map);
 }
 
-// The last material SetMesh of the vertex, hull and domain stages on this thread: the next DrawMesh's, whose parameters
-// its draws read.
+// The last material SetMesh of the vertex, hull and domain stages on this thread: the one for the next DrawMesh, whose
+// draws read its parameters.
 struct MeshParameterCall {
   const void* parameters = nullptr;
   const void* shader = nullptr;
@@ -281,9 +281,9 @@ struct MeshParameterCall {
 };
 static thread_local std::array<MeshParameterCall, 3> mesh_parameter_calls;
 
-// Notes a stage's material SetMesh (RHI_STAGE_BUFFERS order) and, in a player render, keeps by scene info the values it
-// wrote into the stage's RHI copy for the mesh element, the bytes the draws read; the LOD fade, a function of the view,
-// only for the player's view, whose LOD fade origin it keeps once per render for the next render's fades.
+// Notes the material SetMesh of a stage (RHI_STAGE_BUFFERS order) and, in a player render, keeps by scene info the
+// values it wrote into the stage RHI copy for the mesh element, the bytes the draws read; the LOD fade, a function of
+// the view, only for the player view, whose LOD fade origin it keeps once per render for the fades of the next render.
 static void NoteMeshParameters(std::size_t stage, const void* parameters, const void* shader, const void* scene_info, const void* mesh, const void* view) {
   const std::uint64_t frame = resolve_state.player_render;
   if (stage < mesh_parameter_calls.size()) {
@@ -297,8 +297,8 @@ static void NoteMeshParameters(std::size_t stage, const void* parameters, const 
       kept_origin = {.frame = frame, .origin = origin};
     }
   }
-  // The scene's wind-source list once per render: a later render's draw of a scene info no draw recorded in this render
-  // compares it with its own.
+  // The scene wind-source list once per render: in a later render, a draw of a scene info that no draw recorded in this
+  // render compares it with the list then.
   const auto* scene = EngineField<const void*>(scene_info, SCENE_INFO_SCENE_FIELD);
   if (WindSourceList& wind_sources = resolve_state.wind_source_lists[reinterpret_cast<std::uintptr_t>(scene)][frame & 1u]; wind_sources.frame != frame) {
     const auto* const* sources = EngineField<const std::byte* const*>(scene, SCENE_WIND_SOURCES_FIELD);
@@ -346,11 +346,11 @@ static void NoteMeshParameters(std::size_t stage, const void* parameters, const 
   }
 }
 
-// Last render's value of a scene info's material SetMesh parameter (MESH_PARAMETER_BYTES order) when no draw of it
-// recorded one last render: this render's value while none of the engine's inputs of it changed since, the bounds the
-// scene info's first transform update since found, the interactive foliage values as their first update since found
-// them, or the LOD fade from last render's view origin and bounds, kept for the render. The engine keeps no older copy of
-// any. static_mesh is the draw's element when a static draw list draws it (0: otherwise).
+// Last-render value of a scene info material SetMesh parameter (MESH_PARAMETER_BYTES order) when no draw of it recorded
+// one last render: the value of this render while none of its engine inputs changed since, the bounds found by the
+// first transform update of the scene info since, the interactive foliage values found by their first update since, or
+// the LOD fade from the last-render view origin and bounds, kept for the render. The engine keeps no older copy of any.
+// static_mesh is the draw element when a static draw list draws it (0: otherwise).
 struct UnrecordedSetMeshValue {
   const float* values = nullptr;
   SetMeshFallback reason = SetMeshFallback::COUNT;
@@ -367,7 +367,7 @@ struct UnrecordedSetMeshValue {
     if (added_frame == frame) return kept_mask(SetMeshFallback::ADDED_SINCE_LAST_RENDER);
   }
   const auto* scene_info_object = reinterpret_cast<const void*>(scene_info);
-  // The scene info's first transform update since last render, if one ran.
+  // The first transform update of the scene info since last render, if one ran.
   const ProxyTransform* updated = nullptr;
   if (const auto moved = resolve_state.proxy_transforms.find(scene_info); moved != resolve_state.proxy_transforms.end()) {
     const auto& [moved_scene_info, transform] = *moved;
@@ -375,7 +375,7 @@ struct UnrecordedSetMeshValue {
       updated = &transform;
     }
   }
-  // Transform updates are recorded only after a resolving player render's start.
+  // Transform updates are recorded only after the start of a resolving player render.
   const bool updates_recorded = resolve_state.resolving_renders[(frame & 1u) ^ 1u] + 1u == frame;
   if (!updates_recorded
       && (parameter == OBJECT_POSITION_AND_RADIUS_PARAMETER || parameter == OBJECT_ORIENTATION_PARAMETER || parameter == LOD_FADE_PARAMETER)) {
@@ -387,7 +387,7 @@ struct UnrecordedSetMeshValue {
       if (!updated->bounds_before.has_value()) return kept_mask(SetMeshFallback::TRANSFORM_UPDATED);
       return {.values = updated->bounds_before->position_and_radius.data(), .reason = SetMeshFallback::BOUNDS_BEFORE_UPDATE};
     case OBJECT_ORIENTATION_PARAMETER: {
-      // The setter reads the mesh element's LocalToWorld, which the scene info's transform update sets only for its static
+      // The setter reads the mesh element LocalToWorld, which the scene info transform update sets only for its static
       // meshes.
       if (static_mesh == 0u || EngineField<std::uintptr_t>(reinterpret_cast<const void*>(static_mesh), STATIC_MESH_SCENE_INFO_FIELD) != scene_info) {
         return kept_mask(SetMeshFallback::NOT_STATIC_MESH_ELEMENT);
@@ -435,10 +435,10 @@ struct UnrecordedSetMeshValue {
   return {.values = current_value.values.data(), .reason = SetMeshFallback::FOLIAGE_NOT_UPDATED};
 }
 
-// BatmanAC.exe's mesh material vertex shader parameters' SetMesh(shader, scene info, mesh, view), which every mesh
-// drawing policy's SetMeshRenderState reaches before its DrawMesh, static draw lists and dynamic meshes alike: the scene
-// info and view of the next DrawMesh on this thread, with the mesh element they were set up for (0: none).
-// __thiscall with four stack arguments: the function ends in ret 10h.
+// BatmanAC.exe mesh material vertex shader parameters SetMesh(shader, scene info, mesh, view), which the
+// SetMeshRenderState of every mesh drawing policy reaches before its DrawMesh, for static draw lists and dynamic meshes
+// alike: the scene info and view of the next DrawMesh on this thread, with the mesh element they were set up for (0:
+// none). __thiscall with four stack arguments: the function ends in ret 10h.
 using SetMeshMaterialParametersFunction = void(__thiscall*)(void*, void*, void*, void*, void*);
 static SetMeshMaterialParametersFunction set_mesh_material_parameters_trampoline = nullptr;
 
@@ -452,8 +452,8 @@ static void __fastcall OnSetMeshMaterialParameters(void* parameters, void*, void
   });
 }
 
-// BatmanAC.exe's material hull and domain shaders' SetMesh(scene info, mesh, view), __thiscall on the shader, ret 0Ch:
-// the stage's copy of the SetMesh body on the shader's material parameters (+0x6C), then the stage's own parameters.
+// BatmanAC.exe material hull and domain shader SetMesh(scene info, mesh, view), __thiscall on the shader, ret 0Ch: the
+// stage copy of the SetMesh body on the shader material parameters (+0x6C), then the extra stage parameters.
 using TessellationSetMeshFunction = void(__thiscall*)(void*, void*, void*, void*);
 static std::array<TessellationSetMeshFunction, 2> tessellation_set_mesh_trampolines = {};
 
@@ -465,9 +465,9 @@ static void __fastcall OnTessellationSetMesh(void* shader, void*, void* scene_in
   });
 }
 
-// BatmanAC.exe's material pixel shader parameters' SetMesh(shader, scene info, mesh, view, backface), __thiscall, ret
-// 14h: the pixel stage's copy of the SetMesh body. No replay reads the pixel stage, but its values are the same
-// parameters' of the scene info.
+// BatmanAC.exe material pixel shader parameters SetMesh(shader, scene info, mesh, view, backface), __thiscall, ret 14h:
+// the pixel stage copy of the SetMesh body. No replay reads the pixel stage, but its values are those of the same scene
+// info parameters.
 using PixelSetMeshFunction = void(__thiscall*)(void*, void*, void*, void*, void*, std::uint32_t);
 static PixelSetMeshFunction pixel_set_mesh_trampoline = nullptr;
 
@@ -478,30 +478,30 @@ static void __fastcall OnPixelSetMesh(void* parameters, void*, void* shader, voi
   });
 }
 
-// BatmanAC.exe's material vertex, hull and domain shader parameters' Set(shader, render context), __thiscall, ret 8: the
-// only caller of its stage's SetShader, which evaluates the stage's expression cache of the context's render proxy
-// ([context]) and uploads it through the parameters' binding entries. A context without its cache flag (+0x10)
-// evaluates into a temporary instead of the proxy's cache.
+// BatmanAC.exe material vertex, hull and domain shader parameters Set(shader, render context), __thiscall, ret 8: the
+// only caller of its stage SetShader, which evaluates the stage expression cache of the context render proxy
+// ([context]) and uploads it through the parameter binding entries. A context without its cache flag (+0x10) evaluates
+// into a temporary instead of the proxy cache.
 using MaterialSetFunction = void(__thiscall*)(void*, void*, void*);
 static std::array<MaterialSetFunction, 3> material_set_trampolines = {};
 using RenderContextWords = std::array<std::uint32_t, RENDER_CONTEXT_BYTES / sizeof(std::uint32_t)>;
-// BatmanAC.exe's evaluation of a stage's uniform expressions into an expression cache (__thiscall on the cache:
-// expressions, render context, FMaterial, force; ret 10h), which writes only that cache and GMalloc's heap, and GMalloc's
-// free (cdecl, the pointer), with which a SetShader frees a temporary cache's arrays after evaluating into it.
+// BatmanAC.exe evaluation of stage uniform expressions into an expression cache (__thiscall on the cache: expressions,
+// render context, FMaterial, force; ret 10h), which writes only that cache and the GMalloc heap, and the GMalloc free
+// (cdecl, the pointer), with which a SetShader frees the arrays of a temporary cache after evaluating into it.
 using EvaluateExpressionsFunction = void(__thiscall*)(void*, const void*, const void*, const void*, std::uint32_t);
 static EvaluateExpressionsFunction evaluate_expressions = nullptr;
 using EngineFreeFunction = void(__cdecl*)(void*);
 static EngineFreeFunction engine_free = nullptr;
 
-// The float4 elements of an expression cache's scalar or vector array; throws std::bad_alloc.
+// The float4 elements of an expression cache scalar or vector array; throws std::bad_alloc.
 static std::vector<float> CacheValues(const std::byte* cache, std::size_t array_field) {
   const auto* data = EngineField<const float*>(cache, array_field);
   const auto count = static_cast<std::size_t>(std::max(EngineField<std::int32_t>(cache, array_field + ENGINE_ARRAY_COUNT_FIELD), 0));
   return (data == nullptr ? std::vector<float>() : std::vector<float>(data, data + (count * 4u)));
 }
 
-// The last material Set of each stage on this thread: the next DrawMesh's, whose binding entries its draws read, and in a
-// player render the proxy's cache values it uploaded (null when it evaluated into a temporary).
+// The last material Set of each stage on this thread: the one for the next DrawMesh, whose draws read its binding
+// entries, and in a player render the proxy cache values it uploaded (null when it evaluated into a temporary).
 struct MaterialSetCall {
   std::uintptr_t proxy = 0u;
   const void* parameters = nullptr;
@@ -515,7 +515,7 @@ static thread_local std::array<MaterialSetCall, 3> material_set_calls;
 // MaterialInstanceTimeVarying resources and the UMaterial default instance, each stored only by its constructor.
 static std::array<std::uintptr_t, 3> kept_proxy_vtables = {};
 
-// BatmanAC.exe's FMaterial::MaterialModifiesMeshPosition, __thiscall without stack arguments: 1 when the material's world
+// BatmanAC.exe FMaterial::MaterialModifiesMeshPosition, __thiscall without stack arguments: 1 when the material world
 // position offset input is connected or the material is used with tessellation, else 0.
 using ModifiesMeshPositionFunction = std::uint32_t(__thiscall*)(const void*);
 static ModifiesMeshPositionFunction modifies_mesh_position = nullptr;
@@ -537,7 +537,7 @@ static void __fastcall OnMaterialSet(void* parameters, void*, void* shader, void
     const auto get_material = EngineField<GetMaterialFunction>(EngineField<const void*>(proxy_object, VTABLE_FIELD), MATERIAL_PROXY_GET_MATERIAL_SLOT);
     const void* material = get_material(proxy_object);
     const auto* cache = reinterpret_cast<const std::byte*>(proxy) + MATERIAL_CACHE_FIELDS[STAGE];
-    // A Set that evaluated into a temporary keeps no values: the draws after it read the temporary's.
+    // A Set that evaluated into a temporary keeps no values: the draws after it read the temporary.
     if (EngineField<std::uint32_t>(context, RENDER_CONTEXT_CACHED_FIELD) != 0u) {
       material_set_calls[STAGE].values = std::make_shared<const MaterialValues>(MaterialValues{
           .frame = frame,
@@ -549,9 +549,9 @@ static void __fastcall OnMaterialSet(void* parameters, void*, void* shader, void
   });
 }
 
-// BatmanAC.exe's material render proxy expression cache destructor, __thiscall on the proxy's cache member: the proxy's
-// record goes with it, so a later proxy at the same address never reads it, and the render thread erases the proxy's
-// entries in the scene infos' records.
+// BatmanAC.exe material render proxy expression cache destructor, __thiscall on the proxy cache member: erases the
+// proxy record, so a later proxy at the same address never reads it, and the render thread erases the proxy entries in
+// the scene info records.
 static DestroyObjectFunction release_material_proxy_cache_trampoline = nullptr;
 
 static void __fastcall OnReleaseMaterialProxyCache(void* cache, void*) {
@@ -571,27 +571,27 @@ static void __fastcall OnReleaseMaterialProxyCache(void* cache, void*) {
 using GetMaterialResourceFunction = const void*(__thiscall*)(const void*, std::uint32_t);
 using UsedWithDecalsFunction = std::uint32_t(__thiscall*)(const void*);
 
-// GEngine's UnselectedMaterialColor bytes; a write racing the read only reads as a change.
+// GEngine UnselectedMaterialColor bytes; a write racing the read only reads as a change.
 static std::array<std::uint32_t, 4> UnselectedMaterialColor() {
   const auto* engine = EngineField<const void*>(reinterpret_cast<const void*>(game_image), ENGINE_OFFSET);
   return EngineField<std::array<std::uint32_t, 4>>(engine, UNSELECTED_MATERIAL_COLOR_FIELD);
 }
 
-// Last render's values of a material Set that a draw of the scene info with the proxy read in the stage and pass. Where
-// the scene info has none from last render (not recorded, not drawn then, or drawn without running the stage), the
-// values a draw of any scene info with the proxy read in the stage and pass last render; where no such draw ran, this
-// render's values of the stage's Set (set_call, the draw's) while none of their inputs changed between the two renders,
-// or the engine's evaluation of the stage with the Set's render context at last render's times while only the times
-// changed. Null without one, where that Set evaluated into a temporary, or where last render's draws read different
+// Last-render values of a material Set, as read in the stage and pass by a draw of the scene info with the proxy. Where
+// the scene info has none from last render (not recorded, not drawn then, or drawn without running the stage): the
+// values a draw of any scene info with the proxy read in the stage and pass last render. Where no such draw ran: the
+// values of the current stage Set (set_call, the one of the draw) while none of their inputs changed between the two
+// renders, or the engine evaluation of the stage with the Set render context at last-render times while only the times
+// changed. Null without one, where that Set evaluated into a temporary, or where the last-render draws read different
 // values.
 static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, std::uintptr_t proxy, std::size_t stage, std::optional<MeshPass> pass,
                                                      const MaterialSetCall& set_call) {
   if (LastRenderHistoryLost()) return nullptr;
   const std::uint64_t frame = resolve_state.player_render;
   const auto previous_parity = static_cast<std::size_t>((frame - 1u) & 1u);
-  // The engine's evaluation of the stage into a temporary cache, as a SetShader does for a context without its cache
-  // flag, with the Set's context at last render's times; only for a Set at this render's times, once per render for the
-  // proxy and stage. The temporary's arrays are freed as the SetShader frees them. The caller holds
+  // The engine evaluation of the stage into a temporary cache, as a SetShader does for a context without its cache
+  // flag, with the Set context at last-render times; only for a Set at the times of this render, once per render for
+  // the proxy and stage. The temporary arrays are freed as the SetShader frees them. The caller holds
   // material_writers.mutex shared since the input check found every input but the times unchanged.
   auto at_last_times = [&]() -> std::pair<const MaterialValues*, UnchangedMaterial> {
     const TimesAtPlayerRender& current_times = resolve_state.render_times[frame & 1u];
@@ -633,7 +633,7 @@ static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, 
     });
     return (entry == entries.end() ? nullptr : &*entry);
   };
-  // The proxy's record is erased only by the proxy's release, which the engine does not run while a draw uses the proxy:
+  // The proxy record is erased only by the proxy release, which the engine does not run while a draw uses the proxy:
   // the values stay valid after the lock.
   auto from_proxy = [&]() -> const MaterialValues* {
     if (!KeptProxy(proxy)) return nullptr;
@@ -653,14 +653,14 @@ static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, 
       return recorded;
     }
     const std::shared_lock writers_lock(material_writers.mutex);
-    // Whether every input of the proxy's values in the stage held between last player render and this one, or every
-    // input but the render context's times: the stage reads no flipbook; no writer of what the proxy resolves to is
-    // running, and along GetMaterial's own chain (each link's FMaterial while it has no shader map, then its
-    // fallback's render proxy) no MaterialInstance, FMaterial or shader map it reads carries a writer stamp of this
-    // render or last render; and along the chain the engine's Get*Value calls follow (a MaterialInstance resource,
-    // then its parent's render proxy, up to a UMaterial default instance) no MaterialInstance resource took a
-    // parameter or parent command. A stage reading Time or RealTime, or a MaterialInstanceTimeVarying resource of
-    // the chain holding an over-time curve, changed in its times only.
+    // Whether every input of the proxy values in the stage held between last player render and this one, or every input
+    // but the render context times: the stage reads no flipbook; no writer of what the proxy resolves to is running,
+    // and along the GetMaterial chain (the FMaterial of each link while it has no shader map, then the render proxy of
+    // its fallback) no MaterialInstance, FMaterial or shader map it reads carries a writer stamp of this render or last
+    // render; and along the chain the engine Get*Value calls follow (a MaterialInstance resource, then the render proxy
+    // of its parent, up to a UMaterial default instance) no MaterialInstance resource took a parameter or parent
+    // command. A stage reading Time or RealTime, or a MaterialInstanceTimeVarying resource of the chain holding an
+    // over-time curve, changed in its times only.
     UnchangedMaterial unchanged = [&]() -> UnchangedMaterial {
       if (material_writers.in_flight != 0u) return UnchangedMaterial::RESOLUTION_WRITTEN;
       const std::uint64_t frame = resolve_state.player_render;
@@ -673,8 +673,8 @@ static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, 
       if (reads.frame != frame || reads.shader_map != EngineField<const void*>(material, MATERIAL_SHADER_MAP_FIELD)) return UnchangedMaterial::TIME_READS_UNREAD;
       if (reads.reads_flip_book[stage]) return UnchangedMaterial::READS_FLIP_BOOK;
       if (!RenderingThreadedThroughLastRender(frame)) return UnchangedMaterial::RENDERING_NOT_THREADED;
-      // A MaterialInstanceTimeVarying over-time map (TMap) with an allocated entry whose curve has points: elements at +0x0,
-      // allocation bits inline at +0xC or at +0x1C when set, their count at +0x20, each entry's data at +0x8.
+      // A MaterialInstanceTimeVarying over-time map (TMap) with an allocated entry whose curve has points: elements at
+      // +0x0, allocation bits inline at +0xC or at +0x1C when set, their count at +0x20, entry data at +0x8.
       auto holds_curve = [](const std::byte* map, std::size_t entry_bytes, std::size_t point_count_field) {
         const auto* elements = EngineField<const std::byte*>(map, OVER_TIME_MAP_ELEMENTS_FIELD);
         const auto* heap_bits = EngineField<const std::uint32_t*>(map, OVER_TIME_MAP_HEAP_BITS_FIELD);
@@ -777,12 +777,12 @@ static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, 
 }
 
 
-// Whether the engine animates a material draw's vertices in its shaders: its material modifies mesh positions, and an
-// expression of a stage the draw runs (the vertex stage, and the hull and domain stages when tessellated) reads the
-// engine's time or a flipbook, a value that stage's binding entries upload this render differs from what last render's draw of the
-// scene info in the pass read, or a value the stage's material SetMesh writes for the scene info differs from last
-// render's. A stage without both renders' values, or a material whose expressions cannot be read (or a writer of it is
-// running), is not known to hold still and counts as animated. mesh is the draw's mesh element (0: not set up for the
+// Whether the engine animates the vertices of a material draw in its shaders: the material modifies mesh positions, and
+// in a stage the draw runs (vertex, plus hull and domain when tessellated) an expression reads engine time or a
+// flipbook, a value the stage binding entries upload this render differs from what the last-render draw of the scene
+// info in the pass read, or a value the stage material SetMesh writes for the scene info differs from last render. A
+// stage without values from both renders, or a material whose expressions cannot be read (or a writer of it is
+// running), is not known to hold still and counts as animated. mesh is the draw mesh element (0: not set up for the
 // draw), static_element whether a static draw list draws it.
 [[nodiscard]] static bool ShaderAnimatedDraw(std::uintptr_t material_proxy, std::uintptr_t scene_info, std::uintptr_t mesh, bool static_element,
                                              std::optional<MeshPass> pass, bool tessellated) {
@@ -871,7 +871,8 @@ static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, 
       const MeshParameterValue& current_value = values_by_parity[frame & 1u];
       const MeshParameterValue& last_value = values_by_parity[(frame & 1u) ^ 1u];
       const std::uint16_t bytes = std::min(EngineField<std::uint16_t>(record, SHADER_PARAMETER_BYTE_COUNT_FIELD), MESH_PARAMETER_BYTES[parameter]);
-      // An orientation is the mesh element's: last render's record is taken only for the same static draw-list element.
+      // An orientation belongs to the mesh element: the last-render record is taken only for the same static draw-list
+      // element.
       const bool recorded_last_render = last_value.frame + 1u == frame
                                         && (parameter != OBJECT_ORIENTATION_PARAMETER || (static_element && mesh != 0u && last_value.mesh == mesh));
       if (current_value.frame != frame || current_value.agreed_bytes < bytes || (recorded_last_render && (LastRenderHistoryLost() || last_value.agreed_bytes < bytes))) {
@@ -884,9 +885,9 @@ static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, 
   return decided(AnimatedReason::HOLDS_STILL, 3u, false);
 }
 
-// Slots a draw's last frame rebuilds from its material's history: not the per-view buffers (VS b1,
-// PER_VIEW_STAGE_SLOTS), the object constants (VS b7), the bones (VS b3) or the slot 10 buffer (its depth priority
-// group's fill), which have their own sources.
+// Slots the last-frame rebuild of a draw takes from material history: not the per-view buffers (VS b1,
+// PER_VIEW_STAGE_SLOTS), the object constants (VS b7), the bones (VS b3) or the slot 10 buffer (the fill of its depth
+// priority group), which have separate sources.
 static bool MaterialHistorySlot(std::size_t stage, UINT slot) {
   if (slot == 10u) return false;
   if (stage == 0u) return slot != 1u && slot != 3u && slot != 7u;

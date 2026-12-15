@@ -1,5 +1,5 @@
-// Smoke / flame sheet 0xB720ADD7: 0x8E23494B without the refracted scene. Emissive sheets raise a dimmer hot color
-// to the cool color's luminance outside Vanilla.
+// Smoke / flame sheet 0xB720ADD7: 0x8E23494B without the refracted scene. Emissive sheets raise a dimmer hot color to
+// the cool color luminance outside Vanilla.
 
 #include "../common.hlsli"
 

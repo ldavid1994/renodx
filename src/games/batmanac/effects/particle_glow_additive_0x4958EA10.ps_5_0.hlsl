@@ -1,4 +1,4 @@
-// Additive particle glow 0x4958EA10: one vertex factory's inputs passed to the shared material.
+// Additive particle glow 0x4958EA10: inputs of one vertex factory, passed to the shared material.
 
 #include "./particle_glow.hlsli"
 

@@ -14,7 +14,7 @@
 #include <span>
 #include <vector>
 
-// Reading the game's shader bytecode: DXBC containers, their program's instructions and operands.
+// Reading game shader bytecode: DXBC containers, program instructions and operands.
 namespace batmanac::upscaling::dxbc {
 
 constexpr std::uint32_t DXBC_MAGIC = 0x43425844u;
@@ -80,12 +80,12 @@ constexpr std::uint32_t USUBB_OPCODE = 133u;
 constexpr std::uint32_t SWAPC_OPCODE = 142u;
 constexpr std::uint32_t FIRST_UAV_DECLARATION_OPCODE = 156u;
 constexpr std::uint32_t LAST_UAV_DECLARATION_OPCODE = 160u;
-// SV_Position's system value, in a signature element or a system-value declaration.
+// SV_Position system value, in a signature element or a system-value declaration.
 constexpr std::uint32_t POSITION_VALUE = 1u;
 // The registers of one interface between shader stages.
 constexpr std::uint32_t INTERFACE_REGISTERS = 32u;
 
-// A container's chunk with its header (fourcc, size in bytes); empty when there is none.
+// A container chunk with its header (fourcc, size in bytes); empty when there is none.
 inline std::span<const std::uint32_t> FindChunk(std::span<const std::uint32_t> container, std::uint32_t fourcc) {
   if (container.size() <= 8u || container[0] != DXBC_MAGIC) return {};
   for (std::uint32_t chunk = 0u; chunk < container[7] && 8u + chunk < container.size(); ++chunk) {
@@ -98,14 +98,14 @@ inline std::span<const std::uint32_t> FindChunk(std::span<const std::uint32_t> c
   return {};
 }
 
-// The container's program chunk (SHEX, or SHDR for shader model 4); empty when there is none.
+// The container program chunk (SHEX, or SHDR for shader model 4); empty when there is none.
 inline std::span<const std::uint32_t> FindProgram(std::span<const std::uint32_t> container) {
   const std::span<const std::uint32_t> program = FindChunk(container, SHEX_FOURCC);
   return (program.empty() ? FindChunk(container, SHDR_FOURCC) : program);
 }
 
-// Visits a program chunk's instructions (index of the opcode token in the chunk, opcode, length in tokens) while visit
-// returns true. The chunk header is followed by the program's version and its length in tokens.
+// Visits the instructions of a program chunk (index of the opcode token in the chunk, opcode, length in tokens) while
+// visit returns true. The chunk header is followed by the program version and its length in tokens.
 template <typename Visit>
 void ForEachInstruction(std::span<const std::uint32_t> program, const Visit& visit) {
   if (program.size() < 4u) return;
@@ -134,8 +134,8 @@ inline std::uint32_t OperandType(std::span<const std::uint32_t> code, std::size_
 }
 
 // Walks the operand at position: its token and extended tokens, its indices (a relative index is an operand, walked
-// first) and its immediate values. visit(operand position, index, position of the index's immediate part or SIZE_MAX)
-// sees each index of this operand and of the operands in its relative indices; returns the operand's length in tokens.
+// first) and its immediate values. visit(operand position, index, position of the index immediate part or SIZE_MAX)
+// sees each index of this operand and of the operands in its relative indices; returns the operand length in tokens.
 template <typename Visit>
 std::size_t WalkOperand(std::span<const std::uint32_t> code, std::size_t position, const Visit& visit) {
   const std::uint32_t token = code[position];
@@ -162,8 +162,8 @@ std::size_t WalkOperand(std::span<const std::uint32_t> code, std::size_t positio
 }
 
 
-// A container of the given chunks in order. The runtime checks its checksum: MD5's block function over everything after
-// the checksum, with the length in bits at the start of the last block and (bits >> 2) | 1 at its end.
+// A container of the given chunks in order. The runtime checks its checksum: the MD5 block function over everything
+// after the checksum, with the length in bits at the start of the last block and (bits >> 2) | 1 at its end.
 inline std::vector<std::uint8_t> BuildContainer(const std::vector<std::span<const std::uint32_t>>& chunks) {
   std::vector<std::uint32_t> container = {dxbc::DXBC_MAGIC, 0u, 0u, 0u, 0u, 1u, 0u, static_cast<std::uint32_t>(chunks.size())};
   std::size_t chunk_offset = container.size() + chunks.size();
@@ -247,8 +247,8 @@ inline std::vector<std::uint8_t> BuildContainer(const std::vector<std::span<cons
   const auto* bytes = reinterpret_cast<const std::uint8_t*>(container.data());
   return std::vector<std::uint8_t>(bytes, bytes + container.size() * sizeof(std::uint32_t));
 }
-// An add-on pixel shader that reads SV_Position from v0, with its input signature's element, its declaration and its reads
-// moved to the register the game's last vertex processing stage writes SV_Position to.
+// An add-on pixel shader that reads SV_Position from v0, with the input signature element, the declaration and the
+// reads moved to the register the last game vertex processing stage writes SV_Position to.
 inline std::vector<std::uint8_t> MovePositionInput(std::span<const std::uint8_t> code, std::uint32_t position_register) {
   std::vector<std::uint32_t> tokens(code.size() / sizeof(std::uint32_t));
   std::memcpy(tokens.data(), code.data(), tokens.size() * sizeof(std::uint32_t));
@@ -268,7 +268,7 @@ inline std::vector<std::uint8_t> MovePositionInput(std::span<const std::uint8_t>
           tokens[program_start + immediate] = position_register;
         }
       });
-      // A declaration's only operand is its first; the rest are its values.
+      // The only operand of a declaration is its first; the rest are values.
       if (opcode == DCL_INPUT_PS_SIV_OPCODE) break;
     }
     return true;

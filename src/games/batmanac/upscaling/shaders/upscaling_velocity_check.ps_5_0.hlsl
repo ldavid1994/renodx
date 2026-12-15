@@ -1,6 +1,6 @@
 // Clears the mask and motion that draws wrote at their draws where a later draw hid them: drawn over the screen at the
-// device depth each pixel's motion was written with, depth-tested greater than the final depth. A surface that writes no
-// depth (the Ocean) keeps its motion where it is nearer than the final depth.
+// device depth the motion of each pixel was written with, depth-tested greater than the final depth. A surface that
+// writes no depth (the Ocean) keeps its motion where it is nearer than the final depth.
 
 #include "../../shared.h"
 

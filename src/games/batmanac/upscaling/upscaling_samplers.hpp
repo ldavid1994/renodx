@@ -31,9 +31,9 @@
 
 namespace batmanac::upscaling {
 
-// The tracked device's immediate context as a queue, from its init_command_queue.
+// The tracked device immediate context as a queue, from its init_command_queue.
 static std::atomic<reshade::api::command_queue*> game_queue = nullptr;
-// The game's device: the one the engine's RHI holds when ReShade reports it. Other devices leave the upscaler alone.
+// The game device: the one the engine RHI holds when ReShade reports it. Other devices leave the upscaler alone.
 static std::atomic<reshade::api::device*> game_device = nullptr;
 
 static void ReleaseTwinBindings() {
@@ -60,16 +60,16 @@ static void ReleaseTwinBindings() {
   return swapped_slots;
 }
 
-// The twins are bound only while the upscaler accumulates: anti-aliasing on, inside a scene render, before the frame's
+// The twins are bound only while the upscaler accumulates: anti-aliasing on, inside a scene render, before the frame
 // upscale attempt. Draws after the attempt, failed or not, and the HUD and other draws outside FSceneRenderer::Render,
-// keep the game's LOD.
+// keep the game LOD.
 [[nodiscard]] static bool BindsBiasedSamplers() {
   if (aa_enabled == 0.f || !aa_resolving.load() || render_bracket.render == SceneRender::NONE
       || resolve_state.last_attempt_frame == resolve_state.player_render) return false;
   return true;
 }
 
-// Slots the engine does not set again get the game's samplers back once the twins end.
+// Slots the engine does not set again get the game samplers back once the twins end.
 static void RestoreGameSamplers(ID3D11DeviceContext* context) {
   if (std::ranges::all_of(twin_bindings, [](const TwinBinding& binding) { return binding.game_sampler == nullptr; })) return;
   std::array<ID3D11SamplerState*, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT> bound = {};
@@ -85,9 +85,9 @@ static void RestoreGameSamplers(ID3D11DeviceContext* context) {
   ReleaseTwinBindings();
 }
 
-// BatmanAC.exe's FMaterialPixelShaderParameters::Set(shader, material render context, view), __thiscall, ret 0Ch: binds
-// the material's textures (its 2D textures in SetShader, which only Set calls) and sets its constants. The context's
-// first field is the material render proxy.
+// BatmanAC.exe FMaterialPixelShaderParameters::Set(shader, material render context, view), __thiscall, ret 0Ch: binds
+// the material textures (its 2D textures in SetShader, which only Set calls) and sets its constants. The first context
+// field is the material render proxy.
 using MaterialPixelSetFunction = std::uintptr_t(__fastcall*)(void*, void*, void*, void*, void*);
 static MaterialPixelSetFunction material_pixel_set_trampoline = nullptr;
 // The Set in progress on this thread: none (or outside BindsBiasedSamplers()), a material whose textures get the twins, or
@@ -101,9 +101,9 @@ static thread_local MaterialPixelSet material_pixel_set = MaterialPixelSet::NONE
 static std::atomic<bool> forwarding_chain_logged = false;
 
 // Whether a material render proxy draws the museum display glass: an unnumbered object named in UNBIASED_MATERIAL_NAMES
-// among its material objects or, for an instance, up its parents through each parent's render proxy, which the engine
-// gets with the instance resource's selected and hovered flags. A chain of MAX_FORWARDING_PROXIES forwards or instances
-// is logged once and matches nothing.
+// among its material objects or, for an instance, up its parents through the render proxy of each, which the engine
+// gets with the selected and hovered flags of the instance resource. A chain of MAX_FORWARDING_PROXIES forwards or
+// instances is logged once and matches nothing.
 [[nodiscard]] static bool DrawsMuseumGlass(const void* proxy) {
   for (std::size_t instance_level = 0u; instance_level < MAX_FORWARDING_PROXIES; ++instance_level) {
     const ProxyMaterialObjects material = MaterialObjectsOf(proxy);
@@ -167,8 +167,8 @@ static void OnInitSampler(reshade::api::device* device, const reshade::api::samp
   D3D11_SAMPLER_DESC sampler_desc = {};
   game_sampler->GetDesc(&sampler_desc);
   D3D11_SAMPLER_DESC twin_desc = sampler_desc;
-  // D3D11 rejects a bias below D3D11_MIP_LOD_BIAS_MIN; a sampler already there has no biased twin, as D3D11 would hand back
-  // the game's sampler for the same description.
+  // D3D11 rejects a bias below D3D11_MIP_LOD_BIAS_MIN; a sampler already there has no biased twin, as D3D11 would hand
+  // back the game sampler for the same description.
   twin_desc.MipLODBias = std::max(sampler_desc.MipLODBias - 1.f, D3D11_MIP_LOD_BIAS_MIN);
   if (twin_desc.MipLODBias == sampler_desc.MipLODBias) return;
   ID3D11Device* native_device = nullptr;
@@ -182,7 +182,7 @@ static void OnInitSampler(reshade::api::device* device, const reshade::api::samp
   }
   // D3D11 hands out the same object for identical descriptions, so the same game sampler can arrive again; its earlier
   // twin reference is given back. Releases happen outside the lock: a twin can be another game sampler, and its last
-  // release runs this add-on's destroy callback.
+  // release runs the destroy callback of this add-on.
   ID3D11SamplerState* replaced_twin = nullptr;
   RunAtBoundary("out of memory at sampler creation", [&]() {
     const std::unique_lock lock(biased_samplers.mutex);
@@ -238,7 +238,7 @@ static void OnPushDescriptors(
       }
     }
   }
-  // Every push to the immediate context renews its slots' record, where the upscaler entry swaps the twins back.
+  // Every push to the immediate context renews its slot record, where the upscaler entry swaps the twins back.
   if (reshade::api::command_queue* queue = game_queue.load(); queue != nullptr && cmd_list == queue->get_immediate_command_list()) {
     for (std::uint32_t i = 0u; i < update.count; ++i) {
       TwinBinding& binding = twin_bindings[first_slot + i];

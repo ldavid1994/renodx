@@ -34,13 +34,13 @@
 #include "../upscaling/host_protocol.h"
 #include "./bridge_protocol.h"
 
-// Replaces the CUDA runtime behind PhysXCore.dll's cudart32_*.dll imports. PhysXCore registers its PTX modules,
+// Replaces the CUDA runtime behind the cudart32_*.dll imports of PhysXCore.dll. PhysXCore registers its PTX modules,
 // kernels, texture references and constant variables while it loads; the bridge records them on their way to CUDA and
 // hands them to the host. Until the 64-bit host is ready, every call goes to CUDA and the bridge only notes device
-// ranges and texture binds. At the next cudaThreadSynchronize it copies
-// PhysX's device memory to the host's mirror ("cutover"); from then on device work is recorded into shared memory and
-// run by the host in call order: kicked at cudaEventRecord, waited for at cudaEventQuery, cudaEventSynchronize,
-// cudaThreadSynchronize and synchronous copies. Allocation, events, host memory and registrations stay with CUDA.
+// ranges and texture binds. At the next cudaThreadSynchronize it copies PhysX device memory to the host mirror
+// ("cutover"); from then on device work is recorded into shared memory and run by the host in call order: kicked at
+// cudaEventRecord, waited for at cudaEventQuery, cudaEventSynchronize, cudaThreadSynchronize and synchronous copies.
+// Allocation, events, host memory and registrations stay with CUDA.
 namespace batmanac::physx_bridge {
 
 namespace internal {
@@ -49,7 +49,7 @@ using CudaError = int;
 inline constexpr CudaError CUDA_SUCCESS = 0;
 inline constexpr CudaError CUDA_ERROR_NOT_READY = 34;
 
-// The CUDA runtime's dim3 and cudaChannelFormatDesc, passed by value and pointer.
+// The CUDA runtime dim3 and cudaChannelFormatDesc, passed by value and pointer.
 struct Dim3 {
   std::uint32_t x;
   std::uint32_t y;
@@ -92,7 +92,7 @@ using GetDeviceFunction = CudaError(__stdcall*)(int*);
 using DeviceGetFunction = int(__stdcall*)(int*, int);
 using DeviceGetLuidFunction = int(__stdcall*)(char*, unsigned int*, int);
 using MemGetAddressRangeFunction = int(__stdcall*)(std::uint32_t*, std::size_t*, std::uint32_t);
-// The registration calls nvcc's start-up code makes: __cudaRegisterFatBinary(wrapper) returns the module's handle;
+// The registration calls the nvcc start-up code makes: __cudaRegisterFatBinary(wrapper) returns the module handle;
 // __cudaRegisterFunction(handle, host stub, device function, device name, thread limit, tid, bid, block, grid, warp
 // size); __cudaRegisterVar(handle, host variable, device address, device name, extern, size, constant, global);
 // __cudaRegisterTexture(handle, host texture reference, device address, device name, dimensions, normalized, extern).
@@ -101,7 +101,7 @@ using RegisterFunctionFunction = void(__stdcall*)(void**, const char*, char*, co
 using RegisterVarFunction = void(__stdcall*)(void**, char*, char*, const char*, int, int, int, int);
 using RegisterTextureFunction = void(__stdcall*)(void**, const void*, const void**, const char*, int, int, int);
 
-// nvcc's __fatBinC_Wrapper_t, which __cudaRegisterFatBinary receives, and the header of the fatbin container it points
+// nvcc __fatBinC_Wrapper_t, which __cudaRegisterFatBinary receives, and the header of the fatbin container it points
 // at.
 struct FatbinWrapper {
   int magic;
@@ -130,7 +130,7 @@ enum class Phase : std::uint8_t {
   WAITING,
   // CUDA runs everything; the host is starting.
   STARTING,
-  // The snapshot is being recorded; CUDA's memory is still current.
+  // The snapshot is being recorded; the CUDA memory is still current.
   CUTTING_OVER,
   // The host runs all device work.
   CUT_OVER,
@@ -145,7 +145,7 @@ struct PendingDownload {
   std::uint32_t batch;
 };
 
-// cudaConfigureCall's configuration and cudaSetupArgument's bytes, consumed by the next cudaLaunch on the thread.
+// cudaConfigureCall configuration and cudaSetupArgument bytes, consumed by the next cudaLaunch on the thread.
 struct PendingLaunch {
   Dim3 grid;
   Dim3 block;
@@ -166,7 +166,7 @@ struct BridgeState {
   std::uint64_t host_started_tick = 0u;
   std::byte* shared = nullptr;
   SharedHeader* header = nullptr;
-  // PhysXCore's registrations: module fatbin containers by number, the module number of each handle CUDA returned, and
+  // PhysXCore registrations: module fatbin containers by number, the module number of each handle CUDA returned, and
   // kernels, textures and variables by number and by host address. A registration the bridge cannot read leaves a
   // reason, and the bridge stays off.
   std::vector<std::span<const std::byte>> modules;
@@ -232,7 +232,7 @@ static RegisterFatBinaryFunction real_register_fat_binary = nullptr;
 static RegisterFunctionFunction real_register_function = nullptr;
 static RegisterVarFunction real_register_var = nullptr;
 static RegisterTextureFunction real_register_texture = nullptr;
-// PhysXCore's import slots the bridge replaced.
+// PhysXCore import slots the bridge replaced.
 static std::atomic<int> imports_hooked = 0;
 // The cudart imports the bridge hooks (IMPORT_HOOKS); the bridge starts only when PhysXCore.dll has every one of them.
 inline constexpr std::size_t IMPORT_HOOK_COUNT = 20u;
@@ -269,8 +269,8 @@ static void Decline(std::string_view reason) {
   bridge.done_event = nullptr;
 }
 
-// A failure once the host owns PhysX's memory: CUDA's copy is stale and PhysXCore cannot continue, so the game ends with
-// the reason in the log. During the cutover CUDA's memory is still current: the cutover is abandoned instead.
+// A failure once the host owns PhysX memory: the CUDA copy is stale and PhysXCore cannot continue, so the game ends
+// with the reason in the log. During the cutover CUDA memory is still current: the cutover is abandoned instead.
 [[noreturn]] static void Fail(std::string_view reason) {
   if (bridge.phase == Phase::CUTTING_OVER) throw std::runtime_error(std::string(reason));
   Log(reshade::log::level::error, std::format("{}; the game ends (PhysX's device memory lives in the host)", reason));
@@ -316,7 +316,7 @@ static void WaitForBatch(std::uint32_t target) {
 // Hands the batch being recorded to the host, if it holds any command.
 static void Kick() {
   if (bridge.command_count == bridge.batch_first_command) return;
-  // Batch n's ranges sit in ring slot n % BATCH_RING_SIZE until it completed.
+  // The ranges of batch n sit in ring slot n % BATCH_RING_SIZE until it completed.
   if (bridge.kicked - CompletedBatches() >= BATCH_RING_SIZE - 1u) {
     WaitForBatch(bridge.kicked - (BATCH_RING_SIZE - 2u));
   }
@@ -337,7 +337,7 @@ static void Kick() {
   bridge.batch_download_begin = bridge.download_used;
 }
 
-// Runs everything recorded, copies its downloads to PhysX's memory and starts the arenas over.
+// Runs everything recorded, copies its downloads to the PhysX memory and starts the arenas over.
 static void KickAndWait() {
   Kick();
   WaitForBatch(bridge.kicked);
@@ -359,7 +359,7 @@ static Command* NextCommand(CommandType type) {
   return command;
 }
 
-// Arena space of `bytes` (at most the arena's size) for the command recorded next; a full arena or command array first
+// Arena space of `bytes` (at most the arena size) for the command recorded next; a full arena or command array first
 // runs everything recorded, so that the command and its bytes land in the same batch.
 static std::uint32_t ReserveUpload(std::uint32_t bytes) {
   if (bytes > UPLOAD_ARENA_BYTES - bridge.upload_used || bridge.command_count == COMMAND_CAPACITY) {
@@ -400,8 +400,8 @@ static void CoverRange(std::uint32_t begin, std::uint64_t end) {
   bridge.span_end = static_cast<std::uint32_t>(new_end);
 }
 
-// Copies [begin, begin + bytes) from CUDA's memory into the mirror; CUDA has run nothing since the cutover, so it holds
-// the range's current bytes.
+// Copies [begin, begin + bytes) from the CUDA memory into the mirror; CUDA has run nothing since the cutover, so it
+// holds the current bytes of the range.
 static void SnapshotRange(std::uint32_t begin, std::uint32_t bytes) {
   for (std::uint32_t done = 0u; done < bytes;) {
     const std::uint32_t chunk = (std::min)(bytes - done, UPLOAD_ARENA_BYTES);
@@ -446,7 +446,7 @@ static void NoteDeviceAddress(std::uint32_t address) {
   }
 }
 
-// The registered variables' device addresses and sizes from CUDA. False after a CUDA error, which is cleared.
+// The registered variable device addresses and sizes from CUDA. False after a CUDA error, which is cleared.
 [[nodiscard]] static bool QueryVariables(std::vector<std::uint32_t>* addresses, std::vector<std::uint32_t>* sizes) {
   addresses->resize(bridge.variables.size());
   sizes->resize(bridge.variables.size());
@@ -479,8 +479,8 @@ static void NoteDeviceAddress(std::uint32_t address) {
   return true;
 }
 
-// Runs a hook's work under the bridge's lock. An exception (out of memory, or a failed cutover) turns the bridge off
-// while CUDA still holds PhysX's memory, and ends the game after the cutover.
+// Runs hook work under the bridge lock. An exception (out of memory, or a failed cutover) turns the bridge off while
+// CUDA still holds the PhysX memory, and ends the game after the cutover.
 template <typename Work>
 static CudaError RunHook(Work&& work) noexcept {
   const std::unique_lock lock(bridge.mutex);
@@ -674,8 +674,8 @@ static CudaError __stdcall OnThreadSynchronize() {
     const CudaError result = real_thread_synchronize();
     if (result != CUDA_SUCCESS) return result;
     if (bridge.phase == Phase::WAITING) {
-      // Starts the host on PhysX's thread, with no CUDA error pending: PhysXCore's registrations with the variables'
-      // addresses, and the CUDA device's adapter, go into the shared memory.
+      // Starts the host on the PhysX thread, with no CUDA error pending: the PhysXCore registrations with the variable
+      // addresses, and the adapter of the CUDA device, go into the shared memory.
       if (!bridge.unreadable_registration.empty()) {
         Decline(bridge.unreadable_registration);
         return result;
@@ -860,7 +860,7 @@ static CudaError __stdcall OnEventRecord(void* event, void* stream) {
   });
 }
 
-// An event recorded before the cutover completed with the cutover's synchronize.
+// An event recorded before the cutover completed with the cutover synchronize.
 static CudaError __stdcall OnEventQuery(void* event) {
   return RunHook([&] {
     if (!CutOver()) {
@@ -937,8 +937,8 @@ static CudaError __stdcall OnUnbindTexture(const void* texture_reference) {
   });
 }
 
-// Allocations stay with CUDA; a new one joins the mirror with no copy (a new allocation's bytes are undefined). PhysX's
-// constant variables must keep their addresses: the lifted kernels hold them.
+// Allocations stay with CUDA; a new one joins the mirror with no copy (the bytes of a new allocation are undefined).
+// The PhysX constant variables must keep their addresses: the lifted kernels hold them.
 static CudaError __stdcall OnMalloc(void** pointer, std::size_t bytes) {
   return RunHook([&] {
     const CudaError result = real_malloc(pointer, bytes);
@@ -975,8 +975,8 @@ static CudaError __stdcall OnGetLastError() {
   });
 }
 
-// The registration hooks run in PhysXCore's start-up code, under the loader lock while PhysXCore.dll loads: each passes
-// the call to CUDA and records it.
+// The registration hooks run in the PhysXCore start-up code, under the loader lock while PhysXCore.dll loads: each
+// passes the call to CUDA and records it.
 static void** __stdcall OnRegisterFatBinary(const void* fat_cubin) {
   void** handle = real_register_fat_binary(fat_cubin);
   const std::unique_lock lock(bridge.mutex);
@@ -1031,7 +1031,7 @@ static void __stdcall OnRegisterTexture(void** handle, const void* host_texture,
 
 struct ImportHook {
   const char* name;
-  // The function pointer the import's CUDA address goes to.
+  // The function pointer the import CUDA address goes to.
   void* real;
   void* hook;
 };
@@ -1059,13 +1059,13 @@ static const std::array IMPORT_HOOKS = {
 };
 static_assert(std::tuple_size_v<decltype(IMPORT_HOOKS)> == IMPORT_HOOK_COUNT, "IMPORT_HOOK_COUNT counts IMPORT_HOOKS");
 
-// ntdll's NtProtectVirtualMemory: the loader notification calls nothing outside ntdll.
+// ntdll NtProtectVirtualMemory: the loader notification calls nothing outside ntdll.
 using ProtectVirtualMemoryFunction = LONG(NTAPI*)(HANDLE, void**, SIZE_T*, ULONG, ULONG*);
 static ProtectVirtualMemoryFunction protect_virtual_memory = nullptr;
-// GetCurrentProcess's pseudo handle, without the call into kernel32.
+// GetCurrentProcess pseudo handle, without the call into kernel32.
 static const HANDLE CURRENT_PROCESS = reinterpret_cast<HANDLE>(static_cast<LONG_PTR>(-1));
 
-// Points PhysXCore's cudart32_*.dll import slots at the hooks (install) or back at CUDA (restore); returns the slots
+// Points the PhysXCore cudart32_*.dll import slots at the hooks (install) or back at CUDA (restore); returns the slots
 // changed.
 static int SwapImports(HMODULE module, bool install) {
   auto* image = reinterpret_cast<std::byte*>(module);
@@ -1085,7 +1085,7 @@ static int SwapImports(HMODULE module, bool install) {
       if (hook == IMPORT_HOOKS.end()) continue;
       std::atomic_ref<SlotValue> slot(slots->u1.Function);
       SlotValue expected = slot.load();
-      // An import the loader has not bound yet still holds its name's RVA (PhysXCore.dll has no bound imports).
+      // An import the loader has not bound yet still holds the RVA of its name (PhysXCore.dll has no bound imports).
       if (install ? expected == names->u1.AddressOfData : expected != std::bit_cast<SlotValue>(hook->hook)) continue;
       void* page = &slots->u1.Function;
       SIZE_T page_bytes = sizeof(SlotValue);
@@ -1120,8 +1120,8 @@ using UnregisterDllNotificationFunction = LONG(NTAPI*)(void*);
 inline constexpr ULONG DLL_NOTIFICATION_REASON_LOADED = 1u;
 static void* dll_notification_cookie = nullptr;
 
-// Runs under the loader lock: patches the import slots and calls nothing outside ntdll. The registration hooks see what PhysXCore's start-up code registers after
-// this point.
+// Runs under the loader lock: patches the import slots and calls nothing outside ntdll. The registration hooks see what
+// the PhysXCore start-up code registers after this point.
 static VOID CALLBACK OnDllNotification(ULONG reason, const DllNotificationData* data, void* /*context*/) {
   if (reason != DLL_NOTIFICATION_REASON_LOADED || bridge.physx_core != nullptr) return;
   const std::wstring_view name(data->base_dll_name->Buffer, data->base_dll_name->Length / sizeof(wchar_t));
@@ -1133,7 +1133,7 @@ static VOID CALLBACK OnDllNotification(ULONG reason, const DllNotificationData* 
 
 }  // namespace internal
 
-// Whether the bridge runs; set from the add-on's settings before DLL_PROCESS_ATTACH reaches Use.
+// Whether the bridge runs; set from the add-on settings before DLL_PROCESS_ATTACH reaches Use.
 static bool enabled = true;
 
 static void Use(DWORD fdw_reason) {
@@ -1156,8 +1156,8 @@ static void Use(DWORD fdw_reason) {
         bridge_internal::Log(reshade::log::level::warning, "LdrRegisterDllNotification failed; PhysX stays on CUDA");
         break;
       }
-      // ReShade unloads the add-on after the game's first, short-lived devices, and PhysXCore.dll loads (and registers its
-      // kernels) before the game's device loads it again. One more reference keeps the add-on, and this notification,
+      // ReShade unloads the add-on after the first, short-lived game devices, and PhysXCore.dll loads (and registers
+      // its kernels) before the game device loads it again. One more reference keeps the add-on, and this notification,
       // in the process until it ends; ReShade then keeps the add-on as an external one and runs no DllMain again.
       HMODULE addon = nullptr;
       if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&Use), &addon) == FALSE) {

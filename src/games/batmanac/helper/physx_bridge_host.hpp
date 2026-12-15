@@ -34,16 +34,16 @@
 #include "./ptx_lifter.hpp"
 
 // The host side of the PhysX bridge: runs the batches of CUDA work the add-on records for PhysXCore.dll on a D3D12
-// device. Kernels are PhysXCore's own PTX, lifted to 64-bit addressing and created through NVAPI's cubin shader
-// extension; one buffer mirrors PhysX's device memory. Each batch is one COPY-queue upload, one compute list with every
-// step in the add-on's call order, and one COPY-queue readback. In the list, a UAV barrier comes before a launch and
+// device. Kernels are the PTX PhysXCore ships, lifted to 64-bit addressing and created through the NVAPI cubin shader
+// extension; one buffer mirrors PhysX device memory. Each batch is one COPY-queue upload, one compute list with every
+// step in the add-on call order, and one COPY-queue readback. In the list, a UAV barrier comes before a launch and
 // after it, and between transfers whose byte ranges conflict. Texture slots are kept on the CPU and the slot table is
 // written in one copy before a launch of a kernel that reads it.
 namespace batmanac::physx_bridge {
 
 namespace internal {
 
-// NVAPI is reached through nvapi_QueryInterface with the function ids of NVIDIA's public nvapi_interface.h.
+// NVAPI is reached through nvapi_QueryInterface with the function ids of the public NVIDIA nvapi_interface.h.
 using NvStatus = int;
 using NvShader = void*;
 using NvQueryInterfaceFunction = void*(__cdecl*)(unsigned int);
@@ -249,7 +249,7 @@ template <typename FindAdapter>
   std::atomic_ref<std::uint32_t> kicked_batches(header->kicked_batches);
   std::atomic_ref<std::uint32_t> completed_batches(header->completed_batches);
   std::atomic_ref<HostState> host_state(header->host_state);
-  // Wakes the add-on with the reason; its next wait ends the game (the add-on's memory is stale once it cut over).
+  // Wakes the add-on with the reason; its next wait ends the game (add-on memory is stale after the cutover).
   auto fail = [&](const std::string& reason, std::int32_t error) {
     log(std::format("{} (0x{:08X})", reason, static_cast<std::uint32_t>(error)));
     const std::size_t length = (std::min)(reason.size(), sizeof(header->host_status) - 1u);
@@ -261,9 +261,9 @@ template <typename FindAdapter>
     return 1;
   };
 
-  // PhysXCore's registrations from the registration arena: each module's PTX from its fatbin container (the PTX entry,
-  // LZ4-compressed when flag 0x2000 is set) with a 64-bit FNV-1a hash of it, and its kernels', texture references' and
-  // variables' names.
+  // PhysXCore registrations from the registration arena: the PTX of each module from its fatbin container (the PTX
+  // entry, LZ4-compressed when flag 0x2000 is set) with a 64-bit FNV-1a hash of it, and the names of its kernels,
+  // texture references and variables.
   struct Symbol {
     std::uint32_t module;
     std::string name;
@@ -458,7 +458,7 @@ template <typename FindAdapter>
   // At least one slot: D3D12 has no empty buffers.
   const std::size_t texture_slot_count = (std::max<std::size_t>)(textures.size(), 1u);
   const std::uint64_t texture_table_bytes = texture_slot_count * sizeof(TextureSlot);
-  // Room for every table write of one batch: after its first, each needs a TEXTURE_SLOT and a launch of its own.
+  // Room for every table write of one batch: each after the first needs a separate TEXTURE_SLOT and launch.
   constexpr std::uint32_t TEXTURE_TABLE_WRITES = COMMAND_CAPACITY / 2u + 1u;
   if (const HRESULT result = create_buffer(D3D12_HEAP_TYPE_DEFAULT, texture_table_bytes, &texture_table); FAILED(result)) {
     return fail("cannot create the texture slot table", result);
@@ -493,7 +493,7 @@ template <typename FindAdapter>
   if (FAILED(buffers_result)) return fail("cannot create the staging buffers", buffers_result);
 
 
-  // Every module lifted with the symbols' device addresses the add-on read from CUDA, once per texture load path
+  // Every module lifted with the symbol device addresses the add-on read from CUDA, once per texture load path
   // (LaunchVariant), the coherent one when a launch first asks for it. Returns the first lift error, or empty.
   std::array<std::vector<std::string>, 2> lifted;
   // Kernels whose lifted PTX reads the texture slot table.
@@ -544,7 +544,7 @@ template <typename FindAdapter>
   ComPtr<ID3D12CommandQueue> copy_queue;
   ComPtr<ID3D12CommandAllocator> compute_allocator;
   ComPtr<ID3D12CommandAllocator> copy_allocator;
-  // A batch's readback is recorded while its upload, from copy_allocator, may still run on the copy queue.
+  // The batch readback is recorded while the upload, from copy_allocator, may still run on the copy queue.
   ComPtr<ID3D12CommandAllocator> download_allocator;
   ComPtr<ID3D12GraphicsCommandList> compute_list;
   ComPtr<ID3D12GraphicsCommandList> copy_list;
@@ -614,7 +614,7 @@ template <typename FindAdapter>
     unbarriered_writes.clear();
     unbarriered_launch = false;
   };
-  // Before a launch and a list's closing transitions: a barrier when a recorded step may still run.
+  // Before a launch and the closing transitions of a list: a barrier when a recorded step may still run.
   auto barrier_unbarriered_steps = [&]() {
     if (unbarriered_launch || !unbarriered_reads.empty() || !unbarriered_writes.empty()) {
       uav_barrier();
@@ -666,9 +666,9 @@ template <typename FindAdapter>
   transition({texture_table.Get(), nullptr, nullptr, nullptr}, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
   if (const std::uint64_t cleared = submit(compute_queue.Get(), compute_list.Get(), 0u); cleared == 0u || !wait_for_gpu(cleared)) return device_failure("the texture table clear did not finish");
 
-  // A launch's dynamic shared bytes rounded up to a few sizes, so launches that differ only in them share one shader:
-  // a kernel indexes only the bytes it asked for. 46 KiB leaves room for the kernel's static shared memory under the
-  // 48 KiB per-block limit; a larger request keeps its exact size.
+  // Dynamic shared bytes of a launch rounded up to a few sizes, so launches that differ only in them share one shader:
+  // a kernel indexes only the bytes it asked for. 46 KiB leaves room for the kernel static shared memory under the 48
+  // KiB per-block limit; a larger request keeps its exact size.
   auto shared_bytes_bucket = [](std::uint32_t requested) {
     for (const std::uint32_t bucket : {0u, 16384u, 32768u, 47104u}) {
       if (requested <= bucket) return bucket;
@@ -747,12 +747,12 @@ template <typename FindAdapter>
   host_state.store(HostState::READY, std::memory_order_release);
   log("ready");
 
-  // The mirror of PhysX's device range [span_begin, span_end), created by the first SET_SPAN.
+  // The mirror of the PhysX device range [span_begin, span_end), created by the first SET_SPAN.
   ComPtr<ID3D12Resource> mirror;
   std::uint32_t span_begin = 0u;
   std::uint32_t span_end = 0u;
   D3D12_GPU_VIRTUAL_ADDRESS mirror_address = 0u;
-  // The slots the TEXTURE_SLOT commands set, and the slots the GPU's table holds (zeros after its clear).
+  // The slots the TEXTURE_SLOT commands set, and the slots the GPU table holds (zeros after its clear).
   std::vector<TextureSlot> texture_slots(texture_slot_count);
   std::vector<TextureSlot> texture_table_slots(texture_slot_count);
   const D3D12_GPU_VIRTUAL_ADDRESS texture_table_uploads_address = texture_table_uploads->GetGPUVirtualAddress();
@@ -775,8 +775,8 @@ template <typename FindAdapter>
       const Batch batch = header->batches[number % BATCH_RING_SIZE];
       const Command* batch_commands = commands + batch.first_command;
       std::uint32_t first = 0u;
-      // A new span: a new mirror holding the old one's overlapping bytes. The add-on puts it at a batch's start, after
-      // every earlier batch completed.
+      // A new span: a new mirror holding the overlapping bytes of the old one. The add-on puts it at a batch start,
+      // after every earlier batch completed.
       if (batch.command_count != 0u && batch_commands[0].type == CommandType::SET_SPAN) {
         const std::uint32_t new_begin = batch_commands[0].device_address;
         const std::uint32_t new_end = batch_commands[0].other_device_address;
@@ -834,7 +834,7 @@ template <typename FindAdapter>
       transition(list_buffers, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       const D3D12_GPU_VIRTUAL_ADDRESS upload_address = upload_staging->GetGPUVirtualAddress();
       const D3D12_GPU_VIRTUAL_ADDRESS download_address = download_staging->GetGPUVirtualAddress();
-      // The mirror's GPU address of [device_address, device_address + bytes), or 0 when that is outside the span.
+      // The mirror GPU address of [device_address, device_address + bytes), or 0 when that is outside the span.
       auto mirrored = [&](std::uint32_t device_address, std::uint64_t bytes) -> D3D12_GPU_VIRTUAL_ADDRESS {
         if (device_address < span_begin || device_address + bytes > span_end) return 0u;
         return mirror_address + (device_address - span_begin);
@@ -914,7 +914,7 @@ template <typename FindAdapter>
               texture_table_slots = texture_slots;
             }
             barrier_unbarriered_steps();
-            // CUDA's parameters, then base_delta at the next 8-byte boundary, as the lifted entry declares it.
+            // CUDA parameters, then base_delta at the next 8-byte boundary, as the lifted entry declares it.
             const std::uint32_t delta_offset = (command.bytes + 7u) & ~7u;
             const std::uint64_t base_delta = mirror_address - span_begin;
             std::memcpy(parameter_block.data(), upload_arena + command.arena_offset, command.bytes);

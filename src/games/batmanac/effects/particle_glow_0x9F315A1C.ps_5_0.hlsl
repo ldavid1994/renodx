@@ -1,4 +1,4 @@
-// Particle glow 0x9F315A1C: one vertex factory's inputs passed to the shared material.
+// Particle glow 0x9F315A1C: inputs of one vertex factory, passed to the shared material.
 
 #include "./particle_glow.hlsli"
 

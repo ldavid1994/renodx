@@ -30,8 +30,8 @@
 
 namespace batmanac::upscaling {
 
-// The rope proxy draw call in progress on this thread: its proxy (0 outside one), the build it draws, whether it entered
-// with the cached-draw flag clear (a rebuild), and whether it draws the player's view of a player render.
+// The rope proxy draw call in progress on this thread: its proxy (0 outside one), the build it draws, whether it
+// entered with the cached-draw flag clear (a rebuild), and whether it draws the player view of a player render.
 struct RopeDrawCall {
   std::uintptr_t proxy = 0u;
   std::uint64_t build = 0u;
@@ -45,31 +45,31 @@ static thread_local RopeDrawCall rope_draw_call;
 using RopeFillFunction = std::uintptr_t(__thiscall*)(void*);
 static RopeFillFunction leaf_tree_fill_trampoline = nullptr;
 static RopeFillFunction node_array_fill_trampoline = nullptr;
-// RopeRenderData's constructor(point count): __thiscall, ret 4, returns the render data.
+// RopeRenderData constructor(point count): __thiscall, ret 4, returns the render data.
 using ConstructRopeRenderDataFunction = void*(__thiscall*)(void*, std::int32_t);
 static ConstructRopeRenderDataFunction construct_rope_render_data_trampoline = nullptr;
 // RRopePhysics CheckEnd1Attachment and CheckEnd2Attachment: __thiscall on the physics, ret; non-zero when the end follows
 // its attach component.
 using CheckEndAttachmentFunction = std::uint32_t(__thiscall*)(void*);
 static std::array<CheckEndAttachmentFunction, 2> check_end_attachment_trampolines = {};
-// The RRope2 render updater's render point refresh(delta time): __thiscall, ret 4; non-zero when it refreshed them.
+// The RRope2 render updater render point refresh(delta time): __thiscall, ret 4; non-zero when it refreshed them.
 using RefreshRenderPointsFunction = std::uint32_t(__thiscall*)(void*, float);
 static RefreshRenderPointsFunction refresh_render_points_trampoline = nullptr;
-// The RRope2 render updater's Update(delta time): __thiscall, ret 4; its refresh, then CreateRenderData when the refresh
+// The RRope2 render updater Update(delta time): __thiscall, ret 4; its refresh, then CreateRenderData when the refresh
 // ran and the component has a scene proxy.
 using UpdateRenderUpdaterFunction = std::uint32_t(__thiscall*)(void*, float);
 static UpdateRenderUpdaterFunction update_render_updater_trampoline = nullptr;
-// The RRope2 render updater's CreateRenderData: __thiscall, ret; the render data of its render points (null: none).
+// The RRope2 render updater CreateRenderData: __thiscall, ret; the render data of its render points (null: none).
 using CreateRopeRenderDataFunction = void*(__thiscall*)(void*);
 static CreateRopeRenderDataFunction create_rope_render_data_trampoline = nullptr;
-// RRope2's simple, sphere and capsule chain and base physics CalculateRenderPoints(render points): __thiscall on the
+// RRope2 simple, sphere and capsule chain and base physics CalculateRenderPoints(render points): __thiscall on the
 // physics, ret 4.
 using CalculateRenderPointsFunction = std::uintptr_t(__thiscall*)(void*, void*);
 static std::array<CalculateRenderPointsFunction, 4> calculate_render_points_trampolines = {};
-// RRope2's base physics Finalise, which releases its end anchors: __thiscall, ret.
+// RRope2 base physics Finalise, which releases its end anchors: __thiscall, ret.
 using FinaliseBasePhysicsFunction = std::uintptr_t(__thiscall*)(void*);
 static FinaliseBasePhysicsFunction finalise_base_physics_trampoline = nullptr;
-// The render updater's end connections: __thiscall, ret. The render point array's Add(point), ret 4, and Insert(point,
+// The render updater end connections: __thiscall, ret. The render point array Add(point), ret 4, and Insert(point,
 // index), ret 8: __thiscall on the array, returning the index.
 using AddEndConnectionsFunction = void(__thiscall*)(void*);
 static AddEndConnectionsFunction add_end_connections_trampoline = nullptr;
@@ -84,9 +84,9 @@ using AddSpooledEffectFunction = void*(__thiscall*)(void*, void*, float, float, 
 static AddSpooledEffectFunction add_spooled_effect_trampoline = nullptr;
 using SpoolGetPositionFunction = float*(__thiscall*)(void*, float*, const float*, const float*, float, float);
 static SpoolGetPositionFunction spool_get_position_trampoline = nullptr;
-// The frees, __thiscall: the leaf and node deleting destructors(flags) and the node array's RemoveSectionAtIndex(index),
-// ret 4; the simple chain node's unlink (on the node), ret, which both of its frees call first (RemoveControlPointNode and
-// the chain's teardown); the sphere chain's RemoveNode(node), ret 4; the capsule chain's RemoveCapsule(at end 2, update),
+// The frees, __thiscall: the leaf and node deleting destructors(flags) and the node array RemoveSectionAtIndex(index),
+// ret 4; the simple chain node unlink (on the node), ret, which both of its frees call first (RemoveControlPointNode
+// and the chain teardown); the sphere chain RemoveNode(node), ret 4; the capsule chain RemoveCapsule(at end 2, update),
 // ret 8.
 using RopeDeleteFunction = std::uintptr_t(__thiscall*)(void*, std::uint32_t);
 static std::array<RopeDeleteFunction, 2> rope_section_delete_trampolines = {};
@@ -109,7 +109,7 @@ static SplitRopeFunction split_rope_trampoline = nullptr;
 // AddTransformRope and AddTransformChain(rotation, position, V, wire flag): __thiscall on the rope renderer, ret 10h.
 using RopeAddTransformFunction = std::uintptr_t(__thiscall*)(void*, const float*, const float*, std::uint32_t, std::uint32_t);
 static std::array<RopeAddTransformFunction, 2> rope_add_transform_trampolines = {};
-// The engine's SlerpQuat(out, a, b, t), cdecl, and the FQuatRotationTranslationMatrix constructor(rotation, position),
+// The engine SlerpQuat(out, a, b, t), cdecl, and the FQuatRotationTranslationMatrix constructor(rotation, position),
 // __thiscall on the matrix, ret 8.
 using SlerpQuatFunction = float*(__cdecl*)(float*, const float*, const float*, float);
 static SlerpQuatFunction slerp_quat = nullptr;
@@ -117,7 +117,7 @@ using QuatRotationTranslationMatrixFunction = float*(__thiscall*)(float*, const 
 static QuatRotationTranslationMatrixFunction quat_rotation_translation_matrix = nullptr;
 
 // The leaf tree or node array fill open on this thread: its record, the render data its command carries (0: none), and
-// whether each of a leaf tree's ends passed its attachment check.
+// whether each leaf tree end passed its attachment check.
 struct OpenRopeFill {
   RopeFill fill;
   std::uintptr_t render_data = 0u;
@@ -127,9 +127,10 @@ static thread_local std::optional<OpenRopeFill> open_rope_fill;
 
 using RenderPoint = std::array<std::byte, RENDER_POINT_BYTES>;
 
-// The RRope2 render point refresh on this thread, until Update's CreateRenderData copies its points or Update returns: its
-// render updater, its record, whether a hooked calculation wrote its points, the end points at the end connections' entry,
-// which ends they appended and end 1's appended point, and the end points the render offsets start from.
+// The RRope2 render point refresh on this thread, until the Update CreateRenderData copies its points or Update
+// returns: its render updater, its record, whether a hooked calculation wrote its points, the end points at the end
+// connections entry, which ends they appended and end 1's appended point, and the end points the render offsets start
+// from.
 struct OpenRenderPointRefresh {
   std::uintptr_t updater = 0u;
   RopeFill fill;
@@ -141,8 +142,9 @@ struct OpenRenderPointRefresh {
 };
 static thread_local std::optional<OpenRenderPointRefresh> open_render_point_refresh;
 
-// The spooled effect open on this thread inside a node array fill: its output render data (0 until constructed) and each
-// GetPosition call for a sub-point: the output index it writes, its segment and the bits of the segment's step and its t.
+// The spooled effect open on this thread inside a node array fill: its output render data (0 until constructed) and
+// each GetPosition call for a sub-point: the output index it writes, its segment and the bits of the segment step and
+// its t.
 struct SpooledSubPoint {
   std::uint32_t output_index = 0u;
   std::int32_t segment = 0;
@@ -155,21 +157,21 @@ struct OpenSpool {
 };
 static thread_local std::optional<OpenSpool> open_spool;
 
-// A render updater's render points.
+// Render updater render points.
 static std::span<const std::byte> UpdaterRenderPoints(const void* updater) {
   const auto count = static_cast<std::size_t>(std::max(EngineField<std::int32_t>(updater, RENDER_UPDATER_POINTS_FIELD + ENGINE_ARRAY_COUNT_FIELD), 0));
   return {EngineField<const std::byte*>(updater, RENDER_UPDATER_POINTS_FIELD), count * RENDER_POINT_BYTES};
 }
 
-// Whether a render point holds a kept point's position and rotation.
+// Whether a render point holds the position and rotation of a kept point.
 static bool SameRenderPoint(std::span<const std::byte> point, const RenderPoint& kept) {
   return std::ranges::equal(point.first(RENDER_POINT_POSITION_BYTES), std::span(kept).first(RENDER_POINT_POSITION_BYTES))
          && std::ranges::equal(point.subspan(RENDER_POINT_ROTATION_FIELD), std::span(kept).subspan(RENDER_POINT_ROTATION_FIELD));
 }
 
-// Keeps a fill's record for the render data it built, in place of a record of an earlier render data at the address, with
-// a leaf tree component's latest restructure. Without the record the render data's rebuild finds none, and its draws keep
-// the mask.
+// Keeps the record of a fill for the render data it built, in place of a record of earlier render data at the address,
+// with the latest restructure of a leaf tree component. Without the record the render data rebuild finds none, and its
+// draws keep the mask.
 static void KeepRopeFill(std::uintptr_t render_data, std::uintptr_t leaf_tree_component, RopeFill* fill) {
   const std::unique_lock lock(rope_fills.mutex);
   fill->serial = ++rope_fills.serial;
@@ -182,15 +184,15 @@ static void KeepRopeFill(std::uintptr_t render_data, std::uintptr_t leaf_tree_co
   rope_fills.fills.insert_or_assign(render_data, std::move(*fill));
 }
 
-// A render data's end: its fill's record goes with it, so a later render data at its address never reads it.
+// At the end of a render data, the record of its fill is erased, so a later render data at its address never reads it.
 static void ForgetRopeFill(std::uintptr_t render_data) {
   const std::unique_lock lock(rope_fills.mutex);
   rope_fills.fills.erase(render_data);
 }
 
-// The rope update commands' Executes, __thiscall on the command, ret, returning its size (RRope and RSimpleRope, then
-// RRope2), on the render thread or inline on the game thread without one: each frees the proxy's render data before
-// storing the command's.
+// The rope update command Executes, __thiscall on the command, ret, returning its size (RRope and RSimpleRope, then
+// RRope2), on the render thread or inline on the game thread without one: each frees the proxy render data before
+// storing the command render data.
 static std::array<RenderCommandExecuteFunction, 2> replace_rope_render_data_trampolines = {};
 
 template <std::size_t INDEX>
@@ -200,8 +202,8 @@ static std::uintptr_t __fastcall OnReplaceRopeRenderData(void* command, void*) {
   return replace_rope_render_data_trampolines[INDEX](command);
 }
 
-// The rope proxy's destructor body, __thiscall on the proxy, run by the remove body on the render thread: it frees the
-// proxy's render data.
+// The rope proxy destructor body, __thiscall on the proxy, run by the remove body on the render thread: it frees the
+// proxy render data.
 static DestroyObjectFunction destroy_rope_proxy_trampoline = nullptr;
 
 static void __fastcall OnDestroyRopeProxy(void* proxy, void*) {
@@ -209,29 +211,30 @@ static void __fastcall OnDestroyRopeProxy(void* proxy, void*) {
   destroy_rope_proxy_trampoline(proxy);
 }
 
-// Whether a rope fill's component had no scene info or proxy, which makes the fill free its render data.
+// Whether the component of a rope fill had no scene info or proxy, which makes the fill free its render data.
 static bool FillFreesRenderData(const void* component) {
   const auto* scene_info = EngineField<const void*>(component, COMPONENT_SCENE_INFO_FIELD);
   return scene_info == nullptr || EngineField<const void*>(scene_info, SCENE_INFO_PROXY_FIELD) == nullptr;
 }
 
-// A freed leaf, node or capsule ends its key: a later object at its address is not the one a kept build's key names.
+// A freed leaf, node or capsule ends its key: a later object at its address is not the one the key of a kept build
+// names.
 static void NoteRopeFree(const void* object) {
   const std::unique_lock lock(rope_fills.mutex);
   rope_fills.freed.insert_or_assign(reinterpret_cast<std::uintptr_t>(object), ++rope_fills.serial);
 }
 
-// A leaf tree reversed, joined or split: its component's fills after it carry this restructure, and do not pair with fills
-// before it.
+// A leaf tree reversed, joined or split: later fills of its component carry this restructure, and do not pair with
+// fills before it.
 static void NoteRopeRestructure(const void* physics) {
   const auto component = EngineField<std::uintptr_t>(physics, ROPE_PHYSICS_COMPONENT_FIELD);
   const std::unique_lock lock(rope_fills.mutex);
   rope_fills.restructured.insert_or_assign(component, ++rope_fills.serial);
 }
 
-// The leaf tree fill: render point 0 is the first leaf's end 1, or the end following end 1's attach component when its
-// attachment check passes; point k is leaf k's end 1; the last point is the last leaf's end 2, or the end following end
-// 2's attach component. It reads the leaves in list order without changing them, from a leaf tree only.
+// The leaf tree fill: render point 0 is end 1 of the first leaf, or the end following the end 1 attach component when
+// its attachment check passes; point k is end 1 of leaf k; the last point is end 2 of the last leaf, or the end
+// following the end 2 attach component. It reads the leaves in list order without changing them, from a leaf tree only.
 static std::uintptr_t __fastcall OnLeafTreeFill(void* component, void*) {
   const auto* physics = EngineField<const std::byte*>(component, ROPE_COMPONENT_PHYSICS_FIELD);
   if (physics == nullptr || EngineField<std::uint32_t>(physics, ROPE_PHYSICS_TYPE_FIELD) != LEAF_TREE_PHYSICS) return leaf_tree_fill_trampoline(component);
@@ -275,9 +278,9 @@ static std::uintptr_t __fastcall OnLeafTreeFill(void* component, void*) {
   return result;
 }
 
-// The node array fill: render point j is node j of the node array, after the end following end 1's attach component when
-// end 1 is attached and before end 2's when end 2 is. It reads the nodes without changing them, from a node array only,
-// and may replace its render data with a spooled one, whose points are not mapped.
+// The node array fill: render point j is node j of the node array, after the end following the end 1 attach component
+// when end 1 is attached, and before the one for end 2 when end 2 is. It reads the nodes without changing them, from a
+// node array only, and may replace its render data with a spooled one, whose points are not mapped.
 static std::uintptr_t __fastcall OnNodeArrayFill(void* component, void*) {
   const auto* physics = EngineField<const std::byte*>(component, ROPE_COMPONENT_PHYSICS_FIELD);
   if (physics == nullptr || EngineField<std::uint32_t>(physics, ROPE_PHYSICS_TYPE_FIELD) != NODE_ARRAY_PHYSICS) return node_array_fill_trampoline(component);
@@ -312,7 +315,7 @@ static std::uintptr_t __fastcall OnNodeArrayFill(void* component, void*) {
   return result;
 }
 
-// The render data a fill builds, by its constructor call; the node array fill's spooled replacement is the one its
+// The render data a fill builds, by its constructor call; the node array fill spooled replacement is the one its
 // command carries.
 static void* __fastcall OnConstructRopeRenderData(void* render_data, void*, std::int32_t points) {
   void* const constructed = construct_rope_render_data_trampoline(render_data, points);
@@ -328,7 +331,7 @@ static void* __fastcall OnConstructRopeRenderData(void* render_data, void*, std:
   return constructed;
 }
 
-// The leaf tree fill's end attachment checks.
+// The leaf tree fill end attachment checks.
 template <std::size_t END>
 static std::uint32_t __fastcall OnCheckEndAttachment(void* physics, void*) {
   const std::uint32_t attached = check_end_attachment_trampolines[END](physics);
@@ -338,10 +341,10 @@ static std::uint32_t __fastcall OnCheckEndAttachment(void* physics, void*) {
   return attached;
 }
 
-// The RRope2 render updater's refresh: its physics updater's calculation, the end connections and the render offsets write
-// the render points, and the capacity shrink after them keeps them. The render offsets' copies take the key of the point
-// they copy (the append and insert hooks); an end point whose bytes differ from the end point the offsets started from was
-// moved by its offset.
+// The RRope2 render updater refresh: the physics updater calculation, the end connections and the render offsets write
+// the render points, and the capacity shrink after them keeps them. The render offsets copies take the key of the point
+// they copy (the append and insert hooks); an end point whose bytes differ from the end point the offsets started from
+// was moved by its offset.
 static std::uint32_t __fastcall OnRefreshRenderPoints(void* updater, void*, float delta_time) {
   open_render_point_refresh = OpenRenderPointRefresh{.updater = reinterpret_cast<std::uintptr_t>(updater)};
   const std::uint32_t refreshed = refresh_render_points_trampoline(updater, delta_time);
@@ -364,7 +367,7 @@ static std::uint32_t __fastcall OnRefreshRenderPoints(void* updater, void*, floa
   return refreshed;
 }
 
-// The RRope2 render updater's Update: a refresh whose render points no CreateRenderData copied (no scene proxy) ends with
+// The RRope2 render updater Update: a refresh whose render points no CreateRenderData copied (no scene proxy) ends with
 // it.
 static std::uint32_t __fastcall OnUpdateRenderUpdater(void* updater, void*, float delta_time) {
   const std::uint32_t refreshed = update_render_updater_trampoline(updater, delta_time);
@@ -372,8 +375,8 @@ static std::uint32_t __fastcall OnUpdateRenderUpdater(void* updater, void*, floa
   return refreshed;
 }
 
-// RRope2's physics updaters' CalculateRenderPoints inside a refresh: the simple and sphere chains write one render point
-// per node in list order; the base physics writes its two end anchors or nothing; the capsule chain's points are not
+// RRope2 physics updater CalculateRenderPoints inside a refresh: the simple and sphere chains write one render point
+// per node in list order; the base physics writes its two end anchors or nothing; the capsule chain points are not
 // mapped.
 template <std::size_t CHAIN>
 static std::uintptr_t __fastcall OnCalculateRenderPoints(void* physics, void*, void* render_points) {
@@ -405,16 +408,16 @@ static std::uintptr_t __fastcall OnCalculateRenderPoints(void* physics, void*, v
   return result;
 }
 
-// The base physics' Finalise releases its end anchors: their keys end.
+// The base physics Finalise releases its end anchors: their keys end.
 static std::uintptr_t __fastcall OnFinaliseBasePhysics(void* physics, void*) {
   RunAtBoundary("out of memory in the rope free hooks", [&]() { NoteRopeFree(physics); });
   return finalise_base_physics_trampoline(physics);
 }
 
-// The end connections inside a refresh. With no hooked calculation, the refresh's points come from the connections alone
-// when the calculation left none; else they are last refresh's (no physics updater) or an unhooked calculation's. An
-// append adds its connection's key (the append hook); an end point whose bytes at the exit differ from its bytes after the
-// appends was written over by its connection. A single point is both ends.
+// The end connections inside a refresh. With no hooked calculation, the refresh points come from the connections alone
+// when the calculation left none; else they are from last refresh (no physics updater) or from an unhooked calculation.
+// An append adds the key of its connection (the append hook); an end point whose bytes at the exit differ from its
+// bytes after the appends was written over by its connection. A single point is both ends.
 static void __fastcall OnAddEndConnections(void* updater, void*) {
   if (!open_render_point_refresh.has_value() || open_render_point_refresh->updater != reinterpret_cast<std::uintptr_t>(updater)) {
     add_end_connections_trampoline(updater);
@@ -466,8 +469,9 @@ static void __fastcall OnAddEndConnections(void* updater, void*) {
   }
 }
 
-// A render point appended inside a refresh, told by its return offset: an end connection's (end 1 or 2), one of the two of a
-// rope from the connections alone, or the render offsets' copy of the last point, which keeps that point's key.
+// A render point appended inside a refresh, told by its return offset: from an end connection (end 1 or 2), one of the
+// two of a rope from the connections alone, or the render offsets copy of the last point, which keeps the key of that
+// point.
 static std::uintptr_t __fastcall OnAddRenderPoint(void* render_points, void*, const void* point) {
   const std::uintptr_t index = add_render_point_trampoline(render_points, point);
   if (!open_render_point_refresh.has_value()) return index;
@@ -496,7 +500,7 @@ static std::uintptr_t __fastcall OnAddRenderPoint(void* render_points, void*, co
   return index;
 }
 
-// The render offsets' copy of point 0 inserted before it inside a refresh keeps point 0's key.
+// The render offsets copy of point 0 inserted before it inside a refresh keeps the point 0 key.
 static std::uintptr_t __fastcall OnInsertRenderPoint(void* render_points, void*, const void* point, std::int32_t index) {
   const std::uintptr_t inserted = insert_render_point_trampoline(render_points, point, index);
   if (!open_render_point_refresh.has_value()) return inserted;
@@ -513,13 +517,13 @@ static std::uintptr_t __fastcall OnInsertRenderPoint(void* render_points, void*,
   return inserted;
 }
 
-// AddSpooledEffect's GetPosition for a sub-point: the output point appended after it is the sub-point of the loop's
-// segment at its t.
+// AddSpooledEffect GetPosition for a sub-point: the output point appended after it is the sub-point of the loop segment
+// at its t.
 static float* __fastcall OnSpoolGetPosition(void* spooled_effect, void*, float* out, const float* position, const float* rotation, float s, float w) {
   if (open_spool.has_value() && open_spool->output != 0u
       && reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - game_image == SPOOLED_SUB_POINT_RETURN_OFFSET) {
     const auto* output = reinterpret_cast<const void*>(open_spool->output);
-    // Read in the detour's own frame, above which the caller's locals lie.
+    // Read in the detour stack frame, above which the caller locals lie.
     const SpooledSubPoint sub_point = {.output_index = static_cast<std::uint32_t>(EngineField<std::int32_t>(output, RENDER_DATA_POSITIONS_FIELD + ENGINE_ARRAY_COUNT_FIELD)),
                                        .segment = EngineField<std::int32_t>(_AddressOfReturnAddress(), SPOOL_LOCALS_STACK_OFFSET + SPOOL_SEGMENT_FIELD),
                                        .step_bits = EngineField<std::uint32_t>(_AddressOfReturnAddress(), SPOOL_LOCALS_STACK_OFFSET + SPOOL_STEP_FIELD),
@@ -529,9 +533,9 @@ static float* __fastcall OnSpoolGetPosition(void* spooled_effect, void*, float* 
   return spool_get_position_trampoline(spooled_effect, out, position, rotation, s, w);
 }
 
-// AddSpooledEffect inside the node array fill. When it replaces the fill's render data, the output points are input point
-// 0, per segment i its sub-points (the GetPosition records) then input point i, and the last input point; one input point
-// gives two copies of it, the second tagged. Output the records do not name in that order keeps the mask.
+// AddSpooledEffect inside the node array fill. When it replaces the fill render data, the output points are input point
+// 0, per segment i its sub-points (the GetPosition records) then input point i, and the last input point; one input
+// point gives two copies of it, the second tagged. Output the records do not name in that order keeps the mask.
 static void* __fastcall OnAddSpooledEffect(void* spooled_effect, void*, void* render_data, float ratio, float strength, std::int32_t* previous_size) {
   // A spooled output replaces the input, which AddSpooledEffect frees.
   auto forget_freed_input = [&](const void* output) {
@@ -586,8 +590,8 @@ static void* __fastcall OnAddSpooledEffect(void* spooled_effect, void*, void* re
   return spooled;
 }
 
-// The RRope2 render updater's CreateRenderData: Update's call after a refresh copies that refresh's render points. Other
-// calls (the proxy's constructor) leave their render data without a record.
+// The RRope2 render updater CreateRenderData: the Update call after a refresh copies the render points of that refresh.
+// Other calls (the proxy constructor) leave their render data without a record.
 static void* __fastcall OnCreateRopeRenderData(void* updater, void*) {
   void* const render_data = create_rope_render_data_trampoline(updater);
   std::optional<OpenRenderPointRefresh> refresh = std::exchange(open_render_point_refresh, std::nullopt);
@@ -609,7 +613,7 @@ static std::uintptr_t __fastcall OnDeleteRopeSection(void* section, void*, std::
   return rope_section_delete_trampolines[SECTION](section, flags);
 }
 
-// The node array's RemoveSectionAtIndex frees the node at the index.
+// The node array RemoveSectionAtIndex frees the node at the index.
 static std::uintptr_t __fastcall OnRemoveSection(void* physics, void*, std::int32_t index) {
   const auto* nodes = EngineField<const std::uintptr_t*>(physics, NODE_ARRAY_NODES_FIELD);
   if (index >= 0 && index < EngineField<std::int32_t>(physics, NODE_ARRAY_NODES_FIELD + ENGINE_ARRAY_COUNT_FIELD) && nodes[index] != 0u) {
@@ -618,13 +622,13 @@ static std::uintptr_t __fastcall OnRemoveSection(void* physics, void*, std::int3
   return remove_section_trampoline(physics, index);
 }
 
-// A simple chain node's unlink, which both of its callers follow by freeing the node.
+// The simple chain node unlink, which both of its callers follow by freeing the node.
 static std::uintptr_t __fastcall OnUnlinkChainNode(void* node, void*) {
   RunAtBoundary("out of memory in the rope free hooks", [&]() { NoteRopeFree(node); });
   return unlink_chain_node_trampoline(node);
 }
 
-// The sphere chain's RemoveNode frees the node it is handed.
+// The sphere chain RemoveNode frees the node it is handed.
 static std::uintptr_t __fastcall OnRemoveSphereNode(void* physics, void*, void* node) {
   if (node != nullptr) {
     RunAtBoundary("out of memory in the rope free hooks", [&]() { NoteRopeFree(node); });
@@ -632,7 +636,7 @@ static std::uintptr_t __fastcall OnRemoveSphereNode(void* physics, void*, void* 
   return remove_sphere_node_trampoline(physics, node);
 }
 
-// The capsule chain's RemoveCapsule frees its first capsule, or its last one at end 2.
+// The capsule chain RemoveCapsule frees its first capsule, or its last one at end 2.
 static std::uintptr_t __fastcall OnRemoveCapsule(void* physics, void*, std::uint32_t at_end_2, std::uint32_t update) {
   const auto* capsules = EngineField<const std::uintptr_t*>(physics, CAPSULE_CHAIN_CAPSULES_FIELD);
   if (const auto capsule_count = EngineField<std::int32_t>(physics, CAPSULE_CHAIN_CAPSULES_FIELD + ENGINE_ARRAY_COUNT_FIELD); capsule_count > 0) {
@@ -662,8 +666,8 @@ static std::uintptr_t __fastcall OnSplitRope(void* physics, void*, void* other, 
   return split_rope_trampoline(physics, other, length, out);
 }
 
-// A ring of the rebuild of the rope draw call open on this thread: DrawInternal's call site names the ring at point 0,
-// an interpolated ring between point i - 1 and point i, or the ring at point i, i counting the rings at points.
+// A ring of the rebuild of the rope draw call open on this thread: the DrawInternal call site names the ring at point
+// 0, an interpolated ring between point i - 1 and point i, or the ring at point i, i counting the rings at points.
 template <std::size_t KIND>
 static std::uintptr_t __fastcall OnRopeAddTransform(void* renderer, void*, const float* rotation, const float* position, std::uint32_t v, std::uint32_t wire) {
   const std::uintptr_t return_offset = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - game_image;
@@ -697,10 +701,10 @@ static std::uintptr_t __fastcall OnRopeAddTransform(void* renderer, void*, const
   return result;
 }
 
-// A rope proxy's draw: entered with the cached-draw flag clear, it rebuilds the proxy's mesh builder from its render data
-// (a new build); set, it draws the builder's last build again. Each draw copies the builder's vertices and indices
-// unchanged into new buffers and draws them with the identity LocalToWorld. A rebuild keeps its render data's points,
-// takes its fill's record and finds each of its points in the build before it by key.
+// Rope proxy draw: entered with the cached-draw flag clear, it rebuilds the proxy mesh builder from its render data (a
+// new build); set, it draws the last build of the builder again. Each draw copies the builder vertices and indices
+// unchanged into new buffers and draws them with the identity LocalToWorld. A rebuild keeps the points of its render
+// data, takes the record of its fill and finds each of its points in the build before it by key.
 static void __fastcall OnRopeDrawDynamicElements(void* proxy, void*, void* pdi, void* view, std::uint32_t group, std::uint32_t flags) {
   const bool cached = EngineField<std::uint8_t>(proxy, ROPE_CACHED_DRAW_FIELD) != 0u;
   const bool player_view = render_bracket.render == SceneRender::PLAYER && reinterpret_cast<std::uintptr_t>(view) == resolve_state.player_view;
@@ -751,8 +755,8 @@ static void __fastcall OnRopeDrawDynamicElements(void* proxy, void*, void* pdi, 
         for (const RopePointKey& key : current.fill->keys) {
           const auto found = std::ranges::find(before.keys, key);
           if (found == before.keys.end()) return RopeRebuildMiss::NEW_KEY;
-          // An object at the key's address (and a sub-point's segment start) freed since the previous fill is not the one
-          // that fill read.
+          // An object at the key address (and at the segment start of a sub-point) freed since the previous fill is not
+          // the one that fill read.
           for (const std::uintptr_t object : {key.object, key.segment_start_object}) {
             if (const auto freed = rope_fills.freed.find(object); object != 0u && freed != rope_fills.freed.end()) {
               const auto& [address, freed_serial] = *freed;
@@ -789,7 +793,7 @@ static std::uintptr_t __cdecl OnDrawQuad(std::uint32_t a1, std::uint32_t a2, std
   return result;
 }
 
-// DrawInternal's segment length, |end - start| in its x87 steps (dx^2 + (dy^2 + dz^2), fsqrt, stored as a float).
+// DrawInternal segment length, |end - start| in its x87 steps (dx^2 + (dy^2 + dz^2), fsqrt, stored as a float).
 __declspec(naked) static void __cdecl RopeSegmentLength(const float*, const float*, float*) {
   __asm {
     mov eax, dword ptr [esp + 4]
@@ -814,8 +818,8 @@ __declspec(naked) static void __cdecl RopeSegmentLength(const float*, const floa
   }
 }
 
-// A player-view rope draw's build against the one last render drew (cached, rebuilt, or the miss that keeps its mask), and
-// for a rebuilt draw that build's vertices at last frame's positions; null without them.
+// The build of a player-view rope draw against the one last render drew (cached, rebuilt, or the miss that keeps its
+// mask), and for a rebuilt draw the vertices of that build at the last-frame positions; null without them.
 [[nodiscard]] static const std::vector<std::byte>* RebuiltRopeVertices(MarkedDraw* marked) {
   const auto builds = resolve_state.rope_builds.find(rope_draw_call.proxy);
   assert(builds != resolve_state.rope_builds.end() && "a rope draw call keeps its proxy's builds until it returns");
@@ -837,9 +841,9 @@ __declspec(naked) static void __cdecl RopeSegmentLength(const float*, const floa
   } else if (LastRenderHistoryLost()) {
     marked->rope_rebuild_miss = RopeRebuildMiss::OTHER;
   } else if (build.last_frame_vertices.empty()) {
-    // The rings cover the mesh builder's vertices in order, each at points of the build. A ring made from the previous
-    // build's points as the rebuild made it from this build's moves each of its vertices with it: the vertex's offset
-    // from the ring's position, through the inverse of the ring's matrix, laid on the rows of last frame's ring.
+    // The rings cover the mesh builder vertices in order, each at points of the build. A ring made from the previous
+    // build points as the rebuild made it from the points of this build moves each of its vertices with it: the vertex
+    // offset from the ring position, through the inverse of the ring matrix, laid on the rows of the last-frame ring.
     assert(previous.build + 1u == build.build && "a build matched by key keeps the build before it");
     const auto* rope_builder = reinterpret_cast<const std::byte*>(rope_draw_call.proxy) + ROPE_BUILDER_FIELD;
     const auto* builder_vertices = EngineField<const std::byte*>(rope_builder, MESH_BUILDER_VERTICES_FIELD);
@@ -868,9 +872,9 @@ __declspec(naked) static void __cdecl RopeSegmentLength(const float*, const floa
         std::array<float, 3> last_position = previous.positions[point];
         std::array<float, 4> last_rotation = previous.rotations[point];
         if (ring.interpolated) {
-          // DrawInternal's float steps with the previous build's points and interpolation scale: T = scale x |P1 - P0|;
-          // the control points P0 + Q0 * (0, T, 0) and P1 - Q1 * (0, T, 0), their zero terms left out; the ring at
-          // ((P1 - C1) * t + C1 - ((C0 - P0) * t + P0)) * t + (C0 - P0) * t + P0.
+          // DrawInternal float steps with the previous build points and interpolation scale: T = scale x |P1 - P0|; the
+          // control points P0 + Q0 * (0, T, 0) and P1 - Q1 * (0, T, 0), their zero terms left out; the ring at ((P1 -
+          // C1) * t + C1 - ((C0 - P0) * t + P0)) * t + (C0 - P0) * t + P0.
           const std::uint32_t start_point = build.previous_points[ring.point - 1u];
           const std::array<float, 3>& start = previous.positions[start_point];
           const std::array<float, 3>& end = previous.positions[point];
@@ -902,7 +906,7 @@ __declspec(naked) static void __cdecl RopeSegmentLength(const float*, const floa
         std::array<float, 16> last_ring_matrix = {};
         quat_rotation_translation_matrix(ring_matrix.data(), ring.rotation.data(), ring.position.data());
         quat_rotation_translation_matrix(last_ring_matrix.data(), last_rotation.data(), last_position.data());
-        // The inverse of the ring's 3x3 rows: SlerpQuat's blend of close rotations is not normalized, so the rows need
+        // The inverse of the ring 3x3 rows: the SlerpQuat blend of close rotations is not normalized, so the rows need
         // not be orthonormal.
         auto entry = [&](std::size_t row, std::size_t column) { return static_cast<double>(ring_matrix[(row * 4u) + column]); };
         const double determinant = (entry(0u, 0u) * ((entry(1u, 1u) * entry(2u, 2u)) - (entry(1u, 2u) * entry(2u, 1u))))
@@ -931,7 +935,7 @@ __declspec(naked) static void __cdecl RopeSegmentLength(const float*, const floa
               local[column] += (static_cast<double>(position[row]) - ring.position[row]) * inverse[(row * 3u) + column];
             }
           }
-          // Each coordinate in double, rounded once: identical ring frames give back the vertex's own bytes.
+          // Each coordinate in double, rounded once: identical ring frames give back the vertex bytes unchanged.
           std::array<float, 3> moved = {};
           for (std::size_t axis = 0u; axis < 3u; ++axis) {
             double coordinate = last_position[axis];

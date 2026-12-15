@@ -1,5 +1,5 @@
-// Marks a moving draw without last frame's positions in the end-of-frame batch: the character mask, its motion unknown,
-// and its device depth, which the batch's equal test against the final depth makes this pixel's surface.
+// Marks a moving draw without last-frame positions in the end-of-frame batch: the character mask, its motion unknown,
+// and its device depth, which the batch equal test against the final depth makes the surface of this pixel.
 
 #include "../../shared.h"
 

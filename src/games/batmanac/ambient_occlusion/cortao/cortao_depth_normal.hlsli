@@ -1,7 +1,7 @@
 // The view-space normal CORTAO reads at a pixel, rebuilt from the depth buffer: along each screen axis the edge to the
-// neighbour with the smaller depth step, in the main pass's view space (x right, y up, the camera looking down -z).
+// neighbor with the smaller depth step, in main pass view space (x right, y up, the camera looking down -z).
 
-// Far enough that a neighbour on the far plane loses every depth step comparison, while its edge stays finite.
+// Far enough that a neighbor on the far plane loses every depth step comparison, while its edge stays finite.
 static const float CORTAO_NORMAL_FAR_DEPTH = 1e7f;
 
 float3 CortaoDepthViewPosition(Texture2D<float> depth_buffer, int2 pixel, float2 inverse_resolution, float depth_scale, float depth_offset, float4 unproject_params) {
@@ -23,7 +23,7 @@ float3 CortaoDepthNormal(Texture2D<float> depth_buffer, int2 pixel, uint2 resolu
   const float3 right = CortaoDepthViewPosition(depth_buffer, min(pixel + int2(1, 0), last_pixel), inverse_resolution, depth_scale, depth_offset, unproject_params);
   const float3 up = CortaoDepthViewPosition(depth_buffer, max(pixel - int2(0, 1), 0), inverse_resolution, depth_scale, depth_offset, unproject_params);
   const float3 down = CortaoDepthViewPosition(depth_buffer, min(pixel + int2(0, 1), last_pixel), inverse_resolution, depth_scale, depth_offset, unproject_params);
-  // At the screen's edge the clamped neighbour is the center itself: its zero step must lose.
+  // At the screen edge the clamped neighbor is the center itself: its zero step must lose.
   const float left_step = (pixel.x > 0 ? abs(center.z - left.z) : CORTAO_NORMAL_FAR_DEPTH);
   const float right_step = (pixel.x < last_pixel.x ? abs(right.z - center.z) : CORTAO_NORMAL_FAR_DEPTH);
   const float up_step = (pixel.y > 0 ? abs(center.z - up.z) : CORTAO_NORMAL_FAR_DEPTH);

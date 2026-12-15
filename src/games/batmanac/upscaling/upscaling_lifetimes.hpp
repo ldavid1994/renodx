@@ -25,11 +25,11 @@
 
 namespace batmanac::upscaling {
 
-// BatmanAC.exe's pooled particle system destructor body, __thiscall, shared by the pooled mesh particles' class.
+// BatmanAC.exe pooled particle system destructor body, __thiscall, shared by the pooled mesh particle class.
 using DestroyObjectFunction = void(__thiscall*)(void*);
 
-// Lists a hashed-key record's key under each engine object among its key parts, whose end erases the record. Render
-// thread only.
+// Lists the key of a hashed-key record under each engine object among its key parts, whose end erases the record.
+// Render thread only.
 static void ListRecordKey(HashedRecord record, std::uint64_t key, std::span<const KeyedObjectPart> parts) {
   for (const KeyedObjectPart& part : parts) {
     if (part.object == 0u) continue;
@@ -37,8 +37,8 @@ static void ListRecordKey(HashedRecord record, std::uint64_t key, std::span<cons
   }
 }
 
-// Takes an erased record's key off the lists of the engine objects its key names; an object left without keys leaves the
-// lists.
+// Takes the key of an erased record off the lists of the engine objects its key names; an object left without keys
+// leaves the lists.
 static void UnlistRecordKey(HashedRecord record, std::uint64_t key, std::span<const KeyedObjectPart> parts) {
   for (const KeyedObjectPart& part : parts) {
     if (part.object == 0u) continue;
@@ -57,9 +57,9 @@ static void UnlistRecordKey(HashedRecord record, std::uint64_t key, std::span<co
   }
 }
 
-// An engine object's end: erases the hashed-key records listed under it whose frames are at or before the render of its
-// end (UINT64_MAX: all of them), and takes their keys off their other objects' lists. A record drawn after the end is a
-// later object's at the address and stays listed. Render thread only.
+// At the end of an engine object: erases the hashed-key records listed under it whose frames are at or before the
+// render of its end (UINT64_MAX: all of them), and takes their keys off the lists of their other objects. A record
+// drawn after the end belongs to a later object at the address and stays listed. Render thread only.
 static void EraseListedRecords(KeyedObject kind, std::uint64_t object, std::uint64_t ended_render) {
   auto& lists = resolve_state.listed_keys[static_cast<std::size_t>(kind)];
   auto listed = lists.extract(object);
@@ -101,31 +101,31 @@ static void EraseListedRecords(KeyedObject kind, std::uint64_t object, std::uint
   }
 }
 
-// Marks this player render's history records incomplete after they were dropped: the next render rebuilds from none of
-// them.
+// Marks the history records of this player render incomplete after they were dropped: the next render rebuilds from
+// none of them.
 static void LoseRenderHistory() {
   const std::uint64_t frame = resolve_state.player_render;
   resolve_state.lost_history_renders[frame & 1u] = frame;
 }
 
-// Whether last player render's history records are incomplete.
+// Whether the history records of the last player render are incomplete.
 [[nodiscard]] static bool LastRenderHistoryLost() {
   const std::uint64_t frame = resolve_state.player_render;
   const std::uint64_t lost = resolve_state.lost_history_renders[(frame - 1u) & 1u];
   return lost != UINT64_MAX && lost + 1u == frame;
 }
 
-// BatmanAC.exe's FSkeletalMeshObjectGPUSkin update on the render thread (this, new dynamic data): it replaces the mesh
-// object's dynamic data (+0x4C; its bones at +4, their count at +8) and rebuilds each chunk's bone palette from it.
+// BatmanAC.exe FSkeletalMeshObjectGPUSkin update on the render thread (this, new dynamic data): it replaces the mesh
+// object dynamic data (+0x4C; its bones at +4, their count at +8) and rebuilds the bone palette of each chunk from it.
 // __thiscall with one stack argument: the function ends in ret 4.
 using UpdateSkinnedMeshFunction = void(__thiscall*)(void*, void*);
 static UpdateSkinnedMeshFunction update_skinned_mesh_trampoline = nullptr;
 
-// The vtable of BatmanAC.exe's FSkeletalMeshSceneProxy, read from its constructor next to the engine's mesh hooks. Other
-// proxies (the explosive gel's) also draw GPU-skin vertex factories but hold no mesh object at +0x8C.
+// The vtable of the BatmanAC.exe FSkeletalMeshSceneProxy, read from its constructor next to the engine mesh hooks.
+// Other proxies (explosive gel) also draw GPU-skin vertex factories but hold no mesh object at +0x8C.
 static std::uintptr_t skeletal_mesh_proxy_vtable = 0u;
-// The vtable of BatmanAC.exe's APEX scene proxy (static and destructible APEX components), read from its constructor.
-// The engine keeps no last frame of its chunks' bone rows, which APEX writes over in place.
+// The vtable of the BatmanAC.exe APEX scene proxy (static and destructible APEX components), read from its constructor.
+// The engine keeps no last-frame copy of its chunk bone rows, which APEX writes over in place.
 static std::uintptr_t apex_scene_proxy_vtable = 0u;
 
 static std::uintptr_t EngineBufferKey(const void* handle) {
@@ -143,30 +143,30 @@ static bool WrittenSinceDrawn(const EngineWrittenBuffer& record, std::uint64_t f
   return unknown_layout_rewritten || record.written_render == frame;
 }
 
-// Queues an engine object's end for the render thread's records of it, with the last player render that can still draw
-// what the engine handed the render thread before the end: the next one, as the engine's frame-end wait keeps the render
-// thread at most one frame behind. The caller holds the queue's lock.
+// Queues the end of an engine object for the render-thread records of it, with the last player render that can still
+// draw what the engine handed the render thread before the end: the next one, as the engine frame-end wait keeps the
+// render thread at most one frame behind. The caller holds the queue lock.
 static void QueueEnd(std::vector<EndedObject>* ended, const void* object) {
   const std::shared_lock render_lock(shared_player_render.mutex);
   ended->push_back({.address = reinterpret_cast<std::uintptr_t>(object), .render = shared_player_render.value + 1u});
 }
 
-// BatmanAC.exe's render-thread bodies of the scene's primitive remove and add commands (this: the scene; one argument: the
-// scene info). A re-attach removes a component's primitive, deleting its proxy, then adds a new scene info and proxy for
-// the same component.
+// BatmanAC.exe render-thread bodies of the scene primitive remove and add commands (this: the scene; one argument: the
+// scene info). A re-attach removes the primitive of a component, deleting its proxy, then adds a new scene info and
+// proxy for the same component.
 using PrimitiveBodyFunction = void(__thiscall*)(void*, void*);
 static PrimitiveBodyFunction remove_primitive_body_trampoline = nullptr;
 static PrimitiveBodyFunction add_primitive_body_trampoline = nullptr;
-// UObject's FinishDestroy (game thread), which runs for a destroyed component only after its last remove ran on the render
-// thread.
+// UObject FinishDestroy (game thread), which runs for a destroyed component only after its last remove ran on the
+// render thread.
 using FinishDestroyFunction = void(__thiscall*)(void*);
 static FinishDestroyFunction finish_destroy_object_trampoline = nullptr;
 
 static void __fastcall OnRemovePrimitiveBody(void* scene, void*, void* scene_info) {
   RunAtBoundary("out of memory in the primitive remove hook", [&]() {
     const auto* proxy = EngineField<const void*>(scene_info, SCENE_INFO_PROXY_FIELD);
-    // The removed primitive's material values, SetMesh values, Ocean draws, rope builds and hashed-key records end here: a
-    // later scene info or proxy at its address is another primitive's.
+    // The removed primitive material values, SetMesh values, Ocean draws, rope builds and hashed-key records end here:
+    // a later scene info or proxy at its address belongs to another primitive.
     resolve_state.drawn_material_values.erase(reinterpret_cast<std::uintptr_t>(scene_info));
     EraseListedRecords(KeyedObject::SCENE_INFO, reinterpret_cast<std::uintptr_t>(scene_info), UINT64_MAX);
     resolve_state.added_scene_infos.erase(reinterpret_cast<std::uintptr_t>(scene_info));
@@ -178,7 +178,7 @@ static void __fastcall OnRemovePrimitiveBody(void* scene, void*, void* scene_inf
     for (std::uint64_t ocean_draw = 0u; ocean_draw < 2u; ++ocean_draw) {
       resolve_state.ocean_draws.erase((static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(proxy)) * 2u) + ocean_draw);
     }
-    // The removed scene info's entry ends here: a later scene info at its address is another primitive.
+    // The removed scene info entry ends here: a later scene info at its address is another primitive.
     std::optional<ProxyTransform> moved_transform;
     if (const auto moved = resolve_state.proxy_transforms.find(reinterpret_cast<std::uintptr_t>(scene_info)); moved != resolve_state.proxy_transforms.end()) {
       const auto& [moved_primitive, transform] = *moved;
@@ -209,7 +209,7 @@ static void __fastcall OnRemovePrimitiveBody(void* scene, void*, void* scene_inf
 static void __fastcall OnAddPrimitiveBody(void* scene, void*, void* scene_info) {
   add_primitive_body_trampoline(scene, scene_info);
   RunAtBoundary("out of memory in the primitive add hook", [&]() {
-    // Last render had no scene info here: none of its SetMesh inputs then are this render's.
+    // Last render had no scene info here: none of its SetMesh inputs then are those of this render.
     resolve_state.added_scene_infos.insert_or_assign(reinterpret_cast<std::uintptr_t>(scene_info), resolve_state.player_render);
     const auto component = EngineField<std::uintptr_t>(scene_info, SCENE_INFO_COMPONENT_FIELD);
     std::optional<ProxyTransform> removed;
@@ -233,9 +233,9 @@ static void __fastcall OnFinishDestroyObject(void* object, void*) {
   finish_destroy_object_trampoline(object);
 }
 
-// BatmanAC.exe's deleting destructors (flags): __thiscall, ret 4, returning the object. The scene's runs in its release
+// BatmanAC.exe deleting destructors (flags): __thiscall, ret 4, returning the object. The scene one runs in its release
 // command on the render thread, after every command before the release: its wind-source lists end there. The GPU-skin
-// mesh object's (thread not read) queues the end of the records listed under it.
+// mesh object one (thread not read) queues the end of the records listed under it.
 using DeletingDestructorFunction = void*(__thiscall*)(void*, std::uint32_t);
 static DeletingDestructorFunction delete_scene_trampoline = nullptr;
 static DeletingDestructorFunction delete_mesh_object_trampoline = nullptr;
@@ -253,7 +253,7 @@ static void* __fastcall OnDeleteMeshObject(void* mesh_object, void*, std::uint32
   return delete_mesh_object_trampoline(mesh_object, flags);
 }
 
-// BatmanAC.exe's FRenderResource::ReleaseResource, __thiscall on the resource, ret (thread not read): a vertex factory's
+// BatmanAC.exe FRenderResource::ReleaseResource, __thiscall on the resource, ret (thread not read): a vertex factory
 // release queues the end of the records listed under it; other resources are listed under nothing.
 static DestroyObjectFunction release_render_resource_trampoline = nullptr;
 

@@ -1,4 +1,4 @@
-// Explosion shockwave 0x3E03879F: one vertex factory's inputs passed to the shared material.
+// Explosion shockwave 0x3E03879F: inputs of one vertex factory, passed to the shared material.
 
 #include "./shockwave.hlsli"
 

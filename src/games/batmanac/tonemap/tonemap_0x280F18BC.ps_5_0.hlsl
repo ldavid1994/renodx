@@ -34,7 +34,8 @@ void main(
       float2 uv = cb0[9].zw * float2(x, y) + v0.zw;
       float tap_distance = ViewDistance(uv);
       float tap_radius = BokehRadius(tap_distance);
-      // A tap behind this pixel with a larger blur takes this pixel's radius, so blurred background doesn't spread over it.
+      // A tap behind this pixel with a larger blur takes the radius of this pixel, so blurred background doesn't spread
+      // over it.
       float radius = (center_distance < tap_distance && center_radius < tap_radius) ? center_radius : tap_radius;
       float weight = saturate(radius - length(float2(x, y) + 0.25f)) / (radius * radius);
       sum += float4(DropGarbage(t0.Sample(s0_s, uv).rgb), 1.f) * weight;

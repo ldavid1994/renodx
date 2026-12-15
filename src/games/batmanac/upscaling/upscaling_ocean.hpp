@@ -20,8 +20,8 @@
 
 namespace batmanac::upscaling {
 
-// The Ocean draw the thread's next draw is: Waves (0) or Skirt (1), its proxy, the view's PreViewTranslation and the
-// slope of the waves vertex buffer's rim fade.
+// Which Ocean draw the next draw on the thread is: Waves (0) or Skirt (1), its proxy, the view PreViewTranslation and
+// the slope of the waves vertex buffer rim fade.
 struct OceanParametersCall {
   std::uint64_t frame = UINT64_MAX;
   std::uintptr_t proxy = 0u;
@@ -37,7 +37,7 @@ static void __cdecl OnOceanParameters(std::uintptr_t return_address, const std::
   assert(caller != OCEAN_PARAMETERS_RETURN_OFFSETS.end());
   const std::byte* const vertex_buffer = proxy + OCEAN_WAVES_VERTEX_BUFFER_FIELD;
   assert(EngineField<std::uintptr_t>(vertex_buffer, VTABLE_FIELD) == game_image + OCEAN_WAVES_VERTEX_BUFFER_VTABLE_OFFSET);
-  // The vertex buffer's rim fade: clamp(2 * (1 - max(|x|, |y|) * N / ((N - 4) * size / 2)), 0, 1) at grid point (x, y).
+  // The vertex buffer rim fade: clamp(2 * (1 - max(|x|, |y|) * N / ((N - 4) * size / 2)), 0, 1) at grid point (x, y).
   const double points = std::clamp(EngineField<std::uint32_t>(vertex_buffer, OCEAN_GRID_POINTS_FIELD), 4u, 100u);
   const double size = EngineField<float>(vertex_buffer, OCEAN_GRID_SIZE_FIELD);
   ocean_parameters_call = OceanParametersCall{

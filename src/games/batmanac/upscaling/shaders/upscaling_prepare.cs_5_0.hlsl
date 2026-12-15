@@ -1,26 +1,26 @@
-// The upscaler's inputs from the jittered scene: color, device depth, motion in pixels (current to previous), and the masks
-// that favor the current frame. Static surfaces and the museum glass in front of them get the camera's motion; characters
-// get their own motion where it was captured, else the camera's motion and the bias or reactive mask; effects get DLSS's
-// bias by their share of the light, FSR's transparency & composition mask by AMD's automatic-mask test.
+// Upscaler inputs from the jittered scene: color, device depth, motion in pixels (current to previous), and the masks
+// that favor the current frame. Static surfaces and the museum glass in front of them get camera motion; characters get
+// their captured motion, or camera motion and the bias or reactive mask where none was captured; effects get the DLSS
+// bias by their share of the light, and the FSR transparency & composition mask by the AMD automatic-mask test.
 
 #include "./upscaling_common.hlsli"
 
-// rgb: jittered scene color, a: 1 - device depth (the CPU projection's z), where the scene stores depth.
+// rgb: jittered scene color, a: 1 - device depth (the CPU projection z), where the scene stores depth.
 Texture2D<float4> scene_texture : register(t0);
 // 1 where a skinned mesh (characters, the cape) is the visible surface.
 Texture2D<float> character_mask_texture : register(t1);
 // Skinned draws: previous minus current NDC; CHARACTER_MOTION_UNKNOWN where none was captured.
 Texture2D<float2> character_motion_texture : register(t2);
-// Device depth of the moving draws, read where the mask marks one (elsewhere a hidden draw's may remain): the Ocean writes
-// none into the scene depth.
+// Device depth of the moving draws, read where the mask marks one (elsewhere depth of a hidden draw may remain): the
+// Ocean writes none into the scene depth.
 Texture2D<float> character_depth_texture : register(t3);
 // The scene alpha accumulated up to the previous frame, at unjittered pixel centers, and how many frames it averages.
 Texture2D<float2> depth_history_texture : register(t4);
-// The previous frame's color input, for the warp error view; bound only in builds with the debug views.
+// The previous-frame color input, for the warp error view; bound only in builds with the debug views.
 Texture2D<float3> color_history_texture : register(t5);
 // The color the listed effects add to the scene this frame; unbound (0) in a frame without them.
 Texture2D<float3> effect_color_texture : register(t6);
-// The scene's device depth as the base passes wrote it, at the scene's jitter; 1 where nothing was drawn.
+// The scene device depth as the base passes wrote it, at the scene jitter; 1 where nothing was drawn.
 Texture2D<float> scene_depth_texture : register(t7);
 // The device depth of the nearest museum glass pane, 1 where none drew; read only while glass_depth_valid is set.
 Texture2D<float> glass_depth_texture : register(t8);
@@ -43,7 +43,7 @@ float3 MotionColor(float2 pixels, float full_length) {
   return hue * saturate(length(pixels) / full_length);
 }
 
-// FSR's own tone map for its automatic masks.
+// The tone map FSR applies for its automatic masks.
 float3 FsrTonemap(float3 color) {
   return color / (max(max(0.f, color.r), max(color.g, color.b)) + 1.f);
 }
@@ -65,14 +65,14 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
   color_output[pixel] = float4(scene_color, 1.f);
   color_history_output[pixel] = float4(scene_color, 1.f);
 
-  // Moving draws' own motion and device depth.
+  // Motion and device depth of moving draws.
   const float2 character_ndc_motion = character_motion_texture.Load(int3(pixel, 0));
   const float character_depth = character_depth_texture.Load(int3(pixel, 0));
 
-  // From the motion pass where the mask marks a moving draw, which writes its depth with the mask. A museum glass pane in
-  // front of that surface (a smaller device depth) takes its place with the camera's motion; at equal depth the surface
-  // keeps its own. Device depth reaches P[2][2] at infinity: the clear value beyond it stays at infinity, and divided by it,
-  // infinity is 1 as DLSS and FSR expect.
+  // From the motion pass where the mask marks a moving draw, which writes its depth with the mask. A museum glass pane
+  // in front of that surface (a smaller device depth) takes its place with camera motion; at equal depth the surface
+  // keeps its captured motion. Device depth reaches P[2][2] at infinity: the clear value beyond it stays at infinity,
+  // and divided by it, infinity is 1 as DLSS and FSR expect.
   const float infinite_depth = 1.f - projection_terms.z;
   const float surface_depth = (character_marked ? character_depth : scene_depth_texture.Load(int3(pixel, 0)));
   const float glass_depth = (glass_depth_valid != 0.f ? glass_depth_texture.Load(int3(pixel, 0)) : 1.f);
@@ -81,8 +81,8 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
   const float device_depth = min((glass_in_front ? glass_depth : surface_depth), infinite_depth);
   depth_output[pixel] = device_depth / infinite_depth;
 
-  // The jitter moved the image by jitter_pixels: this pixel's depth belongs to the ray at unjittered_uv, and DLSS and FSR
-  // take motion without the jitter.
+  // The jitter moved the image by jitter_pixels: the depth at this pixel belongs to the ray at unjittered_uv, and DLSS
+  // and FSR take motion without the jitter.
   const float2 unjittered_uv = uv - jitter_pixels / screen_size;
   bool camera_reprojected = false;
   const float2 camera_motion = CameraMotion(unjittered_uv, device_depth, infinite_depth, screen_size, camera_reprojected);
@@ -90,30 +90,30 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
   bool has_character_motion = false;
   if (is_character) {
     has_character_motion = abs(character_ndc_motion.x) < CHARACTER_MOTION_UNKNOWN * 0.5f;
-    // NDC y points up; the motion pass already took each frame's jitter out. Without captured motion the camera's
+    // NDC y points up; the motion pass already took the jitter of each frame out. Without captured motion the camera
     // motion (as if static) is closer than none.
     motion = (has_character_motion ? character_ndc_motion * float2(0.5f, -0.5f) * screen_size : camera_motion);
   }
   motion_vector_output[pixel] = (CUSTOM_DLAA_DEBUG_VIEW == CUSTOM_DLAA_DEBUG_VIEW_UPSCALER_TRACKED_MOTION ? motion - camera_motion : motion);
-  // Effects carry the motion of the surface behind them, and characters without captured motion the camera's: the upscaler
-  // favors the current frame there.
+  // Effects carry the motion of the surface behind them, and characters without captured motion take camera motion: the
+  // upscaler favors the current frame there.
   const bool character_without_motion = is_character && !has_character_motion;
   const float3 effect_color = max(0.f, effect_color_texture.Load(int3(pixel, 0)));
   if (fsr_masks != 0.f) {
-    // AMD's recommended values: reactive at most 0.9; the transparency & composition mask as AMD's automatic mask with the
-    // values of its sample (scale 1, 0.9 where FSR's tone-mapped color changes by 0.2 in a channel).
+    // AMD recommended values: reactive at most 0.9; the transparency & composition mask as the AMD automatic mask with
+    // the values of its sample (scale 1, 0.9 where the FSR tone-mapped color changes by 0.2 in a channel).
     bias_mask_output[pixel] = (character_without_motion ? 0.9f : 0.f);
     const float3 effect_change = abs(FsrTonemap(scene_color) - FsrTonemap(max(0.f, scene_color - effect_color)));
     transparency_composition_output[pixel] = (max(effect_change.r, max(effect_change.g, effect_change.b)) >= 0.2f ? 0.9f : 0.f);
   } else {
-    // By the effects' share of the pixel's light, full from half.
+    // By the effect share of the pixel light, full from half.
     const float effect_share = renodx::color::y::from::BT709(effect_color) / max(renodx::color::y::from::BT709(scene_color), 1e-4f);
     bias_mask_output[pixel] = max((character_without_motion ? 1.f : 0.f), saturate(effect_share * 2.f));
   }
 
-  // The later passes read depth from the scene alpha, where an edge pixel switches between near and far with the jitter.
-  // The history averages the frames of one jitter cycle with equal weights, then holds that average while it stays within
-  // this frame's 3x3 range; leaving the range restarts the average from the range's edge.
+  // The later passes read depth from the scene alpha, where an edge pixel switches between near and far with the
+  // jitter. The history averages the frames of one jitter cycle with equal weights, then holds that average while it
+  // stays within the current 3x3 range; leaving the range restarts the average from the range edge.
   float neighborhood_min = scene.a;
   float neighborhood_max = scene.a;
   for (int y = -1; y <= 1; ++y) {
@@ -123,7 +123,7 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
       neighborhood_max = max(neighborhood_max, neighbor);
     }
   }
-  // The scene alpha behind a museum glass pane is the surface's: its history follows that surface's motion.
+  // The scene alpha behind a museum glass pane belongs to the surface: its history follows the motion of that surface.
   float2 history_motion = motion;
   bool history_reprojected = has_character_motion || camera_reprojected;
   if (glass_in_front) {
@@ -135,7 +135,7 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
   }
   // Filtered at the fractional position, so sub-pixel motion moves the history too.
   const float2 history_position = float2(pixel) + history_motion;
-  // A frame without a jitter sample restarts the average: its alpha is not one of the cycle's phases.
+  // A frame without a jitter sample restarts the average: its alpha is not one of the cycle phases.
   float accumulated_alpha = scene.a;
   float accumulated_frames = jitter_sampled;
   if (jitter_sampled != 0.f && depth_history_valid != 0.f && history_reprojected && all(history_position >= -0.5f)
@@ -176,7 +176,7 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
     // Motion handed to DLSS, full at 16 pixels.
     output_color = lerp(dimmed_scene, MotionColor(motion, 1.f), saturate(length(motion) / 16.f));
   } else if (CUSTOM_DLAA_DEBUG_VIEW == 2.f) {
-    // Characters' own motion against the camera's, full at 4 pixels: black when they stand still; red without motion.
+    // Character motion against camera motion, full at 4 pixels: black when they stand still; red without motion.
     if (has_character_motion) {
       output_color = MotionColor(motion - camera_motion, 4.f);
     } else if (is_character) {
@@ -186,8 +186,9 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
     // The motion handed to DLSS in pixels: red x, green y; negative axes show black.
     output_color = float3(max(handed_motion, 0.f), 0.f);
   } else if (CUSTOM_DLAA_DEBUG_VIEW == 4.f && depth_history_valid != 0.f) {
-    // The previous input where the motion says this pixel's surface was (each image shifted by its own jitter) against this
-    // frame's: black where the motion is right; blue off screen, which spans texel indices [-0.5, size - 0.5].
+    // The previous input where the motion says the surface of this pixel was (each image shifted by the jitter it was
+    // rendered with) against the current input: black where the motion is right; blue off screen, which spans texel
+    // indices [-0.5, size - 0.5].
     const float2 previous_pixel = float2(pixel) + handed_motion - jitter_pixels + previous_jitter_pixels;
     if (all(previous_pixel >= -0.5f) && all(previous_pixel <= screen_size - 0.5f)) {
       const float2 sample_pixel = clamp(previous_pixel, 0.f, screen_size - 1.f);
@@ -203,16 +204,17 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
       output_color = float3(0.f, 0.f, 0.25f);
     }
   } else if (CUSTOM_DLAA_DEBUG_VIEW == 5.f) {
-    // The motion handed to DLSS without the camera's, in pixels: red |x|, green |y|; black on static and untracked surfaces.
+    // The motion handed to DLSS without camera motion, in pixels: red |x|, green |y|; black on static and untracked
+    // surfaces.
     output_color = float3(abs(motion - camera_motion), 0.f);
   } else if (CUSTOM_DLAA_DEBUG_VIEW == 6.f) {
-    // Red wherever the motion differs from the camera's: the surfaces with motion of their own.
+    // Red wherever the motion differs from camera motion: surfaces that move independently.
     output_color = float3((any(motion != camera_motion) ? 1.f : 0.f), 0.f, 0.f);
   } else if (CUSTOM_DLAA_DEBUG_VIEW == 8.f) {
     // The distance of the depth handed to the upscaler, white at 2^20 units on a log scale; blue at infinity.
     const float inverse_distance = (device_depth - infinite_depth) * projection_terms.w;
     output_color = (inverse_distance > 0.f ? saturate(log2(1.f / inverse_distance) / 20.f) : float3(0.f, 0.f, 0.25f));
   }
-  // 1 is Graphics White, as the HUD's white.
+  // 1 is Graphics White, as the HUD white.
   debug_output[pixel] = float4(renodx::color::pq::EncodeSafe(renodx::color::bt2020::from::BT709(output_color), RENODX_GRAPHICS_WHITE_NITS), 1.f);
 }

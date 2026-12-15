@@ -1,6 +1,6 @@
-// Draws a skinned mesh's triangles from its streamed-out clip positions of this frame and the previous one, with each
-// frame's camera jitter taken out. b1 / b11: the game's view buffer, as this frame and the previous one left it; b12: each
-// frame's jitter.
+// Draws skinned mesh triangles from the streamed-out clip positions of this frame and the previous one, with the camera
+// jitter of each taken out. b1 / b11: the game view buffer, as this frame and the previous one left it; b12: the jitter
+// of each frame.
 
 #include "./upscaling_motion.hlsli"
 

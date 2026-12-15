@@ -11,8 +11,8 @@
 
 namespace batmanac::upscaling {
 
-// A 24 x 24 x 16 R16_UNORM volume: by an occluder's sphere-map direction (x, y) and radius (z), the bits of the 16 rays
-// it blocks.
+// A 24 x 24 x 16 R16_UNORM volume: by the sphere-map direction (x, y) and radius (z) of an occluder, the bits of the 16
+// rays it blocks.
 constexpr std::uint32_t CORTAO_LOOKUP_TABLE_WIDTH = 24u;
 constexpr std::uint32_t CORTAO_LOOKUP_TABLE_HEIGHT = 24u;
 constexpr std::uint32_t CORTAO_LOOKUP_TABLE_DEPTH = 16u;

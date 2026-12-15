@@ -1,5 +1,5 @@
-// Particle Exp-test4_16 explosion flipbook 0xC69E600D: flipbook texture times the particle color.
-// Outside Vanilla the texture's clipped red is rebuilt before the particle color.
+// Particle Exp-test4_16 explosion flipbook 0xC69E600D: flipbook texture times the particle color. Outside Vanilla the
+// texture clipped red is rebuilt before the particle color.
 
 #include "../common.hlsli"
 
@@ -37,7 +37,7 @@ void main(
 
   r0.xyzw = t0.SampleBias(s0_s, v1.zw, 0).xyzw;
   r1.xyzw = t0.SampleBias(s0_s, v1.xy, 0).xyzw;
-  // Each frame's red is rebuilt before the frames are blended.
+  // Red is rebuilt per flipbook frame, before the frames are blended.
   const float3 flame = lerp(RebuildClippedRed(r1.xyz, EXPLOSION_GREEN_RATIO), RebuildClippedRed(r0.xyz, EXPLOSION_GREEN_RATIO), v0.x);
   r0.xyzw = -r1.xyzw + r0.xyzw;
   r0.xyzw = v0.xxxx * r0.xyzw + r1.xyzw;

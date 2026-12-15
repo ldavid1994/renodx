@@ -126,7 +126,7 @@ renodx::utils::settings::Settings settings = {
         .label = "Tone Mapper",
         .section = "Tone Mapping",
         .tooltip = "Sets the tone mapper type",
-        // Menu index -> type: Vanilla and None are renodx::draw's; Prism is the mod's own type 4.
+        // Menu index -> type: Vanilla and None are renodx::draw types; Prism is type 4, added by this mod.
         .labels = {"Vanilla", "None", "Prism"},
         .parse = [](float value) {
           if (value >= 2.f) return CUSTOM_TONE_MAP_TYPE_PRISM;
@@ -413,7 +413,7 @@ constexpr const char* UE3_GAME_WINDOW_CLASS = "LaunchUnrealUWindowsClient";
 bool fired_on_init_swapchain = false;
 
 void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
-  // The DOF blur targets are a quarter of the game window's back buffer plus 2, recreated on resize.
+  // The DOF blur targets are a quarter of the game window back buffer plus 2, recreated on resize.
   auto* device = swapchain->get_device();
   const bool is_game_window =
       (renodx::utils::platform::GetWindowClassName(static_cast<HWND>(swapchain->get_hwnd())) == UE3_GAME_WINDOW_CLASS);
@@ -431,8 +431,8 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
     }
   }
 
-  // Peak Brightness defaults to the display's peak, read once from the first DXGI swap chain. A Peak still at the
-  // old default follows it, so a fresh install starts on the display.
+  // Peak Brightness defaults to the display peak, read once from the first DXGI swap chain. A Peak still at the old
+  // default follows it, so a fresh install starts on the display.
   if (fired_on_init_swapchain) return;
   if (!renodx::utils::swapchain::IsDXGI(swapchain)) return;
 
@@ -447,10 +447,9 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
   fired_on_init_swapchain = true;
 }
 
-// UE3 creates its game window with WS_EX_TOOLWINDOW and clears the style only after CreateSwapChain, so
-// mods::swapchain would skip the game's one swap chain as a tool window. Clearing it
-// first does what the game does moments later. Registered before mods::swapchain so it runs first.
-// Remove when mods::swapchain stops rejecting this window.
+// UE3 creates the game window with WS_EX_TOOLWINDOW and clears the style only after CreateSwapChain, so mods::swapchain
+// would skip the only swap chain as a tool window. Clearing it first does what the game does moments later. Registered
+// before mods::swapchain so it runs first. Remove when mods::swapchain stops rejecting this window.
 bool OnCreateSwapchain(reshade::api::device_api api, reshade::api::swapchain_desc& desc, void* hwnd) {
   auto* window = static_cast<HWND>(hwnd);
   if (!renodx::utils::platform::IsToolWindow(window)) return false;
@@ -493,9 +492,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
                 },
             },
         };
-        // The DOF blur targets store the scene / 4 in UNORM, clipping blurred lights at 4 linear.
-        // Their size is set from the game window's back buffer in OnInitSwapchain; until then only a 1x1 target of that
-        // format matches.
+        // The DOF blur targets store the scene / 4 in UNORM, clipping blurred lights at 4 linear. Their size is set
+        // from the game window back buffer in OnInitSwapchain; until then only a 1x1 target of that format matches.
         renodx::mods::swapchain::resource_upgrade_infos.push_back({
             .old_format = reshade::api::format::r16g16b16a16_unorm,
             .new_format = reshade::api::format::r16g16b16a16_float,
@@ -503,14 +501,14 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .usage_include = reshade::api::resource_usage::render_target,
             .name = DOF_BLUR_UPGRADE_NAME,
         });
-        // The LUT builder's 256x16 strip: UNORM clamped the grade at 1 and stored it in 8 bits.
+        // The LUT builder 256x16 strip: UNORM clamped the grade at 1 and stored it in 8 bits.
         renodx::mods::swapchain::resource_upgrade_infos.push_back({
             .old_format = reshade::api::format::r8g8b8a8_unorm,
             .new_format = reshade::api::format::r16g16b16a16_float,
             .dimensions = {.width = 256, .height = 16, .depth = renodx::utils::resource::ResourceUpgradeInfo::ANY},
             .usage_include = reshade::api::resource_usage::render_target,
         });
-        // FXAA's input, written by the tonemap pass instead of the back buffer; FXAA only blends it, so HDR survives.
+        // FXAA input, written by the tonemap pass instead of the back buffer; FXAA only blends it, so HDR survives.
         // With MSAA the game allocates a multisampled twin that resolves into it (both unused); unequal formats crash.
         renodx::mods::swapchain::resource_upgrade_infos.push_back({
             .old_format = reshade::api::format::r8g8b8a8_unorm,
@@ -544,8 +542,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
                 "Native-resolution temporal anti-aliasing using the selected method.\n"
                 "Requires MSAA and FXAA disabled in the game launcher.",
             .labels = {"Off", "On"},
-            // Greyed out with MSAA or after a failure: the choice stays as saved; the notice above or the status line below
-            // says why it is off.
+            // Grayed out with MSAA or after a failure: the choice stays as saved; the notice above or the status line
+            // below says why it is off.
             .is_enabled = []() { return !batmanac::upscaling::host_link.failed && !batmanac::upscaling::scene_multisampled.load(); },
             // Every write (overlay, preset, Reset All) keeps anti-aliasing off while either stands; the saved choice stays.
             .parse = [](float value) { return ((batmanac::upscaling::host_link.failed || batmanac::upscaling::scene_multisampled.load()) ? 0.f : value); },
@@ -626,8 +624,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             // Also after a failure, which turns anti-aliasing off and names the reason.
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f || batmanac::upscaling::host_link.failed; },
         });
-        // Greyed out with the game's motion blur on, or after a failure to create its passes or textures until the game
-        // restarts its renderer; the saved values stay.
+        // Grayed out with game motion blur on, or after a pass or texture creation failure until the renderer restarts;
+        // the saved values stay.
         const auto motion_blur_editable = []() { return !batmanac::upscaling::motion_blur.failed && !batmanac::upscaling::GameMotionBlurOn(); };
         settings.push_back(new renodx::utils::settings::Setting{
             .value_type = renodx::utils::settings::SettingValueType::TEXT,
@@ -682,7 +680,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .parse = [](float value) { return 9.f + value * 6.f; },
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f && shader_injection.custom_motion_blur != 0.f; },
         });
-        // Greyed out without the engine hooks, with MSAA, or after a failure until the game restarts its renderer; the game's
+        // Grayed out without the engine hooks, with MSAA, or after a failure until the renderer restarts; vanilla
         // ambient occlusion stays and the saved values are kept.
         const auto ambient_occlusion_editable = []() {
           return batmanac::upscaling::hbao_compute_trampoline != nullptr && !batmanac::upscaling::ambient_occlusion.failed && !batmanac::upscaling::scene_multisampled.load();
@@ -741,7 +739,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .tooltip = "AO darkness exponent: 50 = base occlusion, 100 = squared (default), 200 = fourth power, 0 = off.",
             .max = 200.f,
             .is_enabled = ambient_occlusion_editable,
-            // A typed-in value skips the slider's range; a negative exponent would brighten occluded pixels.
+            // A typed-in value skips the slider range; a negative exponent would brighten occluded pixels.
             .parse = [](float value) { return std::max(value, 0.f) * 0.02f; },
             .is_visible = []() { return shader_injection.custom_ambient_occlusion != 0.f; },
         });

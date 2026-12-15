@@ -26,14 +26,14 @@
 // Faster paths for engine CPU work: the fmod import, bit-identical, and the sprite particle sort.
 namespace batmanac::engine_cpu {
 
-// The exe's import slot for msvcr90's _CIfmod (4-byte aligned), checked against the export before it is swapped.
+// The exe import slot for the msvcr90 _CIfmod (4-byte aligned), checked against the export before it is swapped.
 constexpr std::uintptr_t FMOD_IMPORT_SLOT_OFFSET = 0xE054DCu;
 
-// The exe's Sort<FParticleOrder>, called by the sprite particle sort, and its first bytes, checked before it is hooked.
+// The exe Sort<FParticleOrder>, called by the sprite particle sort, and its first bytes, checked before it is hooked.
 constexpr std::uintptr_t PARTICLE_SORT_OFFSET = 0x65B310u;
 constexpr std::array<std::uint8_t, 16> PARTICLE_SORT_BYTES = {
     0x8B, 0x4C, 0x24, 0x08, 0x81, 0xEC, 0x04, 0x01, 0x00, 0x00, 0x83, 0xF9, 0x02, 0x0F, 0x8C, 0x82};
-// Counts up to this stay on the engine's sort, where the radix passes' setup outweighs them.
+// Counts up to this stay on the engine sort, where the radix pass setup outweighs them.
 constexpr std::int32_t ENGINE_SORT_MAX_COUNT = 64;
 
 static void* crt_fmod = nullptr;
@@ -43,15 +43,15 @@ static void** fmod_import_slot = nullptr;
 using ParticleSortFunction = void(__cdecl*)(ParticleOrder*, std::int32_t);
 static ParticleSortFunction particle_sort_trampoline = nullptr;
 
-// Entered through the exe's _CIfmod import: y in st0, x in st1; both are popped and fmod(x, y) is left in st0.
-// msvcr90 classifies both with fxam: for a positive normal y, a normal x reaches fprem, which returns x when |x| < y,
-// and a zero or denormal x returns +0.0. Those cases are answered here without another x87 register; every other
-// input jumps to msvcr90 with the x87 stack untouched. eax and the flags are restored on every path.
+// Entered through the exe _CIfmod import: y in st0, x in st1; both are popped and fmod(x, y) is left in st0. msvcr90
+// classifies both with fxam: for a positive normal y, a normal x reaches fprem, which returns x when |x| < y, and a
+// zero or denormal x returns +0.0. Those cases are answered here without another x87 register; every other input jumps
+// to msvcr90 with the x87 stack untouched. eax and the flags are restored on every path.
 __declspec(naked) static void FmodFastPath() {
   __asm {
     pushfd
     push eax
-    // fxam's C3, C2, C1 (sign) and C0 in ah: a positive normal y.
+    // fxam flags C3, C2, C1 (sign) and C0 in ah: a positive normal y.
     fxam
     fnstsw ax
     and ah, 0x47
@@ -71,7 +71,7 @@ __declspec(naked) static void FmodFastPath() {
     je zero_result
     jmp crt_path
   normal_x:
-    // |x| < y as -y < x < y, compared at the registers' full precision.
+    // |x| < y as -y < x < y, compared at full register precision.
     fucomi st, st(1)
     jbe crt_path
     fchs
@@ -101,7 +101,7 @@ static void __cdecl OnParticleSort(ParticleOrder* entries, std::int32_t count) {
     particle_sort_trampoline(entries, count);
     return;
   }
-  // Each sorting thread keeps its own buffer, grown to the largest count it has sorted.
+  // One buffer per sorting thread, grown to the largest count it has sorted.
   thread_local std::vector<ParticleOrder> scratch;
   bool sorted = false;
   try {
@@ -114,7 +114,7 @@ static void __cdecl OnParticleSort(ParticleOrder* entries, std::int32_t count) {
   }
 }
 
-// Swaps the import slot's pointer from one function to the other; false when the slot held something else or its
+// Swaps the import slot pointer from one function to the other; false when the slot held something else or its
 // protection could not be changed.
 [[nodiscard]] static bool SwapFmodImport(void** slot, void* from, void* to) {
   DWORD old_protection = 0;

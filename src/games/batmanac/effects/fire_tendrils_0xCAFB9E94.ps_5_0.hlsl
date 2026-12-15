@@ -1,5 +1,5 @@
-// Particle flame flipbook 0xCAFB9E94 (MAIN1, Tendrils): flipbook texture times a green-heavy particle color.
-// Outside Vanilla the color takes the yellow hue the original's clip gave it.
+// Particle flame flipbook 0xCAFB9E94 (MAIN1, Tendrils): flipbook texture times a green-heavy particle color. Outside
+// Vanilla the color takes the yellow hue the vanilla clip gave it.
 
 #include "../common.hlsli"
 

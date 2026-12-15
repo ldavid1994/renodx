@@ -9,10 +9,10 @@
 #include <cstddef>
 #include <cstdint>
 
-// Shared between the add-on (32-bit game process), which records PhysX's CUDA work, and the 64-bit host, which runs
-// it on D3D12 through NVAPI. Fixed-width fields only, so both bitnesses see the same layout. The mapping holds the
-// header, the command array, the upload arena (host-to-device data and launch parameters), the download arena
-// (device-to-host data) and the registration arena (PhysXCore's CUDA registrations), in that order.
+// Shared between the add-on (32-bit game process), which records PhysX CUDA work, and the 64-bit host, which runs it on
+// D3D12 through NVAPI. Fixed-width fields only, so both bitnesses see the same layout. The mapping holds the header,
+// the command array, the upload arena (host-to-device data and launch parameters), the download arena (device-to-host
+// data) and the registration arena (the PhysXCore CUDA registrations), in that order.
 namespace batmanac::physx_bridge {
 
 inline constexpr std::uint32_t PROTOCOL_VERSION = 2u;
@@ -21,7 +21,7 @@ inline constexpr std::uint32_t UPLOAD_ARENA_BYTES = 32u << 20u;
 inline constexpr std::uint32_t DOWNLOAD_ARENA_BYTES = 16u << 20u;
 inline constexpr std::uint32_t REGISTRATION_ARENA_BYTES = 16u << 20u;
 inline constexpr std::uint32_t BATCH_RING_SIZE = 8u;
-// CUDA's limit for a kernel's parameters.
+// CUDA limit for the parameters of a kernel.
 inline constexpr std::uint32_t MAX_PARAMETER_BYTES = 4096u;
 // The device range the host mirrors may not exceed this.
 inline constexpr std::uint32_t MAX_SPAN_BYTES = 512u << 20u;
@@ -33,7 +33,7 @@ enum class HostState : std::uint32_t {
 };
 
 enum class CommandType : std::uint32_t {
-  // The host mirrors [device_address, other_device_address); always a batch's first command.
+  // The host mirrors [device_address, other_device_address); always the first command of a batch.
   SET_SPAN = 0u,
   // bytes from the upload arena at arena_offset to device_address.
   UPLOAD = 1u,
@@ -50,7 +50,7 @@ enum class CommandType : std::uint32_t {
   LAUNCH = 6u,
 };
 
-// A LAUNCH command's `value`: how the lifted kernel reads its texture references.
+// The `value` of a LAUNCH command: how the lifted kernel reads its texture references.
 enum class LaunchVariant : std::uint32_t {
   READ_ONLY_TEXTURE_LOADS = 0u,
   COHERENT_TEXTURE_LOADS = 1u,
@@ -64,17 +64,17 @@ enum class RegistrationKind : std::uint32_t {
   VARIABLE = 3u,
 };
 
-// One of PhysXCore's CUDA registrations. The registration arena holds header.registration_count of these, every MODULE
-// first, then the data they point at: a module's fatbin container, or a kernel's, texture reference's or variable's
-// device name (no terminator). Kernels, textures and variables are numbered in their kind's order: a LAUNCH or
-// TEXTURE_SLOT command's `registration` is that number.
+// One PhysXCore CUDA registration. The registration arena holds header.registration_count of these, every MODULE first,
+// then the data they point at: a module fatbin container, or the device name of a kernel, texture reference or variable
+// (no terminator). Kernels, textures and variables are numbered in order within their kind: the `registration` of a
+// LAUNCH or TEXTURE_SLOT command is that number.
 struct Registration {
   RegistrationKind kind;
-  // The module's number among the MODULE records (a module's own for MODULE).
+  // The module number among the MODULE records (for MODULE, the number of the record itself).
   std::uint32_t module;
   std::uint32_t data_offset;
   std::uint32_t data_bytes;
-  // A variable's device address and size, read from CUDA.
+  // Device address and size of a variable, read from CUDA.
   std::uint32_t device_address;
   std::uint32_t size;
 };
@@ -125,7 +125,7 @@ struct SharedHeader {
   std::int32_t host_error;
   // Why the host failed, null-terminated.
   char host_status[128];
-  // Batches are numbered from 1; batch n's ranges sit in batches[n % BATCH_RING_SIZE]. The add-on bumps
+  // Batches are numbered from 1; the ranges of batch n sit in batches[n % BATCH_RING_SIZE]. The add-on bumps
   // kicked_batches after writing a batch, the host bumps completed_batches after its downloads are in the arena.
   std::uint32_t kicked_batches;
   std::uint32_t completed_batches;
@@ -140,11 +140,11 @@ inline constexpr std::uint32_t DOWNLOAD_ARENA_OFFSET = UPLOAD_ARENA_OFFSET + UPL
 inline constexpr std::uint32_t REGISTRATION_ARENA_OFFSET = DOWNLOAD_ARENA_OFFSET + DOWNLOAD_ARENA_BYTES;
 inline constexpr std::uint32_t MAPPING_BYTES = REGISTRATION_ARENA_OFFSET + REGISTRATION_ARENA_BYTES;
 
-// Kernel object names; the game's process id completes them.
+// Kernel object names; the game process id completes them.
 inline constexpr const wchar_t* MAPPING_NAME = L"Local\\batmanac_physx_bridge_";
 inline constexpr const wchar_t* KICK_EVENT_NAME = L"Local\\batmanac_physx_kick_";
 inline constexpr const wchar_t* DONE_EVENT_NAME = L"Local\\batmanac_physx_done_";
-// The host's second command-line argument after the game's process id.
+// The second host command-line argument after the game process id.
 inline constexpr const wchar_t* HOST_MODE_ARGUMENT = L"physx";
 
 }  // namespace batmanac::physx_bridge
