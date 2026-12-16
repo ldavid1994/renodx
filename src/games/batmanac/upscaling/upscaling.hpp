@@ -198,7 +198,10 @@ __declspec(noinline) static void RecordDrawnMaterialValues(bool tessellated) {
                                     || !same_bytes(recorded->vectors, read_values->vectors);
     }
     entry->frames[view_slot] = frame;
-    entry->values[view_slot] = read_values;
+    // Skip the reference counts when the entry already holds these values.
+    if (recorded != read_values) {
+      entry->values[view_slot] = read_values;
+    }
   };
   // Visit only the stages that the draw runs: vertex, plus hull and domain when tessellated. Use the stage's last
   // Set on this thread before the draw, or none when that Set was for another proxy.
@@ -500,9 +503,7 @@ __declspec(noinline) static void DrawOceanMotion(ID3D11DeviceContext* context, c
   const auto* proxy = reinterpret_cast<const void*>(mesh_bracket.material);
   const auto get_material = EngineField<GetMaterialFunction>(EngineField<const void*>(proxy, VTABLE_FIELD), MATERIAL_PROXY_GET_MATERIAL_SLOT);
   const auto* expressions = static_cast<const std::byte*>(EngineField<const void*>(get_material(proxy), MATERIAL_SHADER_MAP_FIELD)) + SHADER_MAP_PIXEL_EXPRESSIONS_FIELD;
-  // Reused between draws on the render thread.
-  static std::vector<const void*> pending(0u);
-  const auto [reads_time, reads_flip_book] = ExpressionsReadEngineTime(expressions, &pending);
+  const auto [reads_time, reads_flip_book] = ExpressionsReadEngineTime(expressions, &resolve_state.pending_expressions);
   return reads_time || reads_flip_book;
 }
 

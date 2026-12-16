@@ -261,6 +261,8 @@ struct ResolveState {
   std::array<std::uint64_t, 2> lost_history_renders = {UINT64_MAX, UINT64_MAX};
   // Whether each FMaterial's stage expressions read engine time, by FMaterial.
   std::unordered_map<std::uintptr_t, MaterialTimeReads> material_time_reads;
+  // Stack of the current ExpressionsReadEngineTime walk. Reused between draws on the render thread.
+  std::vector<const void*> pending_expressions;
   // Material SetMesh parameter values by scene info * 8 + parameter (MESH_PARAMETER_BYTES order) and frame parity.
   std::unordered_map<std::uint64_t, std::array<MeshParameterValue, 2>> mesh_parameter_values;
   // Each scene's wind-source list at the player renders, by scene and frame parity.

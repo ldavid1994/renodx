@@ -850,11 +850,9 @@ static const MaterialValues* LastDrawnMaterialValues(std::uintptr_t scene_info, 
   // Stamps are kept for two renders. An older walk cannot be compared with the stamps written since.
   const bool walk_outlived_stamps = time_reads.frame == UINT64_MAX || time_reads.frame + 2u < frame;
   if (time_reads.shader_map != shader_map || time_reads.arrays != arrays || time_reads.stamps != stamps || stamped_since_walk || walk_outlived_stamps) {
-    // Reused between draws on the render thread.
-    static std::vector<const void*> pending(0u);
     time_reads.shader_map = nullptr;
     for (std::size_t stage = 0u; stage < STAGE_EXPRESSIONS_FIELDS.size(); ++stage) {
-      const auto [reads_time, reads_flip_book] = ExpressionsReadEngineTime(shader_map + STAGE_EXPRESSIONS_FIELDS[stage], &pending);
+      const auto [reads_time, reads_flip_book] = ExpressionsReadEngineTime(shader_map + STAGE_EXPRESSIONS_FIELDS[stage], &resolve_state.pending_expressions);
       time_reads.reads_time[stage] = reads_time;
       time_reads.reads_flip_book[stage] = reads_flip_book;
     }
