@@ -1,104 +1,101 @@
-# Batman: Arkham City HDR + DLAA/FSR (`batmanac`)
+# Batman: Arkham City — HDR, DLAA/FSR, 64-bit PhysX & CPU Fixes (`batmanac`)
 
-HDR10 and native-resolution DLAA / FSR anti-aliasing for the **Steam GOTY** release of Batman: Arkham City (DX11, 32-bit).
+Native HDR10, DLAA/FSR anti-aliasing, modern AO/DoF/motion blur, a 64-bit GPU PhysX bridge, and UE3 CPU stutter fixes for the **Steam GOTY** release of Batman: Arkham City (DX11, 32-bit).
 
-- **Tested:** Main story end-to-end; Harley Quinn's Revenge and challenge maps spot-checked.
-- **Requirements:** DX11 renderer enabled in the launcher, and ReShade (with add-on support) installed as `dxgi.dll` in `Binaries\Win32\`.
+- **Tested:** Full main story end-to-end; Harley Quinn's Revenge and challenge maps spot-checked.
+- **Requirements:** DirectX 11 enabled in the game launcher, and ReShade (with add-on support) installed as `dxgi.dll` in `Binaries\Win32\`.
 
 ## Installation
 
-1. Extract `renodx-batmanac.addon32`, `renodx-batmanac-dlaa-host64.exe` and `renodx-batmanac-physx-host64.cache` from `renodx-batmanac.zip` into `Binaries\Win32\` next to `BatmanAC.exe`. **For AMD FSR:** grab `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from AMD's FidelityFX SDK v2.4.0 (not bundled, just like `nvngx_dlss.dll` for DLAA) and place them in `Binaries\Win32\` too.
-2. **For NVIDIA DLAA (optional):** Place `nvngx_dlss.dll` (DLSS 310 or newer, not bundled due to NVIDIA's license) into `Binaries\Win32\`. Without it, or on non-RTX GPUs, the mod automatically falls back to FSR.
-3. **Recommended launcher settings:**
-   - **DirectX 11 Features:** On (DX9 is unsupported).
-   - **Anti-Aliasing:** Off when using DLAA or FSR (MSAA disables DLAA/FSR and CORTAO/GT-VBAO automatically; FXAA is optional if not using DLAA/FSR).
-   - **Motion Blur:** Off when using the mod's **Motion Blur** (while it is on, the mod's motion blur is skipped and its settings are greyed out).
-   - **Depth of Field:** Keep **On** in the launcher (turning it off skips the game's color grade). Use the mod's **Depth of Field** slider if you want to disable blur.
-   - **In-game Brightness:** Leave at the default middle (50%) and adjust **Game Brightness** in the RenoDX overlay instead.
+1. Extract `renodx-batmanac.addon32`, `renodx-batmanac-dlaa-host64.exe`, and `renodx-batmanac-physx-host64.cache` into `Binaries\Win32\` next to `BatmanAC.exe`.
+2. **DLAA (NVIDIA RTX):** Drop `nvngx_dlss.dll` (310+ / DLSS 4, not bundled due to license) into `Binaries\Win32\`.
+3. **FSR (AMD / Intel / non-RTX NVIDIA):** Drop `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from AMD FidelityFX SDK v2.4.0 into `Binaries\Win32\`. Without `nvngx_dlss.dll` (or on non-RTX cards), the mod falls back to FSR automatically.
+4. **Launcher settings:**
+   - **DirectX 11 Features:** On (DX9 is not supported).
+   - **Anti-Aliasing:** Off when using DLAA/FSR (enabling MSAA disables DLAA/FSR and custom AO).
+   - **Motion Blur:** Off if you want to use the mod's Motion Blur.
+   - **Depth of Field:** Keep **On** in the launcher — turning it off skips the game's color grading. Use the mod's **Depth of Field** slider if you want to turn blur off.
+   - **In-game Brightness:** Leave at 50% and adjust **Game Brightness** in the RenoDX overlay.
 
-## What It Does
+## Features
 
 ### HDR & Color
-- **HDR10 output** on a borderless flip-model swap chain, pulling linear HDR directly from the game's float scene before its SDR clip.
-- **Tone mapping:** **Prism** (default, by Jon, with C-infinity roll-off and BT.2020 clip), **None**, or **Vanilla** (matches the original SDR presentation).
-- **Color-grade bridge:** Smoothly scales HDR highlights through UE3's `[0, 1]` 16³ 3D LUT and restores full HDR range before tone mapping, preserving the original look below white.
-- **Upgraded intermediates:** Upgrades the 256×16 LUT strip, DOF blur targets, and FXAA input target to `RGBA16F`.
-- **HDR effect fixes (outside Vanilla):**
-  - Unclips particle, electric, shockwave, puddle, and lamp glows and caps bloom by max channel so fire/glows keep their hue.
-  - Fixes dim cores in emissive flame sheets (Steel Mill, Clayface, Wonder Tower).
-  - Rebuilds clipped red in 8-bit flipbook fire/explosion textures (burning helicopter, Courthouse, Museum, Church) so cores transition cleanly from orange to warm white instead of lime-green.
+- **True HDR10 output** on a borderless flip-model swap chain, pulling linear HDR straight from the float scene buffer before the game's SDR clip.
+- **Tone mapping:** **Prism** (default, by Jon), **None**, or **Vanilla** (matches original SDR).
+- **Color-grade bridge & 16-bit targets:** Runs HDR highlights cleanly through UE3's 16³ 3D LUT without crushing the vanilla look below white, and upgrades the LUT strip, DoF blur targets, and FXAA input to `RGBA16F`.
+- **Effect fixes (outside Vanilla):** Unclips particle, lamp, puddle, and electric glows; keeps bloom hue intact; fixes dim flame cores (Steel Mill, Clayface, Wonder Tower); and restores clipped orange-to-white fire cores on 8-bit flipbook explosions instead of turning lime-green.
 
-### Native-Resolution DLAA & FSR (via 64-bit Helper)
-Because DLSS and FSR 3.1/4 only ship as 64-bit DLLs while `BatmanAC.exe` is 32-bit, `renodx-batmanac-dlaa-host64.exe` runs the upscaler out-of-process over shared DX11 textures and a GPU fence:
-- **Inputs:** Linear `RGBA16F` pre-tonemap color, 8-phase Halton camera jitter (with `-1` texture LOD bias twins and unjittered post-upscale passes), true 24-bit hardware depth (`R24_UNORM_X8`), and temporally stabilized depth for flicker-free post-upscale DOF.
-- **Engine-driven per-object motion vectors:** Covers skinned characters, CPU cloth/capes, rigid movers and PhysX debris, DX11 tessellated meshes (dual-frame Hull + Domain evaluation), shader-animated foliage/vines/LOD fades, ropes and chains, ocean waves, and depth-writing particles/snow, with lifetimes tied to engine destructors.
-- **Masks & overlays:** Feeds translucent effects into DLSS's bias-current-color mask and AMD-spec FSR Transparency & Composition / reactive masks; holds back falling rain and front-end menu dirt until after the upscaler; writes closest-pane depth/motion on museum wire-mesh display glass so the grid stays straight.
+### DLAA & FSR Anti-Aliasing
+Since `BatmanAC.exe` is 32-bit and DLSS/FSR 3.1+ are 64-bit only, `renodx-batmanac-dlaa-host64.exe` runs the upscaler out-of-process over shared DX11/DX12 textures and a GPU fence:
+- **Inputs:** Pre-tonemap `RGBA16F` color, 8-phase Halton jitter (with `-1` texture LOD bias), 24-bit hardware depth, and temporally stabilized depth for flicker-free DoF.
+- **Per-object motion vectors:** Tracks skinned characters, cloth/capes, rigid movers, PhysX debris, DX11 tessellated meshes, shader-animated foliage/vines, ropes/chains, ocean waves, and depth-writing particles.
+- **Masks & edge cases:** Feeds translucency into DLSS/FSR reactive masks, delays falling rain and menu dirt until after upscaling, and keeps museum glass wire-mesh straight.
 
-### 64-bit PhysX Bridge (NVIDIA)
-With PhysX on High, the game runs PhysXCore's CUDA kernels through the 32-bit CUDA runtime. The bridge records PhysXCore's CUDA work in the add-on and runs it in the 64-bit helper on D3D12 instead, with the kernels' own PTX compiled through NVAPI:
-- **Setting:** **64-bit PhysX Bridge** (PhysX section, Advanced), default `Enabled`. Read at game start: restart the game after changing it.
-- **Shader cache:** `renodx-batmanac-physx-host64.cache` beside `renodx-batmanac-dlaa-host64.exe` lists the kernel shapes already seen; the helper builds them at launch, before PhysX switches over, so play does not stop to compile them. New shapes are appended as they appear. The bundled file covers the Courthouse, the open world, Wonder City and challenge maps.
-- **Fallback:** Without a CUDA device, without NVAPI, or on a driver without D3D12 cubin shaders, the add-on logs the reason in `ReShade.log` and PhysX keeps running as it does without the mod.
+### Post-Processing (Optional)
+- **Ambient Occlusion:** Replaces stock HBAO with **CORTAO** or **GT-VBAO** (requires MSAA off). Temporally filtered when DLAA/FSR is on, or denoised standalone when off.
+- **Bokeh Depth of Field:** Replaces the game's quarter-res blur with a half-res split near/far bokeh DoF that preserves HDR highlights and follows the game's focus limits.
+- **Motion Blur:** Jimenez 2014 reconstruction (`Object Only` or `Camera + Object`) driven by the same per-object motion vectors as DLAA/FSR (requires DLAA/FSR on).
 
-### CPU Performance Fixes
-- Deduplicates UE3's per-frame vertex declarations and holds bound shader states until their vertex shader ends, eliminating `~2.65 ms/frame` of redundant DX11 `CreateInputLayout` rebuilds (active whether DLAA/FSR is on or off).
-- **`_CIfmod` x87 fast path:** particle rotation wraps call msvcr90's `fmod` about 370 000 times a second at the Courthouse; the common case is answered on the x87 registers, bit-identical to msvcr90, and every other input goes to msvcr90 itself.
-- **Particle sort:** the sprite particle sort (`Sort<FParticleOrder>`) uses a stable radix sort above 64 entries, in the engine's order (largest key first); smaller sorts and NaN keys stay on the engine's own sort.
-- **Render thread wakeups:** on the render command ring (`GRenderCommandBuffer`), the render thread polls for about 100 us before it sleeps, and the game thread calls `SetEvent` only when the render thread sleeps. Every other event is unchanged.
-- **Streamed texture uploads:** a write-only `FD3D11Texture2D::Lock` hands out a reused CPU buffer (at most 16 MB kept idle) and `Unlock` uploads it with `UpdateSubresource`, instead of creating a staging texture for every mip.
-- **Garbage collection:** the walk that finds every object still in use (UE3's reachability analysis, about 186 000 objects in the open world) runs on up to six worker threads with memory prefetching. It marks the same objects and clears the same references as the engine's walk.
-- **PhysX object IDs:** PhysX 2.8 searches its whole list of freed IDs for the lowest one at every new object (`IDPool::getNewID` in `PhysXCore.dll`), which takes over 20 ms in a burst of new objects. The search now reads 32 IDs at a time with AVX2 (16 with SSE4.1) and returns the same ID. An unknown `PhysXCore.dll` keeps its own search.
-- **Texture pool size:** a `PoolSize` in `BmEngine.ini` outside 1 to 2000 (4096, for example, overflows the engine's 32-bit byte count) is replaced for the session with half of the GPU's available memory, from 512 to 1536 MiB. The file is not changed.
+### 64-bit GPU PhysX Bridge (NVIDIA)
+Intercepts `PhysXCore.dll`'s 32-bit CUDA calls and executes the original PhysX PTX kernels on D3D12 via NVAPI inside the 64-bit helper, instead of in the game's 32-bit CUDA runtime.
+- Ships with `renodx-batmanac-physx-host64.cache` to pre-build known kernels at startup (Courthouse, open world, Wonder City, challenge maps) and appends new ones automatically.
+- Falls back cleanly to stock PhysX behavior on AMD/Intel or unsupported drivers. Can be toggled under **PhysX (Advanced)** (requires restart).
 
-## Key Settings
+### UE3 & PhysX CPU Optimizations
+- **Input layout caching:** Deduplicates UE3's per-frame `CreateInputLayout` churn (~`2.65 ms/frame` saved even with AA off).
+- **Fast `_CIfmod` & radix particle sort:** Replaces `msvcr90`'s hot `fmod` calls on the x87 path (bit-identical) and swaps `Sort<FParticleOrder>` to a stable radix sort above 64 particles.
+- **Render ring wakeups:** Short 100 us spin-poll on `GRenderCommandBuffer` before sleeping, skipping redundant `SetEvent` kernel calls when the render thread is already awake.
+- **Staging-free texture uploads:** Replaces per-mip DX11 staging textures in `FD3D11Texture2D::Lock` with a reused CPU upload buffer (capped at 16 MB idle) + `UpdateSubresource`.
+- **Multithreaded GC walk:** Runs UE3's `UObject` reachability walk across up to 6 worker threads with prefetching.
+- **AVX2 / SSE4.1 PhysX ID search:** Vectorizes `PhysXCore.dll!IDPool::getNewID`'s `O(N)` free-list scan (32 IDs/step on AVX2, 16 on SSE4.1), eliminating 20–30 ms PhysX actor-burst hitches.
+- **Automatic `PoolSize` overflow guard:** `BatmanAC.exe` shifts `BmEngine.ini`'s `PoolSize` left by 20 bits into a signed 32-bit int, so values like `2048` or `4096` (including texture pack launcher presets) wrap negative or to zero and cause heavy texture-creation stalls. Any value outside `1..2000` is automatically clamped in memory to half of available GPU VRAM (`512–1536 MiB`) without editing your ini file.
+
+## Settings Quick Reference
 
 - **Tone Mapper:** `Prism` (default), `None`, or `Vanilla`.
-- **Peak / Game / UI Brightness:** Peak defaults to your display's peak; Game and UI default to 203 nits.
-- **Gamma Correction:** `2.2` (default) or `Off` (sRGB).
-- **Color Grading:** Exposure (`1.15` default) works with None and Prism; Prism grading sliders (defaults: Highlight Definition `60`, Contrast `53`) adjust highlights, shadows, contrast, and saturation. **Scene Grading**, **Bloom**, and **Depth of Field** scale the game's effects (`50` = vanilla, `0` = off).
-- **Anti-Aliasing:** Off by default. **Upscaling Method** selects `DLAA` (RTX + `nvngx_dlss.dll`) or `FSR` (FSR 4 where supported, FSR 3.1 elsewhere, requires D3D12 FL 12_0).
-  - **DLAA Preset:** `K` (default, steadiest on thin geometry/grates), `L` / `M` (less trailing on fog/beams/flares, more shimmer on thin edges).
-  - **FSR Sharpening / Sharpness:** Built-in RCAS pass (default On, `80`).
-- **Motion Blur** (with Anti-Aliasing on): `Off` (default), `Object Only` (moving objects such as characters, capes and combat, without camera blur), or `Camera + Object`. Jimenez 2014 reconstruction (foreground/background split, directional neighbor dilation) on the anti-aliased HDR image, from the same motion vectors and depth the upscaler gets. **Strength** is the shutter angle (`50` = 180°), **Quality** the taps per pixel (`Low (9)`, `Medium (15)` default, `High (21)`). Requires the launcher's Motion Blur off.
-- **Ambient Occlusion:** `Game Default` (the game's HBAO), `CORTAO` (Circular Occluder Ray-Traced AO) or `GT-VBAO` (ground-truth AO with a visibility bitmask), each replacing HBAO and requiring MSAA off (with MSAA on, the game's HBAO is used). **Quality** picks the depth samples per pixel (`Low`, `Medium` default, `High`: CORTAO 4 / 8 / 16, GT-VBAO 12 / 24 / 48), **Strength** is the power its occlusion is raised to, times 50 (`50` = base occlusion, `100` default = squared, `200` = fourth power, `0` = off). Filtered over time by DLAA/FSR when they are on; without them CORTAO uses its 13-tap filter and GT-VBAO three denoise passes.
-- **Depth of Field** (its own section): **Mode** is `Game Default` (the game's quarter-resolution blur) or `Bokeh` (near and far objects blurred separately at half resolution, at the game's own focus and blur limits, with HDR highlights kept). **Quality** is the samples per blur kernel (`Low` 36, `Medium` 64 default, `High` 100; views with several blur sizes use several kernels). The **Depth of Field** slider under Effects sets the blur size (`50` = a full blur of 1% of the screen height). Works with or without DLAA/FSR; Tone Mapper `Vanilla`, detective mode and the game-over screen keep the game's depth of field.
-- **Upscaler Status:** Displays the active upscaler and DLL version, or explains why anti-aliasing was disabled.
-- **64-bit PhysX Bridge** (PhysX section, Advanced): `Enabled` (default) or `Disabled`; applies at the next game start.
+- **Brightness / Gamma:** Peak matches your display; Game & UI default to `203 nits`; Gamma defaults to `2.2`.
+- **Grading & Effects:** Exposure (`1.15`), Prism sliders (`Highlight Definition 60`, `Contrast 53`), plus `Scene Grading`, `Bloom`, and `Depth of Field` (`50` = vanilla, `0` = off).
+- **Anti-Aliasing:** Off by default. Choose `DLAA` (presets `K` default / `L` / `M`) or `FSR` (RCAS sharpening default On, `80`).
+- **Motion Blur:** `Off` (default), `Object Only`, or `Camera + Object` (`Strength` = shutter angle, `Quality` = Low / Medium / High).
+- **Ambient Occlusion:** `Game Default`, `CORTAO`, or `GT-VBAO` (`Quality` = Low / Medium / High, `Strength` = `100` default).
+- **Depth of Field:** `Game Default` or `Bokeh` (`Quality` = Low 36 / Medium 64 / High 100).
+- **64-bit PhysX Bridge (Advanced):** `Enabled` (default) or `Disabled` (applies on restart).
 
 ## Known Limitations
 
-- **MSAA is not recommended:** Under MSAA, certain lightmapped surfaces extrapolate extreme bright edge pixels that bloom into blobs in HDR. Use DLAA, FSR, or FXAA instead.
-- **Bright lamps behind subtitles & HUD overlays:** Subtitles have no backing box and HUD/map elements are no longer clipped at 1.0 outside Vanilla.
-- **Distant skeletal LOD switches & first-frame movers:** Objects entering view or distant characters switching skeletal LODs have no prior-frame data for newly evaluated bones and fall back cleanly to the mask for 1 frame.
-- **FSR 4 & non-16:9 aspect ratios:** FSR 4 (requires an FSR 4-capable AMD GPU; Windows 10 falls back to FSR 3.1) and ultrawide resolutions like 32:9 are untested.
-- **Steam GOTY build:** Engine hooks verify exact byte patterns at startup; on an incompatible executable, anti-aliasing disables itself cleanly while HDR continues working.
+- **Avoid MSAA:** Lightmapped surfaces can blow out bright edge pixels into HDR bloom blobs under MSAA; use DLAA, FSR, or FXAA instead.
+- **Subtitles & HUD:** Subtitles have no backing box over bright lamps, and HUD/map elements are unclipped outside Vanilla.
+- **First-frame movers & distant LOD swaps:** Newly appearing objects or distant skeletal LOD switches fall back to the motion mask for 1 frame.
+- **Untested configs:** FSR 4 (needs an FSR 4 AMD GPU on Windows 11; Windows 10 uses FSR 3.1) and super-ultrawide ratios (e.g. 32:9).
+- **Steam GOTY only:** Engine hooks check exact byte signatures on startup; unsupported builds automatically disable AA while keeping HDR active.
 
 ## Building
 
-Requires Visual Studio Build Tools (`x86` shell for the add-on, `x64` shell for the helper) and CMake/Ninja:
+Requires Visual Studio Build Tools (`x86` prompt for the add-on, `x64` prompt for the helper) and CMake + Ninja:
 
 - **Add-on (x86):**
   ```bat
   cmake --preset clang-x86
   cmake --build --preset clang-x86-release --target batmanac
   ```
-  Outputs `build32/Release/renodx-batmanac.addon32` (use `clang-x86-debug` for dev tools/debug views).
+  Outputs `build32/Release/renodx-batmanac.addon32` (`clang-x86-debug` enables debug views/logging).
+
 - **64-bit Helper (x64):**
-  Optional FSR SDK v2.4.0 checkout before configuring (`PowerShell`/`cmd`, not Git Bash):
+  Optional FSR SDK v2.4.0 checkout (`PowerShell` or `cmd`, not Git Bash):
   ```bat
   git clone --depth 1 --filter=blob:none --sparse -b v2.4.0 https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git build/downloads/fsr/sdk
   git -C build/downloads/fsr/sdk sparse-checkout set --no-cone /Kits/FidelityFX/api/include/ /Kits/FidelityFX/upscalers/include/ /Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll /Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll /Kits/FidelityFX/docs/license.md
   ```
-  Then configure and build:
+  Then build:
   ```bat
   cmake --preset clang-x64
   cmake --build --preset clang-x64-release --target batmanac_dlaa_host64
   ```
-  Outputs `build/Release/renodx-batmanac-dlaa-host64.exe` and copies the two FSR DLLs beside it.
+  Outputs `build/Release/renodx-batmanac-dlaa-host64.exe` alongside the FSR DLLs.
 
 ## Credits
-- **RenoDX** by ShortFuse and contributors
-- **Prism tone mapper** by Jon
-- **CORTAO** ambient occlusion by Daniel Isheden (Fenris Creations), MIT, https://github.com/theagentd/CORTAO
-- **GT-VBAO**: Intel XeGTAO, MIT, https://github.com/GameTechDev/XeGTAO, with the visibility bitmask of Therrien, Levesque and Gilet, "Screen Space Indirect Lighting with Visibility Bitmask" (2023), https://arxiv.org/abs/2301.11376
-- **DLAA/FSR 64-bit helper architecture** adapted from ATN's Total War: Attila helper
+- **RenoDX** — ShortFuse and contributors
+- **Prism tone mapper** — Jon
+- **CORTAO** — Daniel Isheden (Fenris Creations), MIT (https://github.com/theagentd/CORTAO)
+- **GT-VBAO** — Intel XeGTAO (MIT, https://github.com/GameTechDev/XeGTAO) with visibility bitmask by Therrien, Levesque & Gilet (2023, https://arxiv.org/abs/2301.11376)
+- **64-bit upscaler helper design** — adapted from ATN's Total War: Attila helper
