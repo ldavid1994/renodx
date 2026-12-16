@@ -44,6 +44,8 @@ With PhysX on High, the game runs PhysXCore's CUDA kernels through the 32-bit CU
 - Deduplicates UE3's per-frame vertex declarations and holds bound shader states until their vertex shader ends, eliminating `~2.65 ms/frame` of redundant DX11 `CreateInputLayout` rebuilds (active whether DLAA/FSR is on or off).
 - **`_CIfmod` x87 fast path:** particle rotation wraps call msvcr90's `fmod` about 370 000 times a second at the Courthouse; the common case is answered on the x87 registers, bit-identical to msvcr90, and every other input goes to msvcr90 itself.
 - **Particle sort:** the sprite particle sort (`Sort<FParticleOrder>`) uses a stable radix sort above 64 entries, in the engine's order (largest key first); smaller sorts and NaN keys stay on the engine's own sort.
+- **Render thread wakeups:** on the render command ring (`GRenderCommandBuffer`), the render thread polls for about 100 us before it sleeps, and the game thread calls `SetEvent` only when the render thread sleeps. Every other event is unchanged.
+- **Streamed texture uploads:** a write-only `FD3D11Texture2D::Lock` hands out a reused CPU buffer (at most 16 MB kept idle) and `Unlock` uploads it with `UpdateSubresource`, instead of creating a staging texture for every mip.
 
 ## Key Settings
 

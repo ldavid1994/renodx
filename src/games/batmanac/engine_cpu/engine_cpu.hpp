@@ -5,8 +5,10 @@
 
 #pragma once
 
+#include <d3d11.h>
 #include <Windows.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -14,17 +16,27 @@
 #include <cstring>
 #include <exception>
 #include <format>
+#include <iterator>
 #include <new>
+#include <optional>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <include/reshade.hpp>
 
 #include "../../../utils/detour.hpp"
 #include "../../../utils/platform.hpp"
+#include "../upscaling/engine_offsets.hpp"
 #include "./particle_sort.hpp"
+#include "./render_ring_sync.hpp"
+#include "./texture_upload_pool.hpp"
 
-// Faster paths for engine CPU work: a bit-identical replacement for the fmod import, and the sprite particle sort.
+// Faster paths for engine CPU work: a bit-identical replacement for the fmod import, the sprite particle sort, fewer
+// render thread wakeups, and texture uploads without a staging texture.
 namespace batmanac::engine_cpu {
+
+using batmanac::upscaling::EngineField;
 
 // IAT slot for msvcr90!_CIfmod (4-byte aligned). It is checked against the export before it is swapped.
 constexpr std::uintptr_t FMOD_IMPORT_SLOT_OFFSET = 0xE054DCu;
@@ -37,12 +49,67 @@ constexpr std::array<std::uint8_t, 16> PARTICLE_SORT_BYTES = {
 // Up to this count, use the stock sort, since the setup of the radix passes costs more than it saves.
 constexpr std::int32_t ENGINE_SORT_MAX_COUNT = 64;
 
+// UE3 GRenderCommandBuffer, and FEventWin's Trigger and Wait with their vtable slots.
+constexpr std::uintptr_t RENDER_RING_OFFSET = 0x1256B20u;
+constexpr std::uintptr_t EVENT_TRIGGER_OFFSET = 0xB02E0u;
+constexpr std::uintptr_t EVENT_TRIGGER_SLOT_OFFSET = 0xE3A048u;
+constexpr std::uintptr_t EVENT_WAIT_OFFSET = 0xB0310u;
+constexpr std::uintptr_t EVENT_WAIT_SLOT_OFFSET = 0xE3A054u;
+
+// UE3 FD3D11Texture2D::Lock and Unlock with their first bytes, and the GPixelFormats table.
+constexpr std::uintptr_t TEXTURE_LOCK_OFFSET = 0x78CF90u;
+constexpr std::array<std::uint8_t, 16> TEXTURE_LOCK_BYTES = {
+    0x6A, 0xFF, 0x68, 0x63, 0x31, 0x18, 0x01, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x50, 0x83, 0xEC};
+constexpr std::uintptr_t TEXTURE_UNLOCK_OFFSET = 0x78A2C0u;
+constexpr std::array<std::uint8_t, 16> TEXTURE_UNLOCK_BYTES = {
+    0x6A, 0xFF, 0x68, 0x98, 0x2E, 0x18, 0x01, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x50, 0x83, 0xEC};
+constexpr std::uintptr_t PIXEL_FORMATS_OFFSET = 0x1175120u;
+
+// Fields of FD3D11Texture2D, and the immediate context in FD3D11DynamicRHI.
+constexpr std::size_t TEXTURE_RESOURCE_FIELD = 0x08u;
+constexpr std::size_t TEXTURE_SIZE_X_FIELD = 0x14u;
+constexpr std::size_t TEXTURE_SIZE_Y_FIELD = 0x18u;
+constexpr std::size_t TEXTURE_MIP_COUNT_FIELD = 0x20u;
+constexpr std::size_t TEXTURE_FORMAT_FIELD = 0x24u;
+constexpr std::size_t TEXTURE_RHI_FIELD = 0x2Cu;
+constexpr std::size_t RHI_CONTEXT_FIELD = 0x48u;
+// PF_A8R8G8B8. The engine writes BGRA, and its textures are R8G8B8A8_UNORM.
+constexpr std::uint32_t PIXEL_FORMAT_A8R8G8B8 = 2u;
+
 static void* crt_fmod = nullptr;
 static void** fmod_import_slot = nullptr;
 
 // Sort(entries, count), __cdecl.
 using ParticleSortFunction = void(__cdecl*)(ParticleOrder*, std::int32_t);
 static ParticleSortFunction particle_sort_trampoline = nullptr;
+
+using EventTriggerFunction = void(__thiscall*)(void*);
+static EventTriggerFunction engine_event_trigger = nullptr;
+static void** event_trigger_slot = nullptr;
+using EventWaitFunction = BOOL(__thiscall*)(void*, DWORD);
+static EventWaitFunction engine_event_wait = nullptr;
+static void** event_wait_slot = nullptr;
+static RenderRing* render_ring = nullptr;
+// Set while the render thread sleeps on the ring's event, or is about to.
+static std::atomic<bool> render_thread_sleeping = false;
+
+// Lock(mip, array index, writing, out row pitch) and Unlock(mip, array index).
+using TextureLockFunction = void*(__thiscall*)(void*, std::uint32_t, std::uint32_t, BOOL, std::uint32_t*);
+static TextureLockFunction texture_lock_trampoline = nullptr;
+using TextureUnlockFunction = void(__thiscall*)(void*, std::uint32_t, std::uint32_t);
+static TextureUnlockFunction texture_unlock_trampoline = nullptr;
+static const PixelFormatInfo* pixel_formats = nullptr;
+
+// A mip locked for writing, whose upload waits for the unlock.
+struct LockedMip {
+  ID3D11Texture2D* resource;
+  std::uint32_t subresource;
+  MipLayout layout;
+  UploadBuffer buffer;
+};
+// Only the thread that owns the immediate context locks textures, so these need no lock.
+static std::vector<LockedMip> locked_mips;
+static TextureUploadPool upload_pool;
 
 // Called through the _CIfmod import with y in st0 and x in st1. Pops both and leaves fmod(x, y) in st0.
 // msvcr90 classifies both with fxam. For a positive normal y, a normal x reaches fprem, which returns x when |x| < y,
@@ -115,24 +182,108 @@ static void __cdecl OnParticleSort(ParticleOrder* entries, std::int32_t count) {
   }
 }
 
-// Swaps the IAT slot's pointer from one function to the other. Returns false when the slot held something else or its
-// protection could not be changed.
-[[nodiscard]] static bool SwapFmodImport(void** slot, void* from, void* to) {
+static void* ReadDataWrittenEvent() {
+  // The writer creates the event on its first commit.
+  return std::atomic_ref(render_ring->data_written_event).load(std::memory_order_acquire);
+}
+
+static void __fastcall OnEventTrigger(void* event, void*) {
+  if (event == ReadDataWrittenEvent() && !ReaderNeedsSignal(render_thread_sleeping)) return;
+  engine_event_trigger(event);
+}
+
+static BOOL __fastcall OnEventWait(void* event, void*, DWORD milliseconds) {
+  if (event != ReadDataWrittenEvent() || milliseconds == 0u) return engine_event_wait(event, milliseconds);
+  const bool signaled = WaitForRingData(render_ring, &render_thread_sleeping, [event, milliseconds] {
+    return engine_event_wait(event, milliseconds) != FALSE;
+  });
+  return (signaled ? TRUE : FALSE);
+}
+
+static void* __fastcall OnTextureLock(void* texture, void*, std::uint32_t mip, std::uint32_t array_index, BOOL writing, std::uint32_t* row_pitch) {
+  auto* resource = EngineField<ID3D11Texture2D*>(texture, TEXTURE_RESOURCE_FIELD);
+  const auto mip_count = EngineField<std::uint32_t>(texture, TEXTURE_MIP_COUNT_FIELD);
+  if (writing == FALSE || resource == nullptr || mip >= mip_count) {
+    return texture_lock_trampoline(texture, mip, array_index, writing, row_pitch);
+  }
+  D3D11_TEXTURE2D_DESC desc = {};
+  resource->GetDesc(&desc);
+  const std::optional<MipLayout> layout = ComputeMipLayout(
+      EngineField<std::uint32_t>(texture, TEXTURE_SIZE_X_FIELD), EngineField<std::uint32_t>(texture, TEXTURE_SIZE_Y_FIELD), mip,
+      pixel_formats[EngineField<std::uint32_t>(texture, TEXTURE_FORMAT_FIELD)]);
+  // UpdateSubresource needs a default, single-sample texture.
+  if (desc.Usage != D3D11_USAGE_DEFAULT || desc.SampleDesc.Count > 1u || !layout.has_value()) {
+    return texture_lock_trampoline(texture, mip, array_index, writing, row_pitch);
+  }
+  try {
+    UploadBuffer buffer = upload_pool.Acquire(layout->total_bytes);
+    void* data = buffer.bytes.get();
+    locked_mips.push_back({.resource = resource, .subresource = (array_index * mip_count) + mip, .layout = *layout, .buffer = std::move(buffer)});
+    *row_pitch = layout->row_pitch;
+    return data;
+  } catch (const std::bad_alloc&) {
+    reshade::log::message(reshade::log::level::error,
+                          std::format("batmanac engine cpu: out of memory for a {} byte texture upload; the engine uploads this mip", layout->total_bytes).c_str());
+  }
+  return texture_lock_trampoline(texture, mip, array_index, writing, row_pitch);
+}
+
+static void __fastcall OnTextureUnlock(void* texture, void*, std::uint32_t mip, std::uint32_t array_index) {
+  auto* resource = EngineField<ID3D11Texture2D*>(texture, TEXTURE_RESOURCE_FIELD);
+  const std::uint32_t subresource = (array_index * EngineField<std::uint32_t>(texture, TEXTURE_MIP_COUNT_FIELD)) + mip;
+  // Search from the newest lock. A texture released while locked leaves its entry behind, and a new one can reuse its
+  // address.
+  const auto locked = std::find_if(locked_mips.rbegin(), locked_mips.rend(), [resource, subresource](const LockedMip& candidate) {
+    return candidate.resource == resource && candidate.subresource == subresource;
+  });
+  if (locked == locked_mips.rend()) {
+    texture_unlock_trampoline(texture, mip, array_index);
+    return;
+  }
+  std::byte* data = locked->buffer.bytes.get();
+  if (EngineField<std::uint32_t>(texture, TEXTURE_FORMAT_FIELD) == PIXEL_FORMAT_A8R8G8B8) {
+    SwapRedAndBlue(data, locked->layout);
+  }
+  auto* context = EngineField<ID3D11DeviceContext*>(EngineField<void*>(texture, TEXTURE_RHI_FIELD), RHI_CONTEXT_FIELD);
+  context->UpdateSubresource(resource, subresource, nullptr, data, locked->layout.row_pitch, 0u);
+  upload_pool.Release(std::move(locked->buffer));
+  locked_mips.erase(std::next(locked).base());
+}
+
+// Swaps the pointer in an IAT or vtable slot from one function to the other. Returns false when the slot held
+// something else or its protection could not be changed.
+[[nodiscard]] static bool SwapPointerSlot(void** slot, void* from, void* to, std::string_view name) {
   DWORD old_protection = 0;
   if (VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old_protection) == FALSE) {
-    reshade::log::message(reshade::log::level::error, std::format("batmanac engine cpu: VirtualProtect of the fmod import slot failed ({})", GetLastError()).c_str());
+    reshade::log::message(reshade::log::level::error, std::format("batmanac engine cpu: VirtualProtect of the {} slot failed ({})", name, GetLastError()).c_str());
     return false;
   }
   const bool swapped = (InterlockedCompareExchangePointer(slot, to, from) == from);
   if (VirtualProtect(slot, sizeof(void*), old_protection, &old_protection) == FALSE) {
-    reshade::log::message(reshade::log::level::error, std::format("batmanac engine cpu: restoring the fmod import slot's protection failed ({})", GetLastError()).c_str());
+    reshade::log::message(reshade::log::level::error, std::format("batmanac engine cpu: restoring the {} slot's protection failed ({})", name, GetLastError()).c_str());
   }
   return swapped;
+}
+
+// Puts the engine's function back in a slot. On failure the exe may still call the hook, so the add-on is kept loaded.
+[[nodiscard]] static bool RestorePointerSlot(void** slot, void* hook, void* original, std::string_view name) {
+  if (SwapPointerSlot(slot, hook, original, name)) return true;
+  const bool pinned = renodx::utils::platform::PinModule(hook);
+  reshade::log::message(reshade::log::level::error, std::format("batmanac engine cpu: the {} slot was not restored{}", name,
+                                                                (pinned ? "; the add-on stays loaded" : " and the add-on could not be pinned")).c_str());
+  return false;
 }
 
 // The device that controls the hooks' lifetime. The first D3D11 device claims it, and it is released after that
 // device's teardown.
 static std::atomic<reshade::api::device*> hooked_device = nullptr;
+
+// Signals the ring's event directly, for a render thread that went to sleep without the hooks' flag.
+static void WakeRenderThread() {
+  if (void* event = ReadDataWrittenEvent(); event != nullptr) {
+    engine_event_trigger(event);
+  }
+}
 
 static void OnInitDevice(reshade::api::device* device) {
   if (device->get_api() != reshade::api::device_api::d3d11) return;
@@ -154,7 +305,7 @@ static void OnInitDevice(reshade::api::device* device) {
     reshade::log::message(reshade::log::level::warning, "batmanac engine cpu: the exe's fmod import slot does not hold msvcr90's _CIfmod; fmod keeps its own path");
   } else {
     crt_fmod = crt_fmod_export;
-    if (SwapFmodImport(import_slot, crt_fmod_export, reinterpret_cast<void*>(&FmodFastPath))) {
+    if (SwapPointerSlot(import_slot, crt_fmod_export, reinterpret_cast<void*>(&FmodFastPath), "fmod import")) {
       fmod_import_slot = import_slot;
       reshade::log::message(reshade::log::level::info,
                             std::format("batmanac engine cpu: fmod fast path in import slot 0x{:08X}", reinterpret_cast<std::uintptr_t>(import_slot)).c_str());
@@ -185,18 +336,72 @@ static void OnInitDevice(reshade::api::device* device) {
                             std::format("batmanac engine cpu: particle radix sort at 0x{:08X}", reinterpret_cast<std::uintptr_t>(particle_sort)).c_str());
     }
   }
+
+  if (RENDER_RING_OFFSET + sizeof(RenderRing) > image_size) {
+    reshade::log::message(reshade::log::level::warning,
+                          std::format("batmanac engine cpu: the exe image (0x{:X} bytes) ends before the render ring at offset 0x{:X}; the render thread keeps the engine's wakeups", image_size,
+                                      RENDER_RING_OFFSET).c_str());
+  } else {
+    render_ring = reinterpret_cast<RenderRing*>(image + RENDER_RING_OFFSET);
+    engine_event_wait = reinterpret_cast<EventWaitFunction>(image + EVENT_WAIT_OFFSET);
+    engine_event_trigger = reinterpret_cast<EventTriggerFunction>(image + EVENT_TRIGGER_OFFSET);
+    auto** wait_slot = reinterpret_cast<void**>(image + EVENT_WAIT_SLOT_OFFSET);
+    auto** trigger_slot = reinterpret_cast<void**>(image + EVENT_TRIGGER_SLOT_OFFSET);
+    // Hook the wait first: the trigger hook only signals a wait that announces itself.
+    if (SwapPointerSlot(wait_slot, reinterpret_cast<void*>(engine_event_wait), reinterpret_cast<void*>(&OnEventWait), "event wait")) {
+      event_wait_slot = wait_slot;
+      if (SwapPointerSlot(trigger_slot, reinterpret_cast<void*>(engine_event_trigger), reinterpret_cast<void*>(&OnEventTrigger), "event trigger")) {
+        event_trigger_slot = trigger_slot;
+        WakeRenderThread();
+        reshade::log::message(reshade::log::level::info,
+                              std::format("batmanac engine cpu: render ring wakeups in event slots 0x{:08X} and 0x{:08X}", reinterpret_cast<std::uintptr_t>(trigger_slot),
+                                          reinterpret_cast<std::uintptr_t>(wait_slot)).c_str());
+      } else {
+        reshade::log::message(reshade::log::level::warning, "batmanac engine cpu: event trigger slot not swapped; the render thread polls the ring but keeps every signal");
+      }
+    } else {
+      reshade::log::message(reshade::log::level::warning, "batmanac engine cpu: event wait slot not swapped; the render thread keeps the engine's wakeups");
+    }
+  }
+
+  std::byte* texture_lock = image + TEXTURE_LOCK_OFFSET;
+  std::byte* texture_unlock = image + TEXTURE_UNLOCK_OFFSET;
+  if (PIXEL_FORMATS_OFFSET + sizeof(PixelFormatInfo) > image_size) {
+    reshade::log::message(reshade::log::level::warning,
+                          std::format("batmanac engine cpu: the exe image (0x{:X} bytes) ends before the pixel formats at offset 0x{:X}; texture uploads keep the engine's path", image_size,
+                                      PIXEL_FORMATS_OFFSET).c_str());
+  } else if (std::memcmp(texture_lock, TEXTURE_LOCK_BYTES.data(), TEXTURE_LOCK_BYTES.size()) != 0
+             || std::memcmp(texture_unlock, TEXTURE_UNLOCK_BYTES.data(), TEXTURE_UNLOCK_BYTES.size()) != 0) {
+    reshade::log::message(reshade::log::level::warning, "batmanac engine cpu: the texture lock or unlock differs from the expected bytes; texture uploads keep the engine's path");
+  } else {
+    pixel_formats = reinterpret_cast<const PixelFormatInfo*>(image + PIXEL_FORMATS_OFFSET);
+    texture_lock_trampoline = reinterpret_cast<TextureLockFunction>(texture_lock);
+    texture_unlock_trampoline = reinterpret_cast<TextureUnlockFunction>(texture_unlock);
+    bool installed = false;
+    try {
+      renodx::utils::detour::Install(std::array{
+          renodx::utils::detour::Function(reinterpret_cast<void**>(&texture_lock_trampoline), &OnTextureLock),
+          renodx::utils::detour::Function(reinterpret_cast<void**>(&texture_unlock_trampoline), &OnTextureUnlock),
+      });
+      installed = true;
+    } catch (const std::exception& error) {
+      texture_lock_trampoline = nullptr;
+      texture_unlock_trampoline = nullptr;
+      reshade::log::message(reshade::log::level::warning, std::format("batmanac engine cpu: cannot hook the texture lock ({}); texture uploads keep the engine's path", error.what()).c_str());
+    }
+    if (installed) {
+      reshade::log::message(reshade::log::level::info,
+                            std::format("batmanac engine cpu: texture uploads without staging textures at 0x{:08X}", reinterpret_cast<std::uintptr_t>(texture_lock)).c_str());
+    }
+  }
 }
 
 static void OnDestroyDevice(reshade::api::device* device) {
   if (hooked_device.load() != device) return;
   if (fmod_import_slot != nullptr) {
-    if (!SwapFmodImport(fmod_import_slot, reinterpret_cast<void*>(&FmodFastPath), crt_fmod)) {
-      // The exe may still call the fast path, so prevent the add-on from being unloaded.
-      const bool pinned = renodx::utils::platform::PinModule(reinterpret_cast<const void*>(&FmodFastPath));
-      reshade::log::message(reshade::log::level::error, (pinned ? "batmanac engine cpu: the fmod import slot was not restored; the add-on stays loaded"
-                                                                 : "batmanac engine cpu: the fmod import slot was not restored and the add-on could not be pinned"));
+    if (RestorePointerSlot(fmod_import_slot, reinterpret_cast<void*>(&FmodFastPath), crt_fmod, "fmod import")) {
+      fmod_import_slot = nullptr;
     }
-    fmod_import_slot = nullptr;
   }
   if (particle_sort_trampoline != nullptr) {
     try {
@@ -206,6 +411,35 @@ static void OnDestroyDevice(reshade::api::device* device) {
       // The exe may still jump to the detour, so prevent the add-on from being unloaded.
       const bool pinned = renodx::utils::platform::PinModule(reinterpret_cast<const void*>(&OnParticleSort));
       reshade::log::message(reshade::log::level::error, std::format("batmanac engine cpu: cannot unhook the particle sort ({}){}", error.what(),
+                                                                    (pinned ? "; the add-on stays loaded" : "; the add-on could not be pinned")).c_str());
+    }
+  }
+  if (event_trigger_slot != nullptr
+      && RestorePointerSlot(event_trigger_slot, reinterpret_cast<void*>(&OnEventTrigger), reinterpret_cast<void*>(engine_event_trigger), "event trigger")) {
+    event_trigger_slot = nullptr;
+  }
+  // While the trigger hook remains, it needs the wait hook to announce each sleep.
+  if (event_wait_slot != nullptr && event_trigger_slot == nullptr) {
+    if (RestorePointerSlot(event_wait_slot, reinterpret_cast<void*>(&OnEventWait), reinterpret_cast<void*>(engine_event_wait), "event wait")) {
+      event_wait_slot = nullptr;
+    }
+    render_thread_sleeping.store(false);
+    WakeRenderThread();
+  }
+  if (texture_lock_trampoline != nullptr) {
+    try {
+      renodx::utils::detour::Uninstall(std::array{
+          renodx::utils::detour::Function(reinterpret_cast<void**>(&texture_lock_trampoline), &OnTextureLock),
+          renodx::utils::detour::Function(reinterpret_cast<void**>(&texture_unlock_trampoline), &OnTextureUnlock),
+      });
+      texture_lock_trampoline = nullptr;
+      texture_unlock_trampoline = nullptr;
+      locked_mips.clear();
+      upload_pool.Clear();
+    } catch (const std::exception& error) {
+      // The exe may still jump to the detours, so prevent the add-on from being unloaded.
+      const bool pinned = renodx::utils::platform::PinModule(reinterpret_cast<const void*>(&OnTextureLock));
+      reshade::log::message(reshade::log::level::error, std::format("batmanac engine cpu: cannot unhook the texture lock ({}){}", error.what(),
                                                                     (pinned ? "; the add-on stays loaded" : "; the add-on could not be pinned")).c_str());
     }
   }
