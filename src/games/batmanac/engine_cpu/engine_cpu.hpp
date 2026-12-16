@@ -6,13 +6,16 @@
 #pragma once
 
 #include <d3d11.h>
+#include <dxgi1_4.h>
 #include <Windows.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <format>
@@ -36,11 +39,12 @@
 #include "./particle_sort.hpp"
 #include "./physx_id_pool.hpp"
 #include "./render_ring_sync.hpp"
+#include "./texture_pool_size.hpp"
 #include "./texture_upload_pool.hpp"
 
 // Faster paths for engine CPU work: a bit-identical replacement for the fmod import, the sprite particle sort, fewer
 // render thread wakeups, texture uploads without a staging texture, the garbage collection walk on several threads, and
-// a vector search for free PhysX object IDs.
+// a vector search for free PhysX object IDs. Also keeps the texture pool size from overflowing.
 namespace batmanac::engine_cpu {
 
 using batmanac::upscaling::EngineField;
@@ -144,6 +148,21 @@ using PhysxGetNewIdFunction = std::uint32_t(__stdcall*)(PhysxIdPool*);
 static PhysxGetNewIdFunction physx_get_new_id_trampoline = nullptr;
 static HMODULE hooked_physx_module = nullptr;
 static FindLowestIdFunction find_lowest_physx_id = nullptr;
+
+// FConfigCacheIni::GetInt(section, key, value, file) with its first bytes. Returns nonzero when the file has the key.
+// The D3D11 RHI's constructor and then the streaming manager's constructor each call it once for the texture pool size,
+// on the game thread.
+using ConfigGetIntFunction = int(__thiscall*)(void* config, const wchar_t* section, const wchar_t* key, std::int32_t* value, const wchar_t* file);
+constexpr std::uintptr_t CONFIG_GET_INT_OFFSET = 0x11C40u;
+constexpr std::array<std::uint8_t, 16> CONFIG_GET_INT_BYTES = {
+    0x6A, 0xFF, 0x68, 0xE8, 0x38, 0x19, 0x01, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x50, 0x83, 0xEC};
+constexpr std::array<std::uintptr_t, 2> POOL_SIZE_CALL_OFFSETS = {0x78FB21u, 0x267CB8u};
+static ConfigGetIntFunction config_get_int = nullptr;
+// The distance fields of the redirected calls, in the order the game runs them. Null when not redirected.
+static std::array<std::byte*, POOL_SIZE_CALL_OFFSETS.size()> pool_size_calls = {};
+static std::atomic<std::size_t> pool_size_reads = 0u;
+// Local memory of the GPU that the game renders with. 0 when unknown.
+static std::uint64_t local_vram_mib = 0u;
 
 // Called through the _CIfmod import with y in st0 and x in st1. Pops both and leaves fmod(x, y) in st0.
 // msvcr90 classifies both with fxam. For a positive normal y, a normal x reaches fprem, which returns x when |x| < y,
@@ -310,6 +329,23 @@ static void __fastcall OnGcWalk(void* task, void*, EngineArray<GcObject*>* objec
   });
 }
 
+// Runs in place of the two GetInt calls for the texture pool size. A __fastcall function with an unused second
+// parameter receives the same registers and stack as a __thiscall one.
+static int __fastcall OnReadTexturePoolSize(void* config, void*, const wchar_t* section, const wchar_t* key, std::int32_t* value, const wchar_t* file) {
+  const std::size_t earlier_reads = pool_size_reads.fetch_add(1u);
+  const int found = config_get_int(config, section, key, value, file);
+  if (const std::int32_t configured = *value; found != 0 && ClampTexturePoolSize(configured, local_vram_mib) != configured) {
+    *value = ClampTexturePoolSize(configured, local_vram_mib);
+    if (earlier_reads == 0u) {
+      // Format on the stack, because an exception must not reach the engine.
+      std::array<char, 256> line = {};
+      std::snprintf(line.data(), line.size(), "batmanac engine cpu: PoolSize=%d in BmEngine.ini does not fit the engine's texture pool (1 to %d MiB); GPU memory: %llu MiB (0 = unknown); using %d", configured, MAX_TEXTURE_POOL_MIB, local_vram_mib, *value);
+      reshade::log::message(reshade::log::level::warning, line.data());
+    }
+  }
+  return found;
+}
+
 static std::uint32_t __stdcall OnPhysxGetNewId(PhysxIdPool* pool) {
   return TakeId(pool, find_lowest_physx_id);
 }
@@ -338,6 +374,87 @@ static std::uint32_t __stdcall OnPhysxGetNewId(PhysxIdPool* pool) {
   return false;
 }
 
+// Points a call's distance field at a function. Returns false when the page's protection cannot be changed.
+[[nodiscard]] static bool RedirectCall(std::byte* distance, const void* target) {
+  DWORD protection = 0;
+  if (VirtualProtect(distance, sizeof(std::int32_t), PAGE_EXECUTE_READWRITE, &protection) == FALSE) {
+    reshade::log::message(reshade::log::level::error, std::format("batmanac engine cpu: cannot change the call for PoolSize at 0x{:08X} (error {})", reinterpret_cast<std::uintptr_t>(distance) - 1u, GetLastError()).c_str());
+    return false;
+  }
+  const auto relative = static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(target) - reinterpret_cast<std::uintptr_t>(distance) - sizeof(std::int32_t));
+  std::memcpy(distance, &relative, sizeof(relative));
+  if (VirtualProtect(distance, sizeof(std::int32_t), protection, &protection) == FALSE) {
+    reshade::log::message(reshade::log::level::error, std::format("batmanac engine cpu: restoring the protection of the call for PoolSize failed (error {})", GetLastError()).c_str());
+  }
+  FlushInstructionCache(GetCurrentProcess(), distance, sizeof(std::int32_t));
+  return true;
+}
+
+static void RestorePoolSizeCalls() {
+  for (std::byte*& distance : pool_size_calls) {
+    // The add-on stays loaded, so a call that cannot be restored keeps working.
+    if (distance != nullptr && RedirectCall(distance, reinterpret_cast<const void*>(config_get_int))) {
+      distance = nullptr;
+    }
+  }
+}
+
+// Redirects the two calls that read the texture pool size. Does nothing once the game has made one of them.
+// The game creates a test device on each adapter in order and renders with the first one, so only the first device's
+// memory counts.
+static void HookTexturePoolSize(std::byte* image, std::size_t image_size, ID3D11Device* device) {
+  if (pool_size_reads.load() != 0u || pool_size_calls.front() != nullptr) return;
+  std::byte* const get_int = image + CONFIG_GET_INT_OFFSET;
+  const bool known = std::ranges::max(POOL_SIZE_CALL_OFFSETS) + 1u + sizeof(std::int32_t) <= image_size
+                     && std::memcmp(get_int, CONFIG_GET_INT_BYTES.data(), CONFIG_GET_INT_BYTES.size()) == 0
+                     && std::ranges::all_of(POOL_SIZE_CALL_OFFSETS, [&](std::uintptr_t call_offset) {
+                          const std::byte* const call = image + call_offset;
+                          return *call == std::byte{0xE8} && call + 1 + sizeof(std::int32_t) + EngineField<std::int32_t>(call, 1u) == get_int;
+                        });
+  if (!known) {
+    reshade::log::message(reshade::log::level::warning, "batmanac engine cpu: the config read of PoolSize differs from the expected bytes; PoolSize is not checked");
+    return;
+  }
+  // Both reads come after the game's first device, which it releases at once. The add-on must stay loaded until then.
+  if (!renodx::utils::platform::PinModule(reinterpret_cast<const void*>(&OnReadTexturePoolSize))) {
+    const DWORD error = GetLastError();
+    reshade::log::message(reshade::log::level::warning, std::format("batmanac engine cpu: cannot keep the add-on loaded (error {}); PoolSize is not checked", error).c_str());
+    return;
+  }
+  local_vram_mib = 0u;
+  Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device;
+  Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+  if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgi_device))) && SUCCEEDED(dxgi_device->GetAdapter(&adapter))) {
+    Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter3;
+    DXGI_QUERY_VIDEO_MEMORY_INFO memory_info = {};
+    DXGI_ADAPTER_DESC adapter_desc = {};
+    if (SUCCEEDED(adapter.As(&adapter3)) && SUCCEEDED(adapter3->QueryVideoMemoryInfo(0u, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory_info))) {
+      local_vram_mib = memory_info.Budget >> 20u;
+    }
+    if (local_vram_mib == 0u && SUCCEEDED(adapter->GetDesc(&adapter_desc))) {
+      // A 32-bit size, so it is too small for GPUs with 4 GiB or more.
+      local_vram_mib = adapter_desc.DedicatedVideoMemory >> 20u;
+    }
+  }
+  config_get_int = reinterpret_cast<ConfigGetIntFunction>(get_int);
+  for (std::size_t call = 0u; call < POOL_SIZE_CALL_OFFSETS.size(); ++call) {
+    std::byte* const distance = image + POOL_SIZE_CALL_OFFSETS[call] + 1;
+    if (!RedirectCall(distance, reinterpret_cast<const void*>(&OnReadTexturePoolSize))) {
+      // With only one read clamped, the two constructors would use different sizes.
+      RestorePoolSizeCalls();
+      return;
+    }
+    pool_size_calls[call] = distance;
+  }
+}
+
+// Restores the calls at a device's teardown, once the game has made them all.
+static void UnhookTexturePoolSize() {
+  if (pool_size_reads.load() >= POOL_SIZE_CALL_OFFSETS.size()) {
+    RestorePoolSizeCalls();
+  }
+}
+
 // The device that controls the hooks' lifetime. The first D3D11 device claims it, and it is released after that
 // device's teardown.
 static std::atomic<reshade::api::device*> hooked_device = nullptr;
@@ -357,6 +474,8 @@ static void OnInitDevice(reshade::api::device* device) {
   const auto* dos_header = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
   const auto* nt_headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos_header->e_lfanew);
   const DWORD image_size = nt_headers->OptionalHeader.SizeOfImage;
+
+  HookTexturePoolSize(image, image_size, reinterpret_cast<ID3D11Device*>(device->get_native()));
 
   HMODULE crt = GetModuleHandleW(L"msvcr90.dll");
   void* crt_fmod_export = (crt != nullptr ? reinterpret_cast<void*>(GetProcAddress(crt, "_CIfmod")) : nullptr);
@@ -520,6 +639,7 @@ static void OnInitDevice(reshade::api::device* device) {
 
 static void OnDestroyDevice(reshade::api::device* device) {
   if (hooked_device.load() != device) return;
+  UnhookTexturePoolSize();
   if (fmod_import_slot != nullptr) {
     if (RestorePointerSlot(fmod_import_slot, reinterpret_cast<void*>(&FmodFastPath), crt_fmod, "fmod import")) {
       fmod_import_slot = nullptr;

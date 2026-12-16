@@ -548,18 +548,14 @@ static void ClearRecordedDraws(bool release_uploads) {
   particle_recorder.draws.clear();
 }
 
-// Handles a draw of the player render before the upscaler pass, as classified by the engine functions around it.
+// Handles an effect draw of the player render before the upscaler pass: a held-back one, or a masked one that keeps its
+// place and is also drawn into the effect color.
 // Returns true when the draw was recorded, so the original is skipped.
 // - A held-back draw is recorded and replayed when the upscaler next runs: over its output, into the scene after a
 //   failed upscale, or before the upscale at group 1's effect call.
 // - An effect that renders to the engine scene color surface is drawn again into the effect color.
-// - In the later groups, any draw whose material pixel constants follow engine time counts as an effect.
-[[nodiscard]] static bool RecordParticleDraw(ID3D11DeviceContext* context, const DrawArguments& draw, std::uint32_t vertex_shader_hash, std::uint32_t pixel_shader_hash, EffectDraw effect_draw,
-                                             bool in_later_group, bool time_driven) {
-  const bool held_back = (effect_draw == EffectDraw::HELD_BACK_WORLD || effect_draw == EffectDraw::HELD_BACK_SCREEN);
-  const bool masked = !held_back && (in_later_group ? time_driven : effect_draw == EffectDraw::MASKED);
-  if (!held_back && !masked) return CountSkip(Skip::PARTICLE_OUTSIDE_EFFECTS, pixel_shader_hash);
-
+[[nodiscard]] __declspec(noinline) static bool RecordParticleDraw(ID3D11DeviceContext* context, const DrawArguments& draw, std::uint32_t vertex_shader_hash, std::uint32_t pixel_shader_hash, EffectDraw effect_draw,
+                                                                  bool masked) {
   RecordedDraw recorded = {};
   recorded.pixel_shader_hash = pixel_shader_hash;
   context->OMGetBlendState(&recorded.blend_state, recorded.blend_factor.data(), &recorded.sample_mask);

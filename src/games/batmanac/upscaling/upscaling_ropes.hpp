@@ -834,7 +834,7 @@ __declspec(naked) static void __cdecl RopeSegmentLength(const float*, const floa
 
 // Matches a player-view rope draw's build against the one last render drew: cached, rebuilt, or the miss that keeps its
 // mask. For a rebuilt draw, returns that build's vertices at last frame's positions. Returns null when there are none.
-[[nodiscard]] static const std::vector<std::byte>* RebuiltRopeVertices(MarkedDraw* marked) {
+[[nodiscard]] __declspec(noinline) static const std::vector<std::byte>* RebuiltRopeVertices(MarkedDraw* marked) {
   const auto builds = resolve_state.rope_builds.find(rope_draw_call.proxy);
   assert(builds != resolve_state.rope_builds.end() && "a rope draw call keeps its proxy's builds until it returns");
   auto& [proxy, rope_builds] = *builds;

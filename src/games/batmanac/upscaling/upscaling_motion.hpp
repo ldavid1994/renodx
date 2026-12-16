@@ -44,6 +44,7 @@
 #include "./host_link.hpp"
 #include "./upscaling_lifetimes.hpp"
 #include "./upscaling_mesh_draws.hpp"
+#include "./upscaling_mesh_draw_traits.hpp"
 #include "./upscaling_skinned.hpp"
 #include "./upscaling_materials.hpp"
 #include "./upscaling_particles.hpp"
@@ -885,26 +886,32 @@ struct RecordedMotion {
   return recorded;
 }
 
-// Issues a moving draw (skinned, CPU-animated, or a moved or shader-animated static mesh) and streams out its positions
-// for its motion or mask. Returns true when it issued the draw, so the original is skipped.
-// animated_without_tessellation is ShaderAnimatedDraw's answer for the draw without tessellation, when already known.
-[[nodiscard]] static bool MarkCharacter(reshade::api::command_list* cmd_list, const DrawArguments& draw, std::uint32_t vertex_shader, const DrawnStreams& drawn_streams,
-                                        const std::optional<AnimatedAnswer>& animated_without_tessellation, renodx::utils::state::CommandListStateCache* state_cache) {
-  MarkedDraw marked = {.vertex_shader = vertex_shader};
-  // Only the engine mesh draw identifies the mesh of a draw. A mesh element draw whose material setup did not reach its
-  // DrawMesh gets no motion.
-  if (mesh_bracket.mesh == 0u) return CountSkip(Skip::OUTSIDE_MESH_DRAW, marked.vertex_shader);
-  if (!InReplayedPass()) return CountSkip(Skip::OTHER_PASS, marked.vertex_shader);
+// Issues a moving draw and streams out its positions for its motion or mask. Returns true when it issued the draw, so
+// the original is skipped. shader is null only for a mesh particle, whose transform is recorded first.
+// Its rare paths (tessellation, particle replays, shader creation, the mask) run in lambdas that are never inlined, which
+// keeps them out of the instructions that every moving draw runs.
+[[nodiscard]] __declspec(noinline) static bool MarkMovingDraw(reshade::api::command_list* cmd_list, const DrawArguments& draw, std::uint32_t vertex_shader, const DrawnStreams& drawn_streams,
+                                                              const MeshDrawTraits& traits, const MotionVertexShader* shader, const ProxyTransform* moved_transform,
+                                                              renodx::utils::state::CommandListStateCache* state_cache) {
+  MarkedDraw marked = {
+      .vertex_shader = vertex_shader,
+      .tessellated = traits.tessellated,
+      .particle_sprites = traits.particle_sprites,
+      .mesh_particle = traits.mesh_particle,
+      .instanced_emitter = traits.instanced_emitter,
+      .reads_object_transform = traits.reads_object_transform,
+      .shader_animated = traits.shader_animated,
+      .cpu_built = traits.cpu_built,
+      .moved_transform = moved_transform,
+      .apex_chunks = traits.apex_chunks,
+  };
+  marked.skinned = traits.skinned_factory;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   const std::bitset<CAPTURED_VERTEX_BUFFER_SLOTS>& read_streams = drawn_streams.read_streams;
-  const bool known_layout = drawn_streams.known_layout;
   const std::array<StreamWrite, CAPTURED_VERTEX_BUFFER_SLOTS>& stream_writes = drawn_streams.stream_writes;
   const StreamWrite& index_write = drawn_streams.index_write;
-  if (!mesh_bracket.back_face.has_value()) return CountSkip(Skip::MESH_WITHOUT_SETUP, marked.vertex_shader);
-  if (!SetUpForDrawnMesh(next_scene_info.mesh)) return CountSkip(Skip::MESH_WITHOUT_SETUP, marked.vertex_shader);
   // Identify a mesh particle by its emitter's slot and the particle in it, taken from the slot's last PreSpawn. Without
   // the emitter's spawn serials, the draw takes the mask.
-  marked.mesh_particle = SetUpForDrawnMesh(next_mesh_transform.mesh) && next_mesh_transform.mesh_particle;
   marked.particle_setup = marked.mesh_particle && next_mesh_transform.particle_emitter_template != 0u;
   if (marked.particle_setup) {
     marked.particle_slot = FNV1A_OFFSET_BASIS;
@@ -929,13 +936,11 @@ struct RecordedMotion {
       drawn[resolve_state.player_render & 1u] = {.frame = resolve_state.player_render, .spawn = next_mesh_transform.particle_spawn, .uploaded = next_mesh_transform.uploaded};
     }
   }
-  marked.skinned = std::ranges::find(SKINNED_VERTEX_FACTORY_TYPE_OFFSETS, mesh_bracket.vertex_factory_type) != SKINNED_VERTEX_FACTORY_TYPE_OFFSETS.end();
+  if (shader == nullptr) return CountSkip(Skip::NOT_MOTION_SHADER, marked.vertex_shader);
   // A sprite, beam, trail or lens flare draw that writes depth takes the mask directly and skips the shader-animated
   // and static mesh paths. The translucency effect mask covers translucent draws.
-  // The exception is sprite fill quads with identified particles (below), which stream out their positions and replay
-  // last render's quads.
-  marked.particle_sprites = std::ranges::find(PARTICLE_SPRITE_VERTEX_FACTORY_TYPE_OFFSETS, mesh_bracket.vertex_factory_type)
-                            != PARTICLE_SPRITE_VERTEX_FACTORY_TYPE_OFFSETS.end();
+  // The exception is sprite fill quads with identified particles, which stream out their positions and replay last
+  // render's quads.
   // Identify the particles of a sprite fill's quads. The fill on this thread wrote the element's emitter data into the
   // vertices passed to the draw from CPU data, one quad per slot it recorded.
   // The data's record (from its GetDynamicData) gives each quad's particle: the emitter instance and the spawn serial
@@ -954,45 +959,20 @@ struct RecordedMotion {
     }
   }
   marked.sprite_quads = marked.sprite_instance != 0u;
-  marked.instanced_emitter = rendering_mesh_emitter.path == MeshEmitterPath::INSTANCED || rendering_mesh_emitter.path == MeshEmitterPath::INSTANCED_CPU;
   marked.hull_shader_hash = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::hull_shader, state_cache);
   marked.domain_shader_hash = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::domain_shader, state_cache);
-  marked.tessellated = marked.hull_shader_hash != 0u;
-  bool stream_out_pending = false;
-  {
-    // Only the render thread changes a stored shader, so reading one needs no lock.
-    const MotionVertexShader* const shader =
-        resolve_state.vertex_shader_lookups.Find(marked.vertex_shader, &motion_shaders.vertex_shaders, &motion_shaders.mutex, motion_shaders.inserts);
-    if (shader == nullptr) return CountSkip(Skip::NOT_MOTION_SHADER, marked.vertex_shader);
-    marked.reads_object_transform = shader->reads_object_transform;
-    marked.vertex_constant_slots = shader->constant_slots;
-    marked.declared_rows[0] = shader->constant_rows;
-    marked.stream_out_shader = shader->stream_out_shader;
-    // A shader that feeds tessellation streams out nothing and keeps its bytecode for velocity copies.
-    stream_out_pending = !shader->code.empty() && shader->position_register != UINT32_MAX;
-    marked.position_register = shader->position_register;
-    if (const MotionDomainShader* const domain_shader =
-            resolve_state.domain_shader_lookups.Find(marked.domain_shader_hash, &motion_shaders.domain_shaders, &motion_shaders.mutex, motion_shaders.inserts);
-        domain_shader != nullptr) {
-      marked.domain_position_register = domain_shader->position_register;
-      marked.declared_rows[2] = domain_shader->constant_rows;
-    }
+  marked.vertex_constant_slots = shader->constant_slots;
+  marked.declared_rows[0] = shader->constant_rows;
+  marked.stream_out_shader = shader->stream_out_shader;
+  // A shader that feeds tessellation streams out nothing and keeps its bytecode for velocity copies.
+  const bool stream_out_pending = !shader->code.empty() && shader->position_register != UINT32_MAX;
+  marked.position_register = shader->position_register;
+  if (const MotionDomainShader* const domain_shader =
+          resolve_state.domain_shader_lookups.Find(marked.domain_shader_hash, &motion_shaders.domain_shaders, &motion_shaders.mutex, motion_shaders.inserts);
+      domain_shader != nullptr) {
+    marked.domain_position_register = domain_shader->position_register;
+    marked.declared_rows[2] = domain_shader->constant_rows;
   }
-  // Whether the engine animates the draw's vertices in its shaders. Sprite, beam, trail and lens flare draws do not
-  // take this path. Their depth-writing sprite quads replay last render's quads, and the others take the mask.
-  if (!marked.particle_sprites) {
-    // A function that changes materials may have started or returned since the answer. Ask again then.
-    if (!marked.tessellated && animated_without_tessellation.has_value()
-        && animated_without_tessellation->material_changes == material_writers.changes.load(std::memory_order_acquire)) {
-      marked.shader_animated = animated_without_tessellation->animated;
-    } else {
-      marked.shader_animated = ShaderAnimatedDraw(mesh_bracket.material, next_scene_info.scene_info, (SetUpForDrawnMesh(next_scene_info.mesh) ? next_scene_info.mesh : 0u),
-                                                  mesh_bracket.static_element, mesh_bracket.pass, marked.tessellated);
-    }
-  }
-  // Transform update or re-attach of the draw's primitive since the last player render, if any.
-  const auto moved = resolve_state.proxy_transforms.find(SetUpForDrawnMesh(next_scene_info.mesh) ? next_scene_info.scene_info : 0u);
-  marked.moved_transform = (moved == resolve_state.proxy_transforms.end() ? nullptr : &moved->second);
   // A scene info added by a re-attach since the last player render may reuse the address of another primitive drawn
   // last frame. Its draws use no history stored under that address, and take the mask when the replay from its record
   // fails.
@@ -1000,10 +980,6 @@ struct RecordedMotion {
   // A re-attached component that was removed before the last player render was not visible last frame. Its draws take
   // the mask without a replay.
   marked.shown_nowhere_last_frame = (marked.moved_transform != nullptr && !marked.moved_transform->before.has_value());
-  // An APEX scene proxy's draw uses its cached last frame. Without one it takes the mask, with no rebuild.
-  marked.apex_chunks = SetUpForDrawnMesh(next_scene_info.mesh) && next_scene_info.scene_info != 0u
-                       && EngineField<std::uintptr_t>(EngineField<const void*>(reinterpret_cast<const void*>(next_scene_info.scene_info), SCENE_INFO_PROXY_FIELD), VTABLE_FIELD)
-                              == apex_scene_proxy_vtable;
   // Whether this draws the mesh element of the rope proxy whose player-view draw call is running on this thread.
   marked.player_view_rope_draw = rope_draw_call.player_view && SetUpForDrawnMesh(next_scene_info.mesh) && next_scene_info.scene_info != 0u
                                  && EngineField<std::uintptr_t>(reinterpret_cast<const void*>(next_scene_info.scene_info), SCENE_INFO_PROXY_FIELD) == rope_draw_call.proxy;
@@ -1026,16 +1002,6 @@ struct RecordedMotion {
       }
       return depth_state_desc.DepthEnable != FALSE && depth_state_desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO;
     };
-    // Whether the mesh is built on the CPU. Either the engine wrote one of its vertex buffers or its index buffer after
-    // the previous player render, or it draws from CPU data.
-    // CPU data means the ring buffers filled by the draw call, a sprite, beam, trail or flare factory's vertices, or an
-    // instanced mesh emitter's CPU-filled instance stream. A buffer not written since the previous player render still
-    // holds what last frame drew.
-    marked.cpu_built = marked.particle_sprites || marked.instanced_emitter || cpu_data_draw.indices != nullptr || index_write.written;
-    // Write states of the draw's bound streams, as recorded by DispatchDraw. An empty slot has none.
-    for (UINT slot = 0u; slot < CAPTURED_VERTEX_BUFFER_SLOTS; ++slot) {
-      marked.cpu_built = marked.cpu_built || (read_streams.test(slot) && stream_writes[slot].written);
-    }
     if (!marked.cpu_built) {
       if (!marked.reads_object_transform && !marked.shader_animated) {
         return CountSkip(Skip::STATIC_SHADER, marked.vertex_shader);
@@ -1125,25 +1091,27 @@ struct RecordedMotion {
     marked.velocity_pipeline = GetOrCreateVelocityPipeline(context, marked.vertex_shader, marked.hull_shader_hash, marked.domain_shader_hash);
   }
   if (!marked.tessellated && (!marked.particle_sprites || (marked.sprite_quads && marked.draws_depth)) && stream_out_pending) {
-    std::vector<std::uint8_t> vertex_code;
-    {
-      const std::unique_lock lock(motion_shaders.mutex);
-      MotionVertexShader& shader = motion_shaders.vertex_shaders[marked.vertex_shader];
-      vertex_code = std::exchange(shader.code, {});
-      marked.stream_out_shader = shader.stream_out_shader;
-    }
-    if (!vertex_code.empty()) {
-      ID3D11Device* device = nullptr;
-      context->GetDevice(&device);
-      if (const HRESULT result = device->CreateGeometryShaderWithStreamOutput(vertex_code.data(), vertex_code.size(), &POSITION_ENTRY, 1u, &POSITION_STRIDE, 1u,
-                                                                              D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &marked.stream_out_shader);
-          FAILED(result)) {
-        WarnOnce("a moving mesh's vertex shader cannot stream out its positions; its draws keep the camera's motion, or take the mask where they have no last frame of their own", result);
+    [&]() __declspec(noinline) {
+      std::vector<std::uint8_t> vertex_code;
+      {
+        const std::unique_lock lock(motion_shaders.mutex);
+        MotionVertexShader& shader = motion_shaders.vertex_shaders[marked.vertex_shader];
+        vertex_code = std::exchange(shader.code, {});
+        marked.stream_out_shader = shader.stream_out_shader;
       }
-      device->Release();
-      const std::unique_lock lock(motion_shaders.mutex);
-      motion_shaders.vertex_shaders[marked.vertex_shader].stream_out_shader = marked.stream_out_shader;
-    }
+      if (!vertex_code.empty()) {
+        ID3D11Device* device = nullptr;
+        context->GetDevice(&device);
+        if (const HRESULT result = device->CreateGeometryShaderWithStreamOutput(vertex_code.data(), vertex_code.size(), &POSITION_ENTRY, 1u, &POSITION_STRIDE, 1u,
+                                                                                D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &marked.stream_out_shader);
+            FAILED(result)) {
+          WarnOnce("a moving mesh's vertex shader cannot stream out its positions; its draws keep the camera's motion, or take the mask where they have no last frame of their own", result);
+        }
+        device->Release();
+        const std::unique_lock lock(motion_shaders.mutex);
+        motion_shaders.vertex_shaders[marked.vertex_shader].stream_out_shader = marked.stream_out_shader;
+      }
+    }();
   }
   marked.draws_velocity = marked.velocity_pipeline != nullptr && marked.velocity_pipeline->vertex_shader != nullptr && marked.velocity_pipeline->hull_shader != nullptr
                           && marked.velocity_pipeline->domain_shader != nullptr;
@@ -1890,10 +1858,10 @@ struct RecordedMotion {
     // previous, which starts as the stage's bound buffers. A slot that the engine binds whole keeps this frame's.
     // Returns the miss reason on failure.
     auto rebuild_material_slots = [&](std::size_t stage, const std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>& bound,
-                                      const auto& reads, std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>* previous) -> std::optional<PreviousMiss> {
+                                      std::uint32_t read_slots, std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>* previous) -> std::optional<PreviousMiss> {
       if (resolve_state.shader_state_rhi == nullptr) return PreviousMiss::NO_MATERIAL_COPY;
       for (UINT slot = 0u; slot < VERTEX_CONSTANT_SLOTS; ++slot) {
-        if (!MaterialHistorySlot(stage, slot) || !reads(slot)) continue;
+        if (!MaterialHistorySlot(stage, slot) || (read_slots & (1u << slot)) == 0u) continue;
         const std::span<const float> current = RhiConstants(stage, slot, bound[slot]);
         if (current.empty()) continue;
         // Last frame's values of the slot. Use the primitive section's recorded rows of last frame when it was drawn
@@ -2017,239 +1985,245 @@ struct RecordedMotion {
       return std::nullopt;
     };
     if (marked.tessellated) {
-      const bool captured_last_frame = !keeps_no_history && !marked.added_since_last_render && bindings.captured->copied_frame != UINT64_MAX && bindings.captured->copied_frame + 1u == resolve_state.player_render;
-      bindings.has_previous = captured_last_frame && bindings.views_kept && (!marked.mesh_particle || particle_last_local_to_world.has_value());
-      // A slot read by the velocity copies had no engine bytes when last frame was captured. Last frame's shape is
-      // unknown, and a rebuild cannot replace it.
-      if (captured_last_frame && bindings.captured->constants_without_engine_bytes[previous_set]) {
-        bindings.has_previous = false;
-        streams_replayable = false;
-        bindings.takes_mask = true;
-      }
-      auto reads_previous = [&](std::size_t stage, UINT slot) { return marked.draws_velocity && marked.velocity_pipeline->previous_slots[stage][slot] != VelocityPipeline::NO_SLOT; };
-      auto stage_constants = [&](std::size_t stage) -> const std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>& {
-        if (stage == 0u) return bindings.current_constants;
-        return (stage == 1u ? bindings.current_hull_constants : bindings.current_domain_constants);
-      };
-      // Cache the engine bytes of each constant buffer read by the velocity copies, at the size of the bound buffer.
-      // They come from the RHI's CPU copy of each slot that its draw commits, or for its slot 10 buffer from the global
-      // that fills it. Flag the capture when a slot is read without them.
-      if (bindings.keeps_data) {
-        bool without_engine_bytes = false;
-        std::vector<float>& kept = bindings.captured->constants[current_set];
-        std::vector<KeptConstantRange>& kept_ranges = bindings.captured->constant_ranges[current_set];
-        kept.clear();
-        kept_ranges.assign(3u * VERTEX_CONSTANT_SLOTS, {});
-        for (std::size_t stage = 0u; stage < 3u; ++stage) {
-          for (UINT slot = 0u; slot < VERTEX_CONSTANT_SLOTS; ++slot) {
-            ID3D11Buffer* const bound = stage_constants(stage)[slot];
-            if (!reads_previous(stage, slot) || bound == nullptr) continue;
-            const std::span<const float> engine_bytes = EngineConstants(stage, slot, bound);
-            if (engine_bytes.empty()) {
-              without_engine_bytes = true;
-              continue;
-            }
-            const auto offset = static_cast<std::uint32_t>(kept.size());
-            kept.insert(kept.end(), engine_bytes.begin(), engine_bytes.end());
-            kept_ranges[stage * VERTEX_CONSTANT_SLOTS + slot] = {.offset = offset, .count = static_cast<std::uint32_t>(engine_bytes.size())};
-          }
-        }
-        bindings.captured->constants_without_engine_bytes[current_set] = without_engine_bytes;
-      }
-      // Bind each stream as the draw bound it last frame.
-      // - If it is the same buffer (by its record) and unwritten since, bind it with last frame's offset and stride.
-      // - Otherwise bind the engine bytes of last frame's buffer, as the previous player render drew them, with last
-      //   frame's offset and stride.
-      // - If neither is available, last frame's shape is lost and a rebuild cannot replay it either.
-      bool rebuilds_morph_slot = false;
-      std::optional<PreviousMiss> history_morph_miss;
-      bool other_streams_moved = false;
-      const bool own_history = bindings.has_previous;
-      for (UINT slot = 0u; slot < CAPTURED_VERTEX_BUFFER_SLOTS; ++slot) {
-        const auto current_stream = reinterpret_cast<std::uintptr_t>(bindings.current_vertex_buffers[slot]);
-        const std::uint64_t current_lifetime = stream_writes[slot].lifetime;
-        if (bindings.keeps_data) {
-          bindings.captured->vertex_streams[current_set][slot] = current_stream;
-          bindings.captured->vertex_stream_lifetimes[current_set][slot] = current_lifetime;
-          bindings.captured->vertex_stream_versions[current_set][slot] = stream_writes[slot].version;
-          bindings.captured->vertex_offsets[current_set][slot] = bindings.vertex_offsets[slot];
-          bindings.captured->vertex_strides[current_set][slot] = bindings.vertex_strides[slot];
-        }
-        if (!own_history) continue;
-        const std::uintptr_t previous_stream = bindings.captured->vertex_streams[previous_set][slot];
-        const std::uint64_t previous_lifetime = bindings.captured->vertex_stream_lifetimes[previous_set][slot];
-        bindings.previous_vertex_offsets[slot] = bindings.captured->vertex_offsets[previous_set][slot];
-        bindings.previous_vertex_strides[slot] = bindings.captured->vertex_strides[previous_set][slot];
-        other_streams_moved = other_streams_moved
-                              || (morph_slot != slot && (previous_stream != 0u || current_stream != 0u)
-                                  && (previous_stream != current_stream || previous_lifetime != current_lifetime || bindings.previous_vertex_offsets[slot] != bindings.vertex_offsets[slot]
-                                      || bindings.previous_vertex_strides[slot] != bindings.vertex_strides[slot]));
-        // Leave a slot unbound if the draw had it unbound last frame.
-        if (previous_stream == 0u) {
-          bindings.previous_vertex_buffers[slot] = nullptr;
-          continue;
-        }
-        if (previous_stream == current_stream && previous_lifetime != 0u && previous_lifetime == current_lifetime
-            && stream_writes[slot].version == bindings.captured->vertex_stream_versions[previous_set][slot]) continue;
-        // A morph delta buffer's last frame is rebuilt from engine data at this frame's LOD. It can join this history
-        // only when the draw bound the same buffer last frame. Otherwise the whole draw is rebuilt.
-        // Check the other slots either way, since a slot that this history cannot reproduce also blocks the rebuild.
-        if (morph_slot == slot) {
-          rebuilds_morph_slot = previous_lifetime != 0u && previous_stream == current_stream && previous_lifetime == current_lifetime;
-          // Inputs from another buffer or version than the one this draw read leave its last-frame deltas unknown.
-          if (rebuilds_morph_slot
-              && (replaced_pose == nullptr || !replaced_pose->morphing || replaced_pose->morph_lifetime != previous_lifetime
-                  || replaced_pose->morph_version != bindings.captured->vertex_stream_versions[previous_set][slot])) {
-            rebuilds_morph_slot = false;
-            morph_deltas_unknown = true;
-          }
-          bindings.has_previous = bindings.has_previous && rebuilds_morph_slot;
-          continue;
-        }
-        // Use the version drawn by the previous player render, if it is the one this draw read.
-        DrawnVersion previous_drawn;
-        if (const DrawnBuffer* const record = FindDrawnBuffer(&resolve_state.drawn_buffers, previous_stream); record != nullptr) {
-          const DrawnVersion& drawn = record->drawn[(frame - 1u) & 1u];
-          if (record->lifetime == previous_lifetime && drawn.version == bindings.captured->vertex_stream_versions[previous_set][slot]) {
-            previous_drawn = drawn;
-          }
-        }
-        if (ID3D11Buffer* const replayed = previous_bytes(previous_stream, previous_drawn); replayed != nullptr) {
-          bindings.previous_vertex_buffers[slot] = replayed;
-          continue;
-        }
-        bindings.has_previous = false;
-        streams_replayable = false;
-        bindings.takes_mask = true;
-      }
-      // Last frame's shape is also lost when the engine rewrote the indices this frame, when another index buffer now
-      // uses last frame's address, or when a different input layout would read last frame's streams.
-      const std::uint64_t previous_index_lifetime = bindings.captured->index_lifetimes[previous_set];
-      const bool input_layout_changed = drawn_streams.input_layout != bindings.captured->input_layouts[previous_set];
-      if (bindings.keeps_data) {
-        bindings.captured->index_lifetimes[current_set] = index_write.lifetime;
-        bindings.captured->input_layouts[current_set] = drawn_streams.input_layout;
-      }
-      if (index_write.written || index_write.lifetime != previous_index_lifetime || input_layout_changed) {
-        bindings.has_previous = false;
-      }
-      // Bind the morph slot's rebuilt deltas with this frame's offset and stride. Without them, rebuild the whole draw
-      // and report the same miss.
-      if (bindings.has_previous && rebuilds_morph_slot) {
-        history_morph_miss = upload_previous_morph_deltas();
-        if (history_morph_miss.has_value()) {
-          bindings.has_previous = false;
-        } else {
-          bindings.previous_vertex_buffers[*morph_slot] = bindings.replayed_streams[*morph_slot];
-          bindings.previous_vertex_offsets[*morph_slot] = bindings.vertex_offsets[*morph_slot];
-          bindings.previous_vertex_strides[*morph_slot] = bindings.vertex_strides[*morph_slot];
-        }
-      }
-      // Last frame's constants. Upload the draw's cached engine bytes into the add-on buffer for each slot. If an
-      // upload fails, last frame's shape is unknown and the draw takes the mask.
-      if (bindings.has_previous) {
-        bool uploaded = true;
-        const std::span<const float> kept = bindings.captured->constants[previous_set];
-        const std::vector<KeptConstantRange>& kept_ranges = bindings.captured->constant_ranges[previous_set];
-        for (std::size_t stage = 0u; stage < 3u && uploaded && !kept_ranges.empty(); ++stage) {
-          for (UINT slot = 0u; slot < VERTEX_CONSTANT_SLOTS && uploaded; ++slot) {
-            const KeptConstantRange& range = kept_ranges[stage * VERTEX_CONSTANT_SLOTS + slot];
-            if (range.count == 0u) continue;
-            ID3D11Buffer*& previous_slot = resolve_state.previous_slot_constants[static_cast<std::uint32_t>(stage * 16u + slot)];
-            uploaded = UploadConstants(context, kept.subspan(range.offset, range.count), &previous_slot,
-                                       "cannot create a buffer for last frame's constants; tessellated draws with their own last frame keep their mask");
-            own_constants[stage][slot] = previous_slot;
-          }
-        }
-        if (!uploaded) {
+      [&]() __declspec(noinline) {
+        const bool captured_last_frame = !keeps_no_history && !marked.added_since_last_render && bindings.captured->copied_frame != UINT64_MAX && bindings.captured->copied_frame + 1u == resolve_state.player_render;
+        bindings.has_previous = captured_last_frame && bindings.views_kept && (!marked.mesh_particle || particle_last_local_to_world.has_value());
+        // A slot read by the velocity copies had no engine bytes when last frame was captured. Last frame's shape is
+        // unknown, and a rebuild cannot replace it.
+        if (captured_last_frame && bindings.captured->constants_without_engine_bytes[previous_set]) {
           bindings.has_previous = false;
           streams_replayable = false;
           bindings.takes_mask = true;
         }
-      }
-      // The fallback rebuild replays this frame's streams with this frame's bindings and input layout. That is not last
-      // frame's shape when a stream was bound differently or the layout changed.
-      if (own_history && !bindings.has_previous && (other_streams_moved || input_layout_changed)) {
-        streams_replayable = false;
-        bindings.takes_mask = true;
-      }
-      if (bindings.keeps_data) {
-        bindings.captured->latest = current_set;
-        bindings.captured->copied_frame = resolve_state.player_render;
-      }
-
-      // Whether this is a draw of the player view, whose per-view buffers and material history are recorded for the
-      // frame.
-      const bool player_view_draw = IsPlayerViewDraw();
-
-      // A draw with no cached constants rebuilds last frame's from engine data, over last frame's streams.
-      // - Per-view buffers come from last frame's copies, and material constants from last frame's draw.
-      // - The transform is the primitive's from before this frame's update. A skinned draw folds it into last frame's
-      //   palette.
-      // - Everything else is this frame's.
-      if (!bindings.has_previous && !keeps_no_history && bindings.views_kept && marked.draws_velocity && streams_replayable) {
-        rebuilt_vertex_constants = bindings.current_constants;
-        rebuilt_hull_constants = bindings.current_hull_constants;
-        rebuilt_domain_constants = bindings.current_domain_constants;
-        std::optional<PreviousMiss> miss;
-        if (marked.apex_chunks) {
-          miss = PreviousMiss::APEX_CHUNKS;
-        } else if (!player_view_draw || marked.scene_info == 0u || (marked.skinned && skinned_mesh_object == 0u && !factory_palette_draw)) {
-          miss = PreviousMiss::NO_SETUP;
-        } else if (marked.shown_nowhere_last_frame) {
-          miss = PreviousMiss::NO_LAST_TRANSFORM;
+        auto reads_previous = [&](std::size_t stage, UINT slot) { return marked.draws_velocity && marked.velocity_pipeline->previous_slots[stage][slot] != VelocityPipeline::NO_SLOT; };
+        auto stage_constants = [&](std::size_t stage) -> const std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>& {
+          if (stage == 0u) return bindings.current_constants;
+          return (stage == 1u ? bindings.current_hull_constants : bindings.current_domain_constants);
+        };
+        // Cache the engine bytes of each constant buffer read by the velocity copies, at the size of the bound buffer.
+        // They come from the RHI's CPU copy of each slot that its draw commits, or for its slot 10 buffer from the global
+        // that fills it. Flag the capture when a slot is read without them.
+        if (bindings.keeps_data) {
+          bool without_engine_bytes = false;
+          std::vector<float>& kept = bindings.captured->constants[current_set];
+          std::vector<KeptConstantRange>& kept_ranges = bindings.captured->constant_ranges[current_set];
+          kept.clear();
+          kept_ranges.assign(3u * VERTEX_CONSTANT_SLOTS, {});
+          for (std::size_t stage = 0u; stage < 3u; ++stage) {
+            for (UINT slot = 0u; slot < VERTEX_CONSTANT_SLOTS; ++slot) {
+              ID3D11Buffer* const bound = stage_constants(stage)[slot];
+              if (!reads_previous(stage, slot) || bound == nullptr) continue;
+              const std::span<const float> engine_bytes = EngineConstants(stage, slot, bound);
+              if (engine_bytes.empty()) {
+                without_engine_bytes = true;
+                continue;
+              }
+              const auto offset = static_cast<std::uint32_t>(kept.size());
+              kept.insert(kept.end(), engine_bytes.begin(), engine_bytes.end());
+              kept_ranges[stage * VERTEX_CONSTANT_SLOTS + slot] = {.offset = offset, .count = static_cast<std::uint32_t>(engine_bytes.size())};
+            }
+          }
+          bindings.captured->constants_without_engine_bytes[current_set] = without_engine_bytes;
         }
-        for (std::size_t copy = 0u; copy < PER_VIEW_STAGE_SLOTS.size() && !miss.has_value(); ++copy) {
-          const auto& [stage, slot] = PER_VIEW_STAGE_SLOTS[copy];
-          if (!reads_previous(stage, slot)) continue;
-          if (bindings.previous_view == nullptr || bindings.previous_view->stage_frames[copy] + 1u != frame || bindings.previous_view->stage_views[copy] == nullptr) {
-            miss = PreviousMiss::NO_VIEW_COPIES;
+        // Bind each stream as the draw bound it last frame.
+        // - If it is the same buffer (by its record) and unwritten since, bind it with last frame's offset and stride.
+        // - Otherwise bind the engine bytes of last frame's buffer, as the previous player render drew them, with last
+        //   frame's offset and stride.
+        // - If neither is available, last frame's shape is lost and a rebuild cannot replay it either.
+        bool rebuilds_morph_slot = false;
+        std::optional<PreviousMiss> history_morph_miss;
+        bool other_streams_moved = false;
+        const bool own_history = bindings.has_previous;
+        for (UINT slot = 0u; slot < CAPTURED_VERTEX_BUFFER_SLOTS; ++slot) {
+          const auto current_stream = reinterpret_cast<std::uintptr_t>(bindings.current_vertex_buffers[slot]);
+          const std::uint64_t current_lifetime = stream_writes[slot].lifetime;
+          if (bindings.keeps_data) {
+            bindings.captured->vertex_streams[current_set][slot] = current_stream;
+            bindings.captured->vertex_stream_lifetimes[current_set][slot] = current_lifetime;
+            bindings.captured->vertex_stream_versions[current_set][slot] = stream_writes[slot].version;
+            bindings.captured->vertex_offsets[current_set][slot] = bindings.vertex_offsets[slot];
+            bindings.captured->vertex_strides[current_set][slot] = bindings.vertex_strides[slot];
+          }
+          if (!own_history) continue;
+          const std::uintptr_t previous_stream = bindings.captured->vertex_streams[previous_set][slot];
+          const std::uint64_t previous_lifetime = bindings.captured->vertex_stream_lifetimes[previous_set][slot];
+          bindings.previous_vertex_offsets[slot] = bindings.captured->vertex_offsets[previous_set][slot];
+          bindings.previous_vertex_strides[slot] = bindings.captured->vertex_strides[previous_set][slot];
+          other_streams_moved = other_streams_moved
+                                || (morph_slot != slot && (previous_stream != 0u || current_stream != 0u)
+                                    && (previous_stream != current_stream || previous_lifetime != current_lifetime || bindings.previous_vertex_offsets[slot] != bindings.vertex_offsets[slot]
+                                        || bindings.previous_vertex_strides[slot] != bindings.vertex_strides[slot]));
+          // Leave a slot unbound if the draw had it unbound last frame.
+          if (previous_stream == 0u) {
+            bindings.previous_vertex_buffers[slot] = nullptr;
+            continue;
+          }
+          if (previous_stream == current_stream && previous_lifetime != 0u && previous_lifetime == current_lifetime
+              && stream_writes[slot].version == bindings.captured->vertex_stream_versions[previous_set][slot]) continue;
+          // A morph delta buffer's last frame is rebuilt from engine data at this frame's LOD. It can join this history
+          // only when the draw bound the same buffer last frame. Otherwise the whole draw is rebuilt.
+          // Check the other slots either way, since a slot that this history cannot reproduce also blocks the rebuild.
+          if (morph_slot == slot) {
+            rebuilds_morph_slot = previous_lifetime != 0u && previous_stream == current_stream && previous_lifetime == current_lifetime;
+            // Inputs from another buffer or version than the one this draw read leave its last-frame deltas unknown.
+            if (rebuilds_morph_slot
+                && (replaced_pose == nullptr || !replaced_pose->morphing || replaced_pose->morph_lifetime != previous_lifetime
+                    || replaced_pose->morph_version != bindings.captured->vertex_stream_versions[previous_set][slot])) {
+              rebuilds_morph_slot = false;
+              morph_deltas_unknown = true;
+            }
+            bindings.has_previous = bindings.has_previous && rebuilds_morph_slot;
+            continue;
+          }
+          // Use the version drawn by the previous player render, if it is the one this draw read.
+          DrawnVersion previous_drawn;
+          if (const DrawnBuffer* const record = FindDrawnBuffer(&resolve_state.drawn_buffers, previous_stream); record != nullptr) {
+            const DrawnVersion& drawn = record->drawn[(frame - 1u) & 1u];
+            if (record->lifetime == previous_lifetime && drawn.version == bindings.captured->vertex_stream_versions[previous_set][slot]) {
+              previous_drawn = drawn;
+            }
+          }
+          if (ID3D11Buffer* const replayed = previous_bytes(previous_stream, previous_drawn); replayed != nullptr) {
+            bindings.previous_vertex_buffers[slot] = replayed;
+            continue;
+          }
+          bindings.has_previous = false;
+          streams_replayable = false;
+          bindings.takes_mask = true;
+        }
+        // Last frame's shape is also lost when the engine rewrote the indices this frame, when another index buffer now
+        // uses last frame's address, or when a different input layout would read last frame's streams.
+        const std::uint64_t previous_index_lifetime = bindings.captured->index_lifetimes[previous_set];
+        const bool input_layout_changed = drawn_streams.input_layout != bindings.captured->input_layouts[previous_set];
+        if (bindings.keeps_data) {
+          bindings.captured->index_lifetimes[current_set] = index_write.lifetime;
+          bindings.captured->input_layouts[current_set] = drawn_streams.input_layout;
+        }
+        if (index_write.written || index_write.lifetime != previous_index_lifetime || input_layout_changed) {
+          bindings.has_previous = false;
+        }
+        // Bind the morph slot's rebuilt deltas with this frame's offset and stride. Without them, rebuild the whole draw
+        // and report the same miss.
+        if (bindings.has_previous && rebuilds_morph_slot) {
+          history_morph_miss = upload_previous_morph_deltas();
+          if (history_morph_miss.has_value()) {
+            bindings.has_previous = false;
           } else {
-            (stage == 1u ? rebuilt_hull_constants : rebuilt_domain_constants)[slot] = bindings.previous_view->stage_views[copy];
+            bindings.previous_vertex_buffers[*morph_slot] = bindings.replayed_streams[*morph_slot];
+            bindings.previous_vertex_offsets[*morph_slot] = bindings.vertex_offsets[*morph_slot];
+            bindings.previous_vertex_strides[*morph_slot] = bindings.vertex_strides[*morph_slot];
           }
         }
-        if (!miss.has_value() && reads_previous(0u, 1u)) {
-          if (bindings.previous_view != nullptr) {
-            rebuilt_vertex_constants[1] = bindings.previous_view->view;
-          } else {
-            miss = PreviousMiss::NO_VIEW_COPIES;
+        // Last frame's constants. Upload the draw's cached engine bytes into the add-on buffer for each slot. If an
+        // upload fails, last frame's shape is unknown and the draw takes the mask.
+        if (bindings.has_previous) {
+          bool uploaded = true;
+          const std::span<const float> kept = bindings.captured->constants[previous_set];
+          const std::vector<KeptConstantRange>& kept_ranges = bindings.captured->constant_ranges[previous_set];
+          for (std::size_t stage = 0u; stage < 3u && uploaded && !kept_ranges.empty(); ++stage) {
+            for (UINT slot = 0u; slot < VERTEX_CONSTANT_SLOTS && uploaded; ++slot) {
+              const KeptConstantRange& range = kept_ranges[stage * VERTEX_CONSTANT_SLOTS + slot];
+              if (range.count == 0u) continue;
+              ID3D11Buffer*& previous_slot = resolve_state.previous_slot_constants[static_cast<std::uint32_t>(stage * 16u + slot)];
+              uploaded = UploadConstants(context, kept.subspan(range.offset, range.count), &previous_slot,
+                                         "cannot create a buffer for last frame's constants; tessellated draws with their own last frame keep their mask");
+              own_constants[stage][slot] = previous_slot;
+            }
+          }
+          if (!uploaded) {
+            bindings.has_previous = false;
+            streams_replayable = false;
+            bindings.takes_mask = true;
           }
         }
-        for (std::size_t stage = 0u; stage < 3u && !miss.has_value(); ++stage) {
-          std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>& rebuilt = (stage == 0u ? rebuilt_vertex_constants : (stage == 1u ? rebuilt_hull_constants : rebuilt_domain_constants));
-          miss = rebuild_material_slots(stage, stage_constants(stage), [&](UINT slot) { return reads_previous(stage, slot); }, &rebuilt);
+        // The fallback rebuild replays this frame's streams with this frame's bindings and input layout. That is not last
+        // frame's shape when a stream was bound differently or the layout changed.
+        if (own_history && !bindings.has_previous && (other_streams_moved || input_layout_changed)) {
+          streams_replayable = false;
+          bindings.takes_mask = true;
         }
-        if (!miss.has_value() && (reads_previous(0u, 10u) || reads_previous(2u, 10u))) {
-          miss = upload_previous_group_constants();
+        if (bindings.keeps_data) {
+          bindings.captured->latest = current_set;
+          bindings.captured->copied_frame = resolve_state.player_render;
+        }
+
+        // Whether this is a draw of the player view, whose per-view buffers and material history are recorded for the
+        // frame.
+        const bool player_view_draw = IsPlayerViewDraw();
+
+        // A draw with no cached constants rebuilds last frame's from engine data, over last frame's streams.
+        // - Per-view buffers come from last frame's copies, and material constants from last frame's draw.
+        // - The transform is the primitive's from before this frame's update. A skinned draw folds it into last frame's
+        //   palette.
+        // - Everything else is this frame's.
+        if (!bindings.has_previous && !keeps_no_history && bindings.views_kept && marked.draws_velocity && streams_replayable) {
+          rebuilt_vertex_constants = bindings.current_constants;
+          rebuilt_hull_constants = bindings.current_hull_constants;
+          rebuilt_domain_constants = bindings.current_domain_constants;
+          std::optional<PreviousMiss> miss;
+          if (marked.apex_chunks) {
+            miss = PreviousMiss::APEX_CHUNKS;
+          } else if (!player_view_draw || marked.scene_info == 0u || (marked.skinned && skinned_mesh_object == 0u && !factory_palette_draw)) {
+            miss = PreviousMiss::NO_SETUP;
+          } else if (marked.shown_nowhere_last_frame) {
+            miss = PreviousMiss::NO_LAST_TRANSFORM;
+          }
+          for (std::size_t copy = 0u; copy < PER_VIEW_STAGE_SLOTS.size() && !miss.has_value(); ++copy) {
+            const auto& [stage, slot] = PER_VIEW_STAGE_SLOTS[copy];
+            if (!reads_previous(stage, slot)) continue;
+            if (bindings.previous_view == nullptr || bindings.previous_view->stage_frames[copy] + 1u != frame || bindings.previous_view->stage_views[copy] == nullptr) {
+              miss = PreviousMiss::NO_VIEW_COPIES;
+            } else {
+              (stage == 1u ? rebuilt_hull_constants : rebuilt_domain_constants)[slot] = bindings.previous_view->stage_views[copy];
+            }
+          }
+          if (!miss.has_value() && reads_previous(0u, 1u)) {
+            if (bindings.previous_view != nullptr) {
+              rebuilt_vertex_constants[1] = bindings.previous_view->view;
+            } else {
+              miss = PreviousMiss::NO_VIEW_COPIES;
+            }
+          }
+          for (std::size_t stage = 0u; stage < 3u && !miss.has_value(); ++stage) {
+            std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>& rebuilt = (stage == 0u ? rebuilt_vertex_constants : (stage == 1u ? rebuilt_hull_constants : rebuilt_domain_constants));
+            std::uint32_t read_slots = 0u;
+            for (UINT slot = 0u; slot < VERTEX_CONSTANT_SLOTS; ++slot) {
+              read_slots |= (reads_previous(stage, slot) ? 1u << slot : 0u);
+            }
+            miss = rebuild_material_slots(stage, stage_constants(stage), read_slots, &rebuilt);
+          }
+          if (!miss.has_value() && (reads_previous(0u, 10u) || reads_previous(2u, 10u))) {
+            miss = upload_previous_group_constants();
+            if (!miss.has_value()) {
+              rebuilt_vertex_constants[10] = resolve_state.previous_group_constants;
+              rebuilt_domain_constants[10] = resolve_state.previous_group_constants;
+            }
+          }
+          if (!miss.has_value() && marked.skinned) {
+            Affine fold = {};
+            miss = skinned_fold(&fold);
+            if (!miss.has_value()) {
+              miss = upload_previous_palette(&fold);
+              rebuilt_vertex_constants[3] = resolve_state.previous_palette;
+            }
+            if (!miss.has_value()) {
+              miss = (history_morph_miss.has_value() ? history_morph_miss : upload_previous_morph_deltas());
+            }
+          } else if (!miss.has_value() && reads_previous(0u, 7u)) {
+            miss = upload_previous_object_transform();
+            rebuilt_vertex_constants[7] = resolve_state.previous_object_transform;
+          }
           if (!miss.has_value()) {
-            rebuilt_vertex_constants[10] = resolve_state.previous_group_constants;
-            rebuilt_domain_constants[10] = resolve_state.previous_group_constants;
+            bindings.previous_vertex_constants = &rebuilt_vertex_constants;
+            bindings.previous_hull_constants = &rebuilt_hull_constants;
+            bindings.previous_domain_constants = &rebuilt_domain_constants;
+            bindings.previous_vertex_buffers = bindings.replayed_streams;
+            bindings.previous_vertex_offsets = bindings.vertex_offsets;
+            bindings.previous_vertex_strides = bindings.vertex_strides;
+            bindings.has_previous = true;
           }
         }
-        if (!miss.has_value() && marked.skinned) {
-          Affine fold = {};
-          miss = skinned_fold(&fold);
-          if (!miss.has_value()) {
-            miss = upload_previous_palette(&fold);
-            rebuilt_vertex_constants[3] = resolve_state.previous_palette;
-          }
-          if (!miss.has_value()) {
-            miss = (history_morph_miss.has_value() ? history_morph_miss : upload_previous_morph_deltas());
-          }
-        } else if (!miss.has_value() && reads_previous(0u, 7u)) {
-          miss = upload_previous_object_transform();
-          rebuilt_vertex_constants[7] = resolve_state.previous_object_transform;
-        }
-        if (!miss.has_value()) {
-          bindings.previous_vertex_constants = &rebuilt_vertex_constants;
-          bindings.previous_hull_constants = &rebuilt_hull_constants;
-          bindings.previous_domain_constants = &rebuilt_domain_constants;
-          bindings.previous_vertex_buffers = bindings.replayed_streams;
-          bindings.previous_vertex_offsets = bindings.vertex_offsets;
-          bindings.previous_vertex_strides = bindings.vertex_strides;
-          bindings.has_previous = true;
-        }
-      }
+      }();
     } else {
       ID3D11Buffer* previous_positions = bindings.captured->positions[bindings.captured->latest_positions];
       D3D11_BUFFER_DESC positions_desc = {};
@@ -2310,116 +2284,120 @@ struct RecordedMotion {
         } else if (previous_translation == nullptr) {
           miss = PreviousMiss::NO_VIEW_TRANSLATION;
         } else if (marked.pool_instanced) {
-          // Bind last frame's records of this frame's instances in the instance stream, at the offset the engine used.
-          // The shader's instanced translation parameter gets last frame's PreViewTranslation plus that frame's
-          // ZOffset, at its offset in its VS slot. The vertex factory adds it to every instance's translation. At size
-          // 0 the engine writes no translation, and neither does the replay.
-          const bool writes_translation = marked.pool_translation.has_value() && marked.pool_translation->size != 0u;
-          const UINT translation_slot = (marked.pool_translation.has_value() ? marked.pool_translation->slot : 0u);
-          const std::span<const float> translation_constants =
-              ((writes_translation && translation_slot < VERTEX_CONSTANT_SLOTS) ? RhiConstants(0u, translation_slot, bindings.current_constants[translation_slot]) : std::span<const float>{});
-          if (!marked.pool_instance_stream) {
-            miss = PreviousMiss::NO_INSTANCE_STREAM;
-          } else if (*bindings.instanced_last_frame == nullptr) {
-            miss = PreviousMiss::NO_PAIRED_INSTANCE_RECORDS;
-          } else if (!marked.pool_translation.has_value() || marked.pool_translation->conflicting) {
-            miss = PreviousMiss::NO_TRANSLATION_PARAMETER;
-          } else if (writes_translation
-                     && (translation_slot == 1u || (marked.skinned && translation_slot == 3u) || (!marked.skinned && marked.reads_object_transform && translation_slot == 7u))) {
-            // The replay binds last frame's view at b1 and its palette or object constants, replacing any other copy of
-            // those slots.
-            miss = PreviousMiss::NO_TRANSLATION_PARAMETER;
-          } else if (writes_translation && std::size_t{marked.pool_translation->offset} + marked.pool_translation->size > translation_constants.size_bytes()) {
-            miss = PreviousMiss::NO_MATERIAL_COPY;
-          } else {
-            const PoolLastFrame& last_frame = **bindings.instanced_last_frame;
-            std::vector<float> previous_translation_constants(translation_constants.begin(), translation_constants.end());
-            std::size_t longest_run = 0u;
-            std::size_t run = 0u;
-            for (const bool unpaired : last_frame.unpaired) {
-              run = (unpaired ? run + 1u : 0u);
-              longest_run = std::max(longest_run, run);
-            }
-            marked.unpaired_zeros.resize(longest_run * bindings.instance_vertices * sizeof(float) * 4u);
-            if (writes_translation) {
-              std::array<float, 3> previous_instanced_translation = *previous_translation;
-              previous_instanced_translation[2] += last_frame.z_offset;
-              std::memcpy(reinterpret_cast<std::byte*>(previous_translation_constants.data()) + marked.pool_translation->offset, previous_instanced_translation.data(), marked.pool_translation->size);
-            }
-            const UINT records_offset = bindings.vertex_offsets[*marked.pool_instance_slot];
-            const auto record_bytes = static_cast<UINT>(last_frame.records.size());
-            D3D11_BUFFER_DESC instances_desc = {};
-            if (resolve_state.previous_instances != nullptr) {
-              resolve_state.previous_instances->GetDesc(&instances_desc);
-            }
-            if (resolve_state.previous_instances != nullptr && instances_desc.ByteWidth < records_offset + record_bytes) {
-              resolve_state.previous_instances->Release();
-              resolve_state.previous_instances = nullptr;
-            }
-            if (resolve_state.previous_instances == nullptr) {
-              const D3D11_BUFFER_DESC created_desc = {.ByteWidth = records_offset + record_bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
-              if (const HRESULT result = device->CreateBuffer(&created_desc, nullptr, &resolve_state.previous_instances); FAILED(result)) {
-                WarnOnce("cannot create the previous instance buffer; pooled mesh particles keep their mask", result);
-              }
-            }
-            if (resolve_state.previous_instances == nullptr
-                || (writes_translation
-                    && !UploadConstants(context, previous_translation_constants, &resolve_state.previous_translation_constants,
-                                        "cannot create the previous instanced translation buffer; pooled mesh particles keep their mask"))) {
-              miss = PreviousMiss::NO_UPLOAD;
+          [&]() __declspec(noinline) {
+            // Bind last frame's records of this frame's instances in the instance stream, at the offset the engine used.
+            // The shader's instanced translation parameter gets last frame's PreViewTranslation plus that frame's
+            // ZOffset, at its offset in its VS slot. The vertex factory adds it to every instance's translation. At size
+            // 0 the engine writes no translation, and neither does the replay.
+            const bool writes_translation = marked.pool_translation.has_value() && marked.pool_translation->size != 0u;
+            const UINT translation_slot = (marked.pool_translation.has_value() ? marked.pool_translation->slot : 0u);
+            const std::span<const float> translation_constants =
+                ((writes_translation && translation_slot < VERTEX_CONSTANT_SLOTS) ? RhiConstants(0u, translation_slot, bindings.current_constants[translation_slot]) : std::span<const float>{});
+            if (!marked.pool_instance_stream) {
+              miss = PreviousMiss::NO_INSTANCE_STREAM;
+            } else if (*bindings.instanced_last_frame == nullptr) {
+              miss = PreviousMiss::NO_PAIRED_INSTANCE_RECORDS;
+            } else if (!marked.pool_translation.has_value() || marked.pool_translation->conflicting) {
+              miss = PreviousMiss::NO_TRANSLATION_PARAMETER;
+            } else if (writes_translation
+                       && (translation_slot == 1u || (marked.skinned && translation_slot == 3u) || (!marked.skinned && marked.reads_object_transform && translation_slot == 7u))) {
+              // The replay binds last frame's view at b1 and its palette or object constants, replacing any other copy of
+              // those slots.
+              miss = PreviousMiss::NO_TRANSLATION_PARAMETER;
+            } else if (writes_translation && std::size_t{marked.pool_translation->offset} + marked.pool_translation->size > translation_constants.size_bytes()) {
+              miss = PreviousMiss::NO_MATERIAL_COPY;
             } else {
-              const D3D11_BOX records_box = {.left = records_offset, .top = 0u, .front = 0u, .right = records_offset + record_bytes, .bottom = 1u, .back = 1u};
-              context->UpdateSubresource(resolve_state.previous_instances, 0u, &records_box, last_frame.records.data(), 0u, 0u);
-              bindings.replayed_streams[*marked.pool_instance_slot] = resolve_state.previous_instances;
+              const PoolLastFrame& last_frame = **bindings.instanced_last_frame;
+              std::vector<float> previous_translation_constants(translation_constants.begin(), translation_constants.end());
+              std::size_t longest_run = 0u;
+              std::size_t run = 0u;
+              for (const bool unpaired : last_frame.unpaired) {
+                run = (unpaired ? run + 1u : 0u);
+                longest_run = std::max(longest_run, run);
+              }
+              marked.unpaired_zeros.resize(longest_run * bindings.instance_vertices * sizeof(float) * 4u);
               if (writes_translation) {
-                bindings.replayed_material_constants[translation_slot] = resolve_state.previous_translation_constants;
+                std::array<float, 3> previous_instanced_translation = *previous_translation;
+                previous_instanced_translation[2] += last_frame.z_offset;
+                std::memcpy(reinterpret_cast<std::byte*>(previous_translation_constants.data()) + marked.pool_translation->offset, previous_instanced_translation.data(), marked.pool_translation->size);
+              }
+              const UINT records_offset = bindings.vertex_offsets[*marked.pool_instance_slot];
+              const auto record_bytes = static_cast<UINT>(last_frame.records.size());
+              D3D11_BUFFER_DESC instances_desc = {};
+              if (resolve_state.previous_instances != nullptr) {
+                resolve_state.previous_instances->GetDesc(&instances_desc);
+              }
+              if (resolve_state.previous_instances != nullptr && instances_desc.ByteWidth < records_offset + record_bytes) {
+                resolve_state.previous_instances->Release();
+                resolve_state.previous_instances = nullptr;
+              }
+              if (resolve_state.previous_instances == nullptr) {
+                const D3D11_BUFFER_DESC created_desc = {.ByteWidth = records_offset + record_bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+                if (const HRESULT result = device->CreateBuffer(&created_desc, nullptr, &resolve_state.previous_instances); FAILED(result)) {
+                  WarnOnce("cannot create the previous instance buffer; pooled mesh particles keep their mask", result);
+                }
+              }
+              if (resolve_state.previous_instances == nullptr
+                  || (writes_translation
+                      && !UploadConstants(context, previous_translation_constants, &resolve_state.previous_translation_constants,
+                                          "cannot create the previous instanced translation buffer; pooled mesh particles keep their mask"))) {
+                miss = PreviousMiss::NO_UPLOAD;
+              } else {
+                const D3D11_BOX records_box = {.left = records_offset, .top = 0u, .front = 0u, .right = records_offset + record_bytes, .bottom = 1u, .back = 1u};
+                context->UpdateSubresource(resolve_state.previous_instances, 0u, &records_box, last_frame.records.data(), 0u, 0u);
+                bindings.replayed_streams[*marked.pool_instance_slot] = resolve_state.previous_instances;
+                if (writes_translation) {
+                  bindings.replayed_material_constants[translation_slot] = resolve_state.previous_translation_constants;
+                }
               }
             }
-          }
+          }();
         } else if (marked.sprite_quads) {
-          // Upload last render's quads of this render's particles into the sprite vertex slot, at the offset where this
-          // draw reads its vertices. Also upload last render's VS b0 of the instance. The replay binds last render's
-          // view at b1.
-          const UINT placement = bindings.vertex_offsets[SPRITE_VERTEX_SLOT] + static_cast<UINT>(draw.base_vertex) * SPRITE_VERTEX_BYTES;
-          const auto vertex_bytes = static_cast<UINT>(marked.sprite_previous_vertices.size());
-          assert(draw.base_vertex >= 0 && bindings.vertex_strides[SPRITE_VERTEX_SLOT] == SPRITE_VERTEX_BYTES && "the draw from CPU data reads its vertices from the slot's base");
-          D3D11_BUFFER_DESC vertices_desc = {};
-          if (resolve_state.previous_sprite_vertices != nullptr) {
-            resolve_state.previous_sprite_vertices->GetDesc(&vertices_desc);
-          }
-          // The replay provides last render's values only for the instance's b0, the view at b1 and the slot 10 fill of
-          // the draw's group. A shader that reads any other constant buffer would get this render's values.
-          constexpr std::uint16_t SPRITE_REPLAYED_SLOTS = (1u << 0u) | (1u << 1u) | (1u << 10u);
-          if (marked.sprite_previous_constants == nullptr) {
-            miss = PreviousMiss::NO_PAIRED_INSTANCE_RECORDS;
-          } else if ((marked.vertex_constant_slots & ~SPRITE_REPLAYED_SLOTS) != 0u) {
-            miss = PreviousMiss::NO_MATERIAL_COPY;
-          } else {
-            if (resolve_state.previous_sprite_vertices != nullptr && vertices_desc.ByteWidth < placement + vertex_bytes) {
-              resolve_state.previous_sprite_vertices->Release();
-              resolve_state.previous_sprite_vertices = nullptr;
+          [&]() __declspec(noinline) {
+            // Upload last render's quads of this render's particles into the sprite vertex slot, at the offset where this
+            // draw reads its vertices. Also upload last render's VS b0 of the instance. The replay binds last render's
+            // view at b1.
+            const UINT placement = bindings.vertex_offsets[SPRITE_VERTEX_SLOT] + static_cast<UINT>(draw.base_vertex) * SPRITE_VERTEX_BYTES;
+            const auto vertex_bytes = static_cast<UINT>(marked.sprite_previous_vertices.size());
+            assert(draw.base_vertex >= 0 && bindings.vertex_strides[SPRITE_VERTEX_SLOT] == SPRITE_VERTEX_BYTES && "the draw from CPU data reads its vertices from the slot's base");
+            D3D11_BUFFER_DESC vertices_desc = {};
+            if (resolve_state.previous_sprite_vertices != nullptr) {
+              resolve_state.previous_sprite_vertices->GetDesc(&vertices_desc);
             }
-            if (resolve_state.previous_sprite_vertices == nullptr) {
-              const D3D11_BUFFER_DESC created_desc = {.ByteWidth = placement + vertex_bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
-              if (const HRESULT result = device->CreateBuffer(&created_desc, nullptr, &resolve_state.previous_sprite_vertices); FAILED(result)) {
-                WarnOnce("cannot create the previous sprite vertex buffer; depth-writing sprites keep their mask", result);
-              }
-            }
-            if (resolve_state.previous_sprite_vertices == nullptr
-                || !UploadConstants(context, *marked.sprite_previous_constants, &resolve_state.previous_sprite_constants,
-                                    "cannot create the previous sprite constant buffer; depth-writing sprites keep their mask")) {
-              miss = PreviousMiss::NO_UPLOAD;
+            // The replay provides last render's values only for the instance's b0, the view at b1 and the slot 10 fill of
+            // the draw's group. A shader that reads any other constant buffer would get this render's values.
+            constexpr std::uint16_t SPRITE_REPLAYED_SLOTS = (1u << 0u) | (1u << 1u) | (1u << 10u);
+            if (marked.sprite_previous_constants == nullptr) {
+              miss = PreviousMiss::NO_PAIRED_INSTANCE_RECORDS;
+            } else if ((marked.vertex_constant_slots & ~SPRITE_REPLAYED_SLOTS) != 0u) {
+              miss = PreviousMiss::NO_MATERIAL_COPY;
             } else {
-              const D3D11_BOX vertices_box = {.left = placement, .top = 0u, .front = 0u, .right = placement + vertex_bytes, .bottom = 1u, .back = 1u};
-              context->UpdateSubresource(resolve_state.previous_sprite_vertices, 0u, &vertices_box, marked.sprite_previous_vertices.data(), 0u, 0u);
-              bindings.replayed_streams[SPRITE_VERTEX_SLOT] = resolve_state.previous_sprite_vertices;
-              bindings.replayed_material_constants[0] = resolve_state.previous_sprite_constants;
-              if ((marked.vertex_constant_slots & (1u << 10u)) != 0u) {
-                miss = upload_previous_group_constants();
-                bindings.replayed_material_constants[10] = resolve_state.previous_group_constants;
+              if (resolve_state.previous_sprite_vertices != nullptr && vertices_desc.ByteWidth < placement + vertex_bytes) {
+                resolve_state.previous_sprite_vertices->Release();
+                resolve_state.previous_sprite_vertices = nullptr;
+              }
+              if (resolve_state.previous_sprite_vertices == nullptr) {
+                const D3D11_BUFFER_DESC created_desc = {.ByteWidth = placement + vertex_bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+                if (const HRESULT result = device->CreateBuffer(&created_desc, nullptr, &resolve_state.previous_sprite_vertices); FAILED(result)) {
+                  WarnOnce("cannot create the previous sprite vertex buffer; depth-writing sprites keep their mask", result);
+                }
+              }
+              if (resolve_state.previous_sprite_vertices == nullptr
+                  || !UploadConstants(context, *marked.sprite_previous_constants, &resolve_state.previous_sprite_constants,
+                                      "cannot create the previous sprite constant buffer; depth-writing sprites keep their mask")) {
+                miss = PreviousMiss::NO_UPLOAD;
+              } else {
+                const D3D11_BOX vertices_box = {.left = placement, .top = 0u, .front = 0u, .right = placement + vertex_bytes, .bottom = 1u, .back = 1u};
+                context->UpdateSubresource(resolve_state.previous_sprite_vertices, 0u, &vertices_box, marked.sprite_previous_vertices.data(), 0u, 0u);
+                bindings.replayed_streams[SPRITE_VERTEX_SLOT] = resolve_state.previous_sprite_vertices;
+                bindings.replayed_material_constants[0] = resolve_state.previous_sprite_constants;
+                if ((marked.vertex_constant_slots & (1u << 10u)) != 0u) {
+                  miss = upload_previous_group_constants();
+                  bindings.replayed_material_constants[10] = resolve_state.previous_group_constants;
+                }
               }
             }
-          }
+          }();
         } else {
           if (marked.skinned) {
             Affine fold = {};
@@ -2437,7 +2415,7 @@ struct RecordedMotion {
           // LocalToWorld, since its palette includes the movement.
           if (!miss.has_value() && marked.shader_animated) {
             bindings.replayed_material_constants = bindings.current_constants;
-            miss = rebuild_material_slots(0u, bindings.current_constants, [&](UINT slot) { return (marked.vertex_constant_slots & (1u << slot)) != 0u; }, &bindings.replayed_material_constants);
+            miss = rebuild_material_slots(0u, bindings.current_constants, marked.vertex_constant_slots, &bindings.replayed_material_constants);
           }
           // Every rigid or skinned replay whose shader reads slot 10 uses last render's fill of its group.
           if (!miss.has_value() && (marked.vertex_constant_slots & (1u << 10u)) != 0u) {
@@ -2477,65 +2455,128 @@ struct RecordedMotion {
     release_draw_state();
     return true;
   }
-  ID3D11DepthStencilState* saved_depth_state = nullptr;
-  UINT saved_stencil_ref = 0u;
-  context->OMGetDepthStencilState(&saved_depth_state, &saved_stencil_ref);
-  ID3D11BlendState* saved_blend_state = nullptr;
-  std::array<float, 4> saved_blend_factor = {};
-  UINT saved_sample_mask = 0u;
-  context->OMGetBlendState(&saved_blend_state, saved_blend_factor.data(), &saved_sample_mask);
-  ID3D11PixelShader* saved_pixel_shader = nullptr;
-  context->PSGetShader(&saved_pixel_shader, nullptr, nullptr);
-  // The mask records the depth it was drawn at, so the check before the upscaler can clear it where a later draw hid
-  // it. Without the read-only view that the check needs, draw nothing.
-  // The mask shader reads SV_Position from the register that the game vertex shader writes.
-  ID3D11DepthStencilView* const read_only_depth_view = ReadOnlyDepthView(context, bindings.depth_view);
-  ID3D11PixelShader* mask_shader = nullptr;
-  // With a geometry or domain shader bound, the position reaches the pixel shader in the output register of the last
-  // active stage.
-  std::uint32_t mask_register = (marked.tessellated ? marked.domain_position_register : marked.position_register);
-  if (const std::uint32_t geometry_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::geometry_shader); geometry_shader != 0u) {
-    const std::shared_lock lock(motion_shaders.mutex);
-    const auto found = motion_shaders.geometry_position_registers.find(geometry_shader);
-    mask_register = (found == motion_shaders.geometry_position_registers.end() ? UINT32_MAX : found->second);
-  }
-  if (read_only_depth_view != nullptr && resolve_state.composite_vertex_shader != nullptr && mask_register < resolve_state.character_mask_shaders.size()) {
-    mask_shader = resolve_state.character_mask_shaders[mask_register];
-    if (mask_shader == nullptr && !resolve_state.character_mask_failures.test(mask_register)) {
-      const std::vector<std::uint8_t> code = dxbc::MovePositionInput(__upscaling_character_mask, mask_register);
-      ID3D11Device* device = nullptr;
-      context->GetDevice(&device);
-      const HRESULT result = device->CreatePixelShader(code.data(), code.size(), nullptr, &mask_shader);
-      device->Release();
-      if (FAILED(result)) {
-        WarnOnce("cannot create the character mask shader for a vertex shader's position register; its draws keep the camera's motion", result);
-        resolve_state.character_mask_failures.set(mask_register);
+  [&]() __declspec(noinline) {
+    ID3D11DepthStencilState* saved_depth_state = nullptr;
+    UINT saved_stencil_ref = 0u;
+    context->OMGetDepthStencilState(&saved_depth_state, &saved_stencil_ref);
+    ID3D11BlendState* saved_blend_state = nullptr;
+    std::array<float, 4> saved_blend_factor = {};
+    UINT saved_sample_mask = 0u;
+    context->OMGetBlendState(&saved_blend_state, saved_blend_factor.data(), &saved_sample_mask);
+    ID3D11PixelShader* saved_pixel_shader = nullptr;
+    context->PSGetShader(&saved_pixel_shader, nullptr, nullptr);
+    // The mask records the depth it was drawn at, so the check before the upscaler can clear it where a later draw hid
+    // it. Without the read-only view that the check needs, draw nothing.
+    // The mask shader reads SV_Position from the register that the game vertex shader writes.
+    ID3D11DepthStencilView* const read_only_depth_view = ReadOnlyDepthView(context, bindings.depth_view);
+    ID3D11PixelShader* mask_shader = nullptr;
+    // With a geometry or domain shader bound, the position reaches the pixel shader in the output register of the last
+    // active stage.
+    std::uint32_t mask_register = (marked.tessellated ? marked.domain_position_register : marked.position_register);
+    if (const std::uint32_t geometry_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::geometry_shader); geometry_shader != 0u) {
+      const std::shared_lock lock(motion_shaders.mutex);
+      const auto found = motion_shaders.geometry_position_registers.find(geometry_shader);
+      mask_register = (found == motion_shaders.geometry_position_registers.end() ? UINT32_MAX : found->second);
+    }
+    if (read_only_depth_view != nullptr && resolve_state.composite_vertex_shader != nullptr && mask_register < resolve_state.character_mask_shaders.size()) {
+      mask_shader = resolve_state.character_mask_shaders[mask_register];
+      if (mask_shader == nullptr && !resolve_state.character_mask_failures.test(mask_register)) {
+        const std::vector<std::uint8_t> code = dxbc::MovePositionInput(__upscaling_character_mask, mask_register);
+        ID3D11Device* device = nullptr;
+        context->GetDevice(&device);
+        const HRESULT result = device->CreatePixelShader(code.data(), code.size(), nullptr, &mask_shader);
+        device->Release();
+        if (FAILED(result)) {
+          WarnOnce("cannot create the character mask shader for a vertex shader's position register; its draws keep the camera's motion", result);
+          resolve_state.character_mask_failures.set(mask_register);
+        }
+        resolve_state.character_mask_shaders[mask_register] = mask_shader;
       }
-      resolve_state.character_mask_shaders[mask_register] = mask_shader;
     }
-  }
-  if (mask_shader != nullptr) {
-    const std::array<ID3D11RenderTargetView*, 3> character_targets = {resolve_state.character_mask_rtv, resolve_state.character_motion_rtv, resolve_state.character_depth_rtv};
-    context->OMSetRenderTargets(static_cast<UINT>(character_targets.size()), character_targets.data(), read_only_depth_view);
-    context->OMSetDepthStencilState(resolve_state.character_mask_depth_state, 0u);
-    context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
-    context->PSSetShader(mask_shader, nullptr, 0u);
-    IssueDraw(context, draw);
-    NoteCheckedDepthView(bindings.depth_view);
-    ++resolve_state.motion_fallbacks;
-  }
+    if (mask_shader != nullptr) {
+      const std::array<ID3D11RenderTargetView*, 3> character_targets = {resolve_state.character_mask_rtv, resolve_state.character_motion_rtv, resolve_state.character_depth_rtv};
+      context->OMSetRenderTargets(static_cast<UINT>(character_targets.size()), character_targets.data(), read_only_depth_view);
+      context->OMSetDepthStencilState(resolve_state.character_mask_depth_state, 0u);
+      context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+      context->PSSetShader(mask_shader, nullptr, 0u);
+      IssueDraw(context, draw);
+      NoteCheckedDepthView(bindings.depth_view);
+      ++resolve_state.motion_fallbacks;
+    }
 
-  context->OMSetRenderTargets(static_cast<UINT>(bindings.saved_render_targets.size()), bindings.saved_render_targets.data(), bindings.depth_view);
-  context->OMSetDepthStencilState(saved_depth_state, saved_stencil_ref);
-  context->OMSetBlendState(saved_blend_state, saved_blend_factor.data(), saved_sample_mask);
-  context->PSSetShader(saved_pixel_shader, nullptr, 0u);
-  for (IUnknown* saved : std::initializer_list<IUnknown*>{saved_depth_state, saved_blend_state, saved_pixel_shader}) {
-    if (saved != nullptr) {
-      saved->Release();
+    context->OMSetRenderTargets(static_cast<UINT>(bindings.saved_render_targets.size()), bindings.saved_render_targets.data(), bindings.depth_view);
+    context->OMSetDepthStencilState(saved_depth_state, saved_stencil_ref);
+    context->OMSetBlendState(saved_blend_state, saved_blend_factor.data(), saved_sample_mask);
+    context->PSSetShader(saved_pixel_shader, nullptr, 0u);
+    for (IUnknown* saved : std::initializer_list<IUnknown*>{saved_depth_state, saved_blend_state, saved_pixel_shader}) {
+      if (saved != nullptr) {
+        saved->Release();
+      }
     }
-  }
+  }();
   release_draw_state();
   return true;
+}
+
+// Marks a draw whose mesh can move (skinned, CPU-animated, or a moved or shader-animated static mesh) and returns
+// whether it issued the draw. The many static meshes that stay in place return here, before any D3D11 state is read.
+// animated_without_tessellation is ShaderAnimatedDraw's answer for the draw without tessellation, when already known.
+[[nodiscard]] static bool MarkCharacter(reshade::api::command_list* cmd_list, const DrawArguments& draw, std::uint32_t vertex_shader, const DrawnStreams& drawn_streams,
+                                        const std::optional<AnimatedAnswer>& animated_without_tessellation, renodx::utils::state::CommandListStateCache* state_cache) {
+  // Only the engine mesh draw identifies the mesh of a draw. A mesh element draw whose material setup did not reach its
+  // DrawMesh gets no motion.
+  if (mesh_bracket.mesh == 0u) return CountSkip(Skip::OUTSIDE_MESH_DRAW, vertex_shader);
+  if (!InReplayedPass()) return CountSkip(Skip::OTHER_PASS, vertex_shader);
+  if (!mesh_bracket.back_face.has_value()) return CountSkip(Skip::MESH_WITHOUT_SETUP, vertex_shader);
+  if (!SetUpForDrawnMesh(next_scene_info.mesh)) return CountSkip(Skip::MESH_WITHOUT_SETUP, vertex_shader);
+  // Only the render thread changes a stored shader, so reading one needs no lock.
+  const MotionVertexShader* const shader =
+      resolve_state.vertex_shader_lookups.Find(vertex_shader, &motion_shaders.vertex_shaders, &motion_shaders.mutex, motion_shaders.inserts);
+  const bool mesh_particle = SetUpForDrawnMesh(next_mesh_transform.mesh) && next_mesh_transform.mesh_particle;
+  // A mesh particle's transform is recorded even when its shader is unknown.
+  if (shader == nullptr && !mesh_particle) return CountSkip(Skip::NOT_MOTION_SHADER, vertex_shader);
+  MeshDrawTraits traits = {
+      .skinned_factory = std::ranges::find(SKINNED_VERTEX_FACTORY_TYPE_OFFSETS, mesh_bracket.vertex_factory_type) != SKINNED_VERTEX_FACTORY_TYPE_OFFSETS.end(),
+      .particle_sprites = std::ranges::find(PARTICLE_SPRITE_VERTEX_FACTORY_TYPE_OFFSETS, mesh_bracket.vertex_factory_type) != PARTICLE_SPRITE_VERTEX_FACTORY_TYPE_OFFSETS.end(),
+      .mesh_particle = mesh_particle,
+      .instanced_emitter = rendering_mesh_emitter.path == MeshEmitterPath::INSTANCED || rendering_mesh_emitter.path == MeshEmitterPath::INSTANCED_CPU,
+      .tessellated = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::hull_shader, state_cache) != 0u,
+      .reads_object_transform = shader != nullptr && shader->reads_object_transform,
+      .in_rope_draw_call = rope_draw_call.player_view,
+  };
+  // Whether the engine animates the draw's vertices in its shaders. Sprite, beam, trail and lens flare draws do not
+  // take this path. Their depth-writing sprite quads replay last render's quads, and the others take the mask.
+  if (shader != nullptr && !traits.particle_sprites) {
+    // A function that changes materials may have started or returned since the answer. Ask again then.
+    if (!traits.tessellated && animated_without_tessellation.has_value()
+        && animated_without_tessellation->material_changes == material_writers.changes.load(std::memory_order_acquire)) {
+      traits.shader_animated = animated_without_tessellation->animated;
+    } else {
+      traits.shader_animated = ShaderAnimatedDraw(mesh_bracket.material, next_scene_info.scene_info, next_scene_info.mesh, mesh_bracket.static_element, mesh_bracket.pass, traits.tessellated);
+    }
+  }
+  // Transform update or re-attach of the draw's primitive since the last player render, if any.
+  const auto moved = resolve_state.proxy_transforms.find(next_scene_info.scene_info);
+  const ProxyTransform* const moved_transform = (moved == resolve_state.proxy_transforms.end() ? nullptr : &moved->second);
+  traits.moved = moved_transform != nullptr;
+  // An APEX scene proxy's draw uses its cached last frame. Without one it takes the mask, with no rebuild.
+  traits.apex_chunks = next_scene_info.scene_info != 0u
+                     && EngineField<std::uintptr_t>(EngineField<const void*>(reinterpret_cast<const void*>(next_scene_info.scene_info), SCENE_INFO_PROXY_FIELD), VTABLE_FIELD)
+                            == apex_scene_proxy_vtable;
+  // Whether a mesh that is not skinned is built on the CPU. Either the engine wrote one of its vertex buffers or its
+  // index buffer after the previous player render, or it draws from CPU data.
+  // CPU data means the ring buffers filled by the draw call, a sprite, beam, trail or flare factory's vertices, or an
+  // instanced mesh emitter's CPU-filled instance stream. A buffer not written since the previous player render still
+  // holds what last frame drew.
+  if (!traits.skinned_factory) {
+    traits.cpu_built = traits.particle_sprites || traits.instanced_emitter || cpu_data_draw.indices != nullptr || drawn_streams.index_write.written;
+    // Write states of the draw's bound streams, as recorded by DispatchDraw. An empty slot has none.
+    for (std::uint32_t slots = static_cast<std::uint32_t>(drawn_streams.read_streams.to_ulong()); !traits.cpu_built && slots != 0u; slots &= slots - 1u) {
+      traits.cpu_built = drawn_streams.stream_writes[static_cast<std::size_t>(std::countr_zero(slots))].written;
+    }
+  }
+  if (StaysInPlace(traits)) return CountSkip((traits.reads_object_transform ? Skip::NOT_MOVING : Skip::STATIC_SHADER), vertex_shader);
+  return MarkMovingDraw(cmd_list, draw, vertex_shader, drawn_streams, traits, shader, moved_transform, state_cache);
 }
 
 }  // namespace batmanac::upscaling

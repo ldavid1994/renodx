@@ -70,7 +70,7 @@ Optional and applied by you, not by the mod. It cuts UE3's DX11 `CreateTexture2D
 
 ```ini
 [TextureStreaming]
-PoolSize=4096
+PoolSize=1024
 MemoryMargin=64
 HysteresisLimit=60
 DropMipLevelsLimit=48
@@ -83,7 +83,8 @@ MaxTimeToGuaranteeMinMipCount=60
 OnlyStreamInTextures=True
 ```
 
-- In testing it cut open-world hitches of 30 ms or more by 83% and lifted 1% lows from 36.6 to 54.7 FPS.
+- Keep `PoolSize` at 2000 or below. The engine turns it into a signed 32-bit byte count, so 2048 becomes negative and 4096 becomes 0. The mod replaces any value outside 1 to 2000 for the session with half of the GPU's available memory, from 512 to 1536 (a line in `ReShade.log`), without changing the file.
+- In the Steel Mill, `1024` instead of `4096` removed the six frames over 30 ms of a one-minute run and lifted 0.1% lows from 30.7 to 54.2 FPS.
 - With 4K/8K texture packs (such as Redux), watch the 32-bit game's memory on very long sessions.
 - The game or launcher can reset `PoolSize`; making `BmEngine.ini` read-only keeps it.
 - Excluding the game folder from Windows Defender real-time scanning avoids scan spikes on `.upk` / `.tfc` streaming reads.

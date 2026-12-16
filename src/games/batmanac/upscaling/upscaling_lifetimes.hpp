@@ -30,7 +30,7 @@ using DestroyObjectFunction = void(__thiscall*)(void*);
 
 // Lists a hashed-key record's key under each engine object that is part of the key. Destroying any of them erases the
 // record. Render thread only.
-static void ListRecordKey(HashedRecord record, std::uint64_t key, std::span<const KeyedObjectPart> parts) {
+__declspec(noinline) static void ListRecordKey(HashedRecord record, std::uint64_t key, std::span<const KeyedObjectPart> parts) {
   for (const KeyedObjectPart& part : parts) {
     if (part.object == 0u) continue;
     resolve_state.listed_keys[static_cast<std::size_t>(part.kind)][part.object][static_cast<std::size_t>(record)].push_back(key);
