@@ -28,6 +28,7 @@
 #include "../../utils/resource_upgrade.hpp"
 #include "../../utils/settings.hpp"
 #include "../../utils/swapchain.hpp"
+#include "./depth_of_field/bokeh_dof.hpp"
 #include "./engine_cpu/engine_cpu.hpp"
 #include "./physx_bridge/physx_bridge.hpp"
 #include "./shared.h"
@@ -50,6 +51,9 @@ constexpr float TONE_MAP_TYPE_VANILLA = 0.f;
 bool IsToneMapped() { return shader_injection.tone_map_type != TONE_MAP_TYPE_VANILLA; }
 
 bool IsPrism() { return shader_injection.tone_map_type == CUSTOM_TONE_MAP_TYPE_PRISM; }
+
+// Grays out the Depth of Field settings while only the stock depth of field can run. Their saved values do not change.
+bool IsBokehEditable() { return IsToneMapped() && !batmanac::depth_of_field::state.failed.load(); }
 
 
 auto* peak_nits_setting = new renodx::utils::settings::Setting{
@@ -100,7 +104,7 @@ auto* physx_bridge_setting = new renodx::utils::settings::Setting{
     .default_value = 1.f,
     .label = "64-bit PhysX Bridge",
     .section = "PhysX",
-    .tooltip = "Runs GPU PhysX through the 64-bit helper on D3D12 instead of CUDA. Restart the game to apply.",
+    .tooltip = "Runs GPU PhysX via the 64-bit D3D12 helper instead of 32-bit CUDA. Requires a game restart.",
     .labels = {"Disabled", "Enabled"},
     .is_global = true,
     .is_visible = []() { return current_settings_mode >= 1; },
@@ -294,10 +298,48 @@ renodx::utils::settings::Settings settings = {
         .default_value = 50.f,
         .label = "Depth of Field",
         .section = "Effects",
-        .tooltip = "Controls the strength of the game's depth of field.\n"
-                   "0 disables depth of field; 50 preserves the vanilla strength.",
+        .tooltip = "Controls Depth of Field strength (0 = Off, 50 = Default).",
         .max = 100.f,
         .parse = [](float value) { return value * 0.02f; },
+    },
+    new renodx::utils::settings::Setting{
+        .value_type = renodx::utils::settings::SettingValueType::TEXT,
+        .label = "Disabled while Tone Mapper is set to Vanilla.",
+        .section = "Depth of Field",
+        .is_visible = []() { return !IsToneMapped(); },
+    },
+    new renodx::utils::settings::Setting{
+        .value_type = renodx::utils::settings::SettingValueType::TEXT,
+        .label = "Disabled due to initialization error (see ReShade.log).",
+        .section = "Depth of Field",
+        .is_visible = []() { return batmanac::depth_of_field::state.failed.load(); },
+    },
+    new renodx::utils::settings::Setting{
+        .key = "DepthOfFieldMode",
+        .binding = &shader_injection.custom_dof_mode,
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = 0.f,
+        .label = "Mode",
+        .section = "Depth of Field",
+        .tooltip =
+            "Game Default: Original game Depth of Field.\n"
+            "Bokeh: Circular bokeh Depth of Field driven by the game's focus.",
+        .labels = {"Game Default", "Bokeh"},
+        .is_enabled = &IsBokehEditable,
+    },
+    new renodx::utils::settings::Setting{
+        .key = "DepthOfFieldQuality",
+        .binding = &shader_injection.custom_dof_samples,
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = 1.f,
+        .label = "Quality",
+        .section = "Depth of Field",
+        .tooltip = "Bokeh sample count (Low = 36, Medium = 64, High = 100). Higher looks smoother at a small GPU cost.",
+        .labels = {"Low", "Medium", "High"},
+        .is_enabled = &IsBokehEditable,
+        // Maps the menu index to samples per kernel: 36, 64, 100.
+        .parse = [](float value) { return (value * 2.f + 6.f) * (value * 2.f + 6.f); },
+        .is_visible = []() { return shader_injection.custom_dof_mode != 0.f; },
     },
     force_borderless_setting,
     prevent_full_screen_setting,
@@ -519,6 +561,12 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .usage_include = reshade::api::resource_usage::render_target,
         });
 
+        custom_shaders[0x482C4A1Du].on_draw = &batmanac::depth_of_field::OnBlurDraw;
+        for (const std::uint32_t tonemap_hash : {0xD160F56Au, 0x2151085Du}) {
+          custom_shaders[tonemap_hash].on_draw = &batmanac::depth_of_field::OnTonemapDraw;
+          custom_shaders[tonemap_hash].on_drawn = &batmanac::depth_of_field::OnTonemapDrawn;
+        }
+
         force_borderless_setting->ReadFromConfig(renodx::utils::settings::global_name);
         renodx::mods::swapchain::force_borderless = (force_borderless_setting->GetValue() == 1.f);
         prevent_full_screen_setting->ReadFromConfig(renodx::utils::settings::global_name);
@@ -558,9 +606,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .label = "Upscaling Method",
             .section = "Anti-Aliasing",
             .tooltip =
-                "DLAA: NVIDIA DLAA (an NVIDIA RTX GPU and nvngx_dlss.dll next to the add-on).\n"
-                "FSR: AMD FSR at native resolution (FSR 4 on GPUs that support it, FSR 3.1 elsewhere).\n"
-                "Needs amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll next to the helper.",
+                "DLAA: Native-resolution NVIDIA DLAA (requires an RTX GPU and nvngx_dlss.dll).\n"
+                "FSR: Native-resolution AMD FSR (FSR 4 where supported, FSR 3.1 elsewhere; requires the FSR DLLs in Binaries\\Win32\\).",
             .labels = {"DLAA", "FSR"},
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f && batmanac::upscaling::dlss_available; },
         });
@@ -569,7 +616,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .value_type = renodx::utils::settings::SettingValueType::LABEL,
             .label = "Upscaling Method",
             .section = "Anti-Aliasing",
-            .tooltip = "DLAA needs an NVIDIA RTX GPU and nvngx_dlss.dll next to the add-on; ReShade.log says why it is not offered.",
+            .tooltip = "Using native-resolution AMD FSR. DLAA is unavailable (requires an NVIDIA RTX GPU and nvngx_dlss.dll in Binaries\\Win32\\; see ReShade.log).",
             .labels = {"FSR"},
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f && !batmanac::upscaling::dlss_available; },
         });
@@ -603,9 +650,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .label = "DLAA Preset",
             .section = "Anti-Aliasing",
             .tooltip =
-                "K: steadiest on railings and grates, but animated lights fade.\n"
-                "L: keeps animated lights, with more shimmer on thin geometry.\n"
-                "L and M: fog, light beams and lens flares trail less than with K.",
+                "K: Most stable on thin edges and grates.\n"
+                "L / M: Less trailing on fog, lights, and flares, with slightly more shimmer on thin edges.",
             .labels = {"Default", "J", "K", "L", "M"},
             // Maps the menu index to NVSDK_NGX_DLSS_Hint_Render_Preset. J is 10, followed by one value per letter.
             .parse = [](float value) { return (value == 0.f ? 0.f : value + 9.f); },
@@ -637,7 +683,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
         });
         settings.push_back(new renodx::utils::settings::Setting{
             .value_type = renodx::utils::settings::SettingValueType::TEXT,
-            .label = "Off: its passes or textures could not be created (see ReShade.log).",
+            .label = "Disabled due to initialization error (see ReShade.log).",
             .section = "Motion Blur",
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f && batmanac::upscaling::motion_blur.failed; },
         });
@@ -695,13 +741,13 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
         });
         settings.push_back(new renodx::utils::settings::Setting{
             .value_type = renodx::utils::settings::SettingValueType::TEXT,
-            .label = "Unavailable: the engine's HBAO calls could not be hooked (see ReShade.log).",
+            .label = "Unavailable: could not hook HBAO (see ReShade.log).",
             .section = "Ambient Occlusion",
             .is_visible = []() { return batmanac::upscaling::hbao_compute_trampoline == nullptr; },
         });
         settings.push_back(new renodx::utils::settings::Setting{
             .value_type = renodx::utils::settings::SettingValueType::TEXT,
-            .label = "Off: it could not start (see ReShade.log).",
+            .label = "Disabled due to initialization error (see ReShade.log).",
             .section = "Ambient Occlusion",
             .is_visible = []() { return batmanac::upscaling::ambient_occlusion.failed; },
         });
@@ -713,10 +759,10 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .label = "Mode",
             .section = "Ambient Occlusion",
             .tooltip =
-                "Game Default: uses the game's HBAO setting from the launcher.\n"
-                "CORTAO: Circular Occluder Ray-Traced AO replacing HBAO.\n"
-                "GT-VBAO: Ground-Truth Visibility Bitmask AO replacing HBAO.\n"
-                "CORTAO and GT-VBAO require MSAA disabled in the game launcher.",
+                "Game Default: Original HBAO from the launcher.\n"
+                "CORTAO: Ray-traced circular ambient occlusion.\n"
+                "GT-VBAO: Ground-truth visibility bitmask ambient occlusion.\n"
+                "Requires MSAA disabled in the game launcher.",
             .labels = {"Game Default", "CORTAO", "GT-VBAO"},
             .is_enabled = ambient_occlusion_editable,
         });
@@ -738,7 +784,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .default_value = 100.f,
             .label = "Strength",
             .section = "Ambient Occlusion",
-            .tooltip = "AO darkness exponent: 50 = base occlusion, 100 = squared (default), 200 = fourth power, 0 = off.",
+            .tooltip = "Controls AO darkness (0 = off, 50 = light, 100 = default, 200 = heavy).",
             .max = 200.f,
             .is_enabled = ambient_occlusion_editable,
             // A typed-in value is not limited to the slider's range, and a negative exponent would brighten occluded
@@ -774,6 +820,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   renodx::utils::settings::Use(fdw_reason, &settings, &OnPresetOff);
   renodx::mods::swapchain::Use(fdw_reason, &shader_injection);
   renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
+  batmanac::depth_of_field::Use(fdw_reason, &shader_injection);
   batmanac::upscaling::Use(fdw_reason, &shader_injection);
   batmanac::engine_cpu::Use(fdw_reason);
   batmanac::physx_bridge::Use(fdw_reason);

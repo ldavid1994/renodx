@@ -4,7 +4,7 @@
 // Tonemap uber pass: DOF and bloom in linear, then pow(1 / 2.2), min(1) and a 16^3 LUT.
 // The HDR tone mappers roll off the max channel past BRIDGE_ANCHOR, grade through the LUT, then scale back.
 
-#include "../common.hlsli"
+#include "../depth_of_field/bokeh_dof.hlsli"
 #include "../../../shaders/tonemap/c_infinity_rolloff.hlsl"
 
 // Linear max channel where the bridge's roll-off into the LUT starts. Below it, the roll-off and its inverse are the
@@ -15,6 +15,11 @@ Texture2D<float4> t3 : register(t3);
 Texture2D<float4> t2 : register(t2);
 Texture2D<float4> t1 : register(t1);
 Texture2D<float4> t0 : register(t0);
+// Bokeh depth of field: the half-resolution far and near layers, and the blur radii that reach each tile.
+Texture2D<float4> bokeh_far_texture : register(t4);
+Texture2D<float4> bokeh_near_texture : register(t5);
+Texture2D<float4> bokeh_tile_radii : register(t6);
+SamplerState bokeh_sampler : register(s4);
 SamplerState s3_s : register(s3);
 SamplerState s2_s : register(s2);
 SamplerState s1_s : register(s1);
@@ -61,22 +66,52 @@ float4 GradeAndRender(float3 untonemapped, float3 bloom, Texture2D<float4> lut, 
   }
 }
 
+// Blends the bokeh layers over the sharp scene: the far layer by the pixel's own blur, then the near layer by its
+// coverage.
+float3 CompositeBokeh(float3 scene, float depth, float2 scene_uv, float4 focus, float4 blur_limits) {
+  uint2 scene_size, half_size;
+  t0.GetDimensions(scene_size.x, scene_size.y);
+  bokeh_far_texture.GetDimensions(half_size.x, half_size.y);
+  const float2 pixel = scene_uv * scene_size;
+  const float4 tile_radii = bokeh_tile_radii.Load(int3(pixel / BOKEH_TILE_SIZE, 0));
+  scene = IsUnusableColor(scene) ? 0.f : scene;
+  [branch]
+  if (max(-tile_radii.x, tile_radii.y) > BOKEH_SHARP_RADIUS) {
+    const float radius = SignedBlur(depth, cb2[1], focus, blur_limits) * BokehMaxRadius(scene_size.y);
+    const float2 half_uv = pixel * 0.5f / half_size;
+    // Texels of surfaces in focus hold no color and no alpha, so they do not mix into the blur beside them.
+    const float4 far_layer = bokeh_far_texture.SampleLevel(bokeh_sampler, half_uv, 0);
+    if (far_layer.a > 0.f) {
+      scene = lerp(scene, far_layer.rgb / far_layer.a, BokehBlend(radius));
+    }
+    const float4 near_layer = bokeh_near_texture.SampleLevel(bokeh_sampler, half_uv, 0);
+    if (near_layer.a > 0.f) {
+      scene = lerp(scene, near_layer.rgb / near_layer.a, max(near_layer.a, BokehBlend(-radius)));
+    }
+  }
+  return scene;
+}
+
 // focus holds the focus distance, scale and exponent of the blur curve. blur_limits holds the near and far maximums.
 // dof_offset is the blurred image's tap offset, which is in a different cb0 register per variant.
 float4 TonemapUberPass(float2 scene_uv, float2 downsampled_uv, float4 focus, float4 blur_limits, float2 dof_offset) {
-  // Depth of field. Take the larger of this pixel's blur and the blurred image's, then lerp toward the blurred image.
-  // Convert the depth buffer value (scene alpha) to view distance (cb2[1].zw), then to the distance from the focus
-  // plane.
   float depth = t0.SampleLevel(s0_s, scene_uv, 0).w;
-  float focus_distance = 1 / (depth * cb2[1].z - cb2[1].w) - focus.x;
-  // Scale and raise to a power, cap at the near or far maximum, then double.
-  float blur = pow(focus.y * abs(focus_distance), focus.z);
-  float max_blur = (focus_distance < 0) ? blur_limits.x : blur_limits.y;
-  float4 blurred = t1.Sample(s1_s, downsampled_uv + dof_offset * float2(2, -2));
-  // The blurred image stores color and blur amount / 4.
-  float dof_amount = saturate(max(2 * min(max_blur, blur), 4 * blurred.a) * CUSTOM_DOF);
   float3 scene = DropGarbage(t0.Sample(s0_s, scene_uv).rgb);
-  return GradeAndRender(lerp(scene, blurred.rgb * 4.f, dof_amount), t2.Sample(s2_s, downsampled_uv).rgb, t3, s3_s);
+  // The blurred image stores color and blur amount / 4.
+  float4 blurred = t1.Sample(s1_s, downsampled_uv + dof_offset * float2(2, -2));
+  float blurred_amount;
+  [branch]
+  if (CUSTOM_DOF_BOKEH != 0.f) {
+    // The blurred image's alpha then holds only the stock motion blur, which Depth of Field does not scale.
+    scene = CompositeBokeh(scene, depth, scene_uv, focus, blur_limits);
+    blurred_amount = saturate(4 * blurred.a);
+  } else {
+    // Depth of field. Take the larger of this pixel's doubled blur and the blurred image's, then lerp toward the blurred
+    // image.
+    float blur = BlurAmount(FocusOffset(depth, cb2[1], focus.x), focus, blur_limits);
+    blurred_amount = saturate(max(2 * blur, 4 * blurred.a) * CUSTOM_DOF);
+  }
+  return GradeAndRender(lerp(scene, blurred.rgb * 4.f, blurred_amount), t2.Sample(s2_s, downsampled_uv).rgb, t3, s3_s);
 }
 
 #endif  // SRC_GAMES_BATMANAC_TONEMAP_HLSLI_

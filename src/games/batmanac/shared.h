@@ -29,6 +29,10 @@ struct ShaderInjectData {
   float custom_ambient_occlusion;
   float custom_ambient_occlusion_quality;
   float custom_ambient_occlusion_strength;
+  float custom_dof_mode;
+  float custom_dof_samples;
+  // Set by the add-on before each draw that reads it, not by a setting.
+  float custom_dof_bokeh;
 };
 
 #define CUSTOM_TONE_MAP_TYPE_PRISM 4.f
@@ -73,6 +77,10 @@ cbuffer shader_injection : register(b13) {
 #define CUSTOM_AMBIENT_OCCLUSION          shader_injection.custom_ambient_occlusion
 #define CUSTOM_AMBIENT_OCCLUSION_QUALITY  shader_injection.custom_ambient_occlusion_quality
 #define CUSTOM_AMBIENT_OCCLUSION_STRENGTH shader_injection.custom_ambient_occlusion_strength
+// Samples around the center of each bokeh kernel (Quality): 36, 64 or 100.
+#define CUSTOM_DOF_SAMPLES          shader_injection.custom_dof_samples
+// Nonzero while the bokeh passes provide this draw's depth of field, instead of the stock blur.
+#define CUSTOM_DOF_BOKEH            shader_injection.custom_dof_bokeh
 
 // Disable the peak clamp in the tone map pass, since the swap chain proxy scales down colors whose largest channel
 // exceeds Peak Brightness. The other values are draw.hlsl's defaults.
