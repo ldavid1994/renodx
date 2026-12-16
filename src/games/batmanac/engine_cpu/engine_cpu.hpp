@@ -17,9 +17,11 @@
 #include <exception>
 #include <format>
 #include <iterator>
+#include <memory>
 #include <new>
 #include <optional>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -28,12 +30,13 @@
 #include "../../../utils/detour.hpp"
 #include "../../../utils/platform.hpp"
 #include "../upscaling/engine_offsets.hpp"
+#include "./gc_reachability.hpp"
 #include "./particle_sort.hpp"
 #include "./render_ring_sync.hpp"
 #include "./texture_upload_pool.hpp"
 
 // Faster paths for engine CPU work: a bit-identical replacement for the fmod import, the sprite particle sort, fewer
-// render thread wakeups, and texture uploads without a staging texture.
+// render thread wakeups, texture uploads without a staging texture, and the garbage collection walk on several threads.
 namespace batmanac::engine_cpu {
 
 using batmanac::upscaling::EngineField;
@@ -76,6 +79,17 @@ constexpr std::size_t RHI_CONTEXT_FIELD = 0x48u;
 // PF_A8R8G8B8. The engine writes BGRA, and its textures are R8G8B8A8_UNORM.
 constexpr std::uint32_t PIXEL_FORMAT_A8R8G8B8 = 2u;
 
+// The walk of the UE3 garbage collection from the root objects, and its slot in the collection task's vtable.
+constexpr std::uintptr_t GC_WALK_OFFSET = 0xAB480u;
+constexpr std::uintptr_t GC_WALK_SLOT_OFFSET = 0xE38CB8u;
+// UObject::AddReferencedObjects.
+constexpr std::uintptr_t BASE_ADD_REFERENCED_OBJECTS_OFFSET = 0xA3950u;
+// The begin and end addresses of the permanent objects.
+constexpr std::uintptr_t PERMANENT_OBJECTS_OFFSET = 0x1243CA4u;
+// The collection task's current object, which the engine names when a collection crashes.
+constexpr std::size_t GC_CURRENT_OBJECT_FIELD = 0x10u;
+constexpr int GC_WORKERS_MAX = 6;
+
 static void* crt_fmod = nullptr;
 static void** fmod_import_slot = nullptr;
 
@@ -110,6 +124,16 @@ struct LockedMip {
 // Only the thread that owns the immediate context locks textures, so these need no lock.
 static std::vector<LockedMip> locked_mips;
 static TextureUploadPool upload_pool;
+
+// Walk(objects), where objects holds the root objects and has room for every object.
+using GcWalkFunction = void(__thiscall*)(void*, EngineArray<GcObject*>*);
+static GcWalkFunction engine_gc_walk = nullptr;
+static void** gc_walk_slot = nullptr;
+using AddReferencedObjectsFunction = void(__thiscall*)(GcObject*, EngineArray<GcObject*>*);
+static GcEngine gc_engine = {};
+static const std::uintptr_t* permanent_objects = nullptr;
+// Created by the first collection.
+static std::unique_ptr<ReachabilityWalker> gc_walker;
 
 // Called through the _CIfmod import with y in st0 and x in st1. Pops both and leaves fmod(x, y) in st0.
 // msvcr90 classifies both with fxam. For a positive normal y, a normal x reaches fprem, which returns x when |x| < y,
@@ -248,6 +272,32 @@ static void __fastcall OnTextureUnlock(void* texture, void*, std::uint32_t mip, 
   context->UpdateSubresource(resource, subresource, nullptr, data, locked->layout.row_pitch, 0u);
   upload_pool.Release(std::move(locked->buffer));
   locked_mips.erase(std::next(locked).base());
+}
+
+static void __fastcall OnGcWalk(void* task, void*, EngineArray<GcObject*>* objects) {
+  try {
+    if (gc_walker == nullptr) {
+      // Leave one core to the calling thread and one to the render thread.
+      const int workers = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) - 2, 1, GC_WORKERS_MAX);
+      gc_walker = std::make_unique<ReachabilityWalker>(static_cast<std::uint32_t>(workers));
+      reshade::log::message(reshade::log::level::info, std::format("batmanac engine cpu: garbage collection walk on {} worker threads", workers).c_str());
+    }
+    gc_walker->Reserve(static_cast<std::uint32_t>(objects->capacity));
+  } catch (const std::exception& error) {
+    // Walk first, because formatting the message can run out of memory too.
+    engine_gc_walk(task, objects);
+    reshade::log::message(reshade::log::level::error, std::format("batmanac engine cpu: cannot set up the garbage collection walk ({}); this collection ran in the engine", error.what()).c_str());
+    return;
+  }
+  gc_engine.permanent_objects_begin = permanent_objects[0];
+  gc_engine.permanent_objects_end = permanent_objects[1];
+  gc_walker->Walk(*objects, gc_engine, [task, objects](GcObject* object, std::vector<GcObject*>* added) {
+    *reinterpret_cast<GcObject**>(static_cast<std::byte*>(task) + GC_CURRENT_OBJECT_FIELD) = object;
+    // The engine allocates this array, so its functions can grow it. The caller only frees it after the walk.
+    objects->count = 0;
+    reinterpret_cast<AddReferencedObjectsFunction>(object->vtable[ADD_REFERENCED_OBJECTS_SLOT])(object, objects);
+    added->insert(added->end(), objects->data, objects->data + objects->count);
+  });
 }
 
 // Swaps the pointer in an IAT or vtable slot from one function to the other. Returns false when the slot held
@@ -394,6 +444,24 @@ static void OnInitDevice(reshade::api::device* device) {
                             std::format("batmanac engine cpu: texture uploads without staging textures at 0x{:08X}", reinterpret_cast<std::uintptr_t>(texture_lock)).c_str());
     }
   }
+
+  if (std::max(GC_WALK_SLOT_OFFSET + sizeof(void*), PERMANENT_OBJECTS_OFFSET + (2u * sizeof(void*))) > image_size) {
+    reshade::log::message(reshade::log::level::warning,
+                          std::format("batmanac engine cpu: the exe image (0x{:X} bytes) ends before the permanent objects at offset 0x{:X}; garbage collections keep the engine's walk", image_size,
+                                      PERMANENT_OBJECTS_OFFSET).c_str());
+  } else {
+    engine_gc_walk = reinterpret_cast<GcWalkFunction>(image + GC_WALK_OFFSET);
+    permanent_objects = reinterpret_cast<const std::uintptr_t*>(image + PERMANENT_OBJECTS_OFFSET);
+    gc_engine.base_add_referenced_objects = image + BASE_ADD_REFERENCED_OBJECTS_OFFSET;
+    auto** walk_slot = reinterpret_cast<void**>(image + GC_WALK_SLOT_OFFSET);
+    if (SwapPointerSlot(walk_slot, reinterpret_cast<void*>(engine_gc_walk), reinterpret_cast<void*>(&OnGcWalk), "garbage collection walk")) {
+      gc_walk_slot = walk_slot;
+      reshade::log::message(reshade::log::level::info,
+                            std::format("batmanac engine cpu: garbage collection walk in slot 0x{:08X}", reinterpret_cast<std::uintptr_t>(walk_slot)).c_str());
+    } else {
+      reshade::log::message(reshade::log::level::warning, "batmanac engine cpu: garbage collection walk slot not swapped; garbage collections keep the engine's walk");
+    }
+  }
 }
 
 static void OnDestroyDevice(reshade::api::device* device) {
@@ -442,6 +510,11 @@ static void OnDestroyDevice(reshade::api::device* device) {
       reshade::log::message(reshade::log::level::error, std::format("batmanac engine cpu: cannot unhook the texture lock ({}){}", error.what(),
                                                                     (pinned ? "; the add-on stays loaded" : "; the add-on could not be pinned")).c_str());
     }
+  }
+  if (gc_walk_slot != nullptr
+      && RestorePointerSlot(gc_walk_slot, reinterpret_cast<void*>(&OnGcWalk), reinterpret_cast<void*>(engine_gc_walk), "garbage collection walk")) {
+    gc_walk_slot = nullptr;
+    gc_walker.reset();
   }
   hooked_device.store(nullptr);
 }

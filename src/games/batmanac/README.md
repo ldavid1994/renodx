@@ -46,6 +46,7 @@ With PhysX on High, the game runs PhysXCore's CUDA kernels through the 32-bit CU
 - **Particle sort:** the sprite particle sort (`Sort<FParticleOrder>`) uses a stable radix sort above 64 entries, in the engine's order (largest key first); smaller sorts and NaN keys stay on the engine's own sort.
 - **Render thread wakeups:** on the render command ring (`GRenderCommandBuffer`), the render thread polls for about 100 us before it sleeps, and the game thread calls `SetEvent` only when the render thread sleeps. Every other event is unchanged.
 - **Streamed texture uploads:** a write-only `FD3D11Texture2D::Lock` hands out a reused CPU buffer (at most 16 MB kept idle) and `Unlock` uploads it with `UpdateSubresource`, instead of creating a staging texture for every mip.
+- **Garbage collection:** the walk that finds every object still in use (UE3's reachability analysis, about 186 000 objects in the open world) runs on up to six worker threads with memory prefetching. It marks the same objects and clears the same references as the engine's walk.
 
 ## Key Settings
 
