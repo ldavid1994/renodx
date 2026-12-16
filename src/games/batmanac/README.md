@@ -1,4 +1,4 @@
-# Batman: Arkham City — HDR, DLAA/FSR, 64-bit PhysX & CPU Fixes (`batmanac`)
+# Batman: Arkham City HDR, DLAA/FSR, 64-bit PhysX & CPU Fixes (`batmanac`)
 
 Native HDR10, DLAA/FSR anti-aliasing, modern AO/DoF/motion blur, a 64-bit GPU PhysX bridge, and UE3 CPU stutter fixes for the **Steam GOTY** release of Batman: Arkham City (DX11, 32-bit).
 
@@ -14,7 +14,7 @@ Native HDR10, DLAA/FSR anti-aliasing, modern AO/DoF/motion blur, a 64-bit GPU Ph
    - **DirectX 11 Features:** On (DX9 is not supported).
    - **Anti-Aliasing:** Off when using DLAA/FSR (enabling MSAA disables DLAA/FSR and custom AO).
    - **Motion Blur:** Off if you want to use the mod's Motion Blur.
-   - **Depth of Field:** Keep **On** in the launcher — turning it off skips the game's color grading. Use the mod's **Depth of Field** slider if you want to turn blur off.
+   - **Depth of Field:** Keep **On** in the launcher; turning it off skips the game's color grading. Use the mod's **Depth of Field** slider if you want to turn blur off.
    - **In-game Brightness:** Leave at 50% and adjust **Game Brightness** in the RenoDX overlay.
 
 ## Features
@@ -47,8 +47,8 @@ Intercepts `PhysXCore.dll`'s 32-bit CUDA calls and executes the original PhysX P
 - **Render ring wakeups:** Short 100 us spin-poll on `GRenderCommandBuffer` before sleeping, skipping redundant `SetEvent` kernel calls when the render thread is already awake.
 - **Staging-free texture uploads:** Replaces per-mip DX11 staging textures in `FD3D11Texture2D::Lock` with a reused CPU upload buffer (capped at 16 MB idle) + `UpdateSubresource`.
 - **Multithreaded GC walk:** Runs UE3's `UObject` reachability walk across up to 6 worker threads with prefetching.
-- **AVX2 / SSE4.1 PhysX ID search:** Vectorizes `PhysXCore.dll!IDPool::getNewID`'s `O(N)` free-list scan (32 IDs/step on AVX2, 16 on SSE4.1), eliminating 20–30 ms PhysX actor-burst hitches.
-- **Automatic `PoolSize` overflow guard:** `BatmanAC.exe` shifts `BmEngine.ini`'s `PoolSize` left by 20 bits into a signed 32-bit int, so values like `2048` or `4096` (including texture pack launcher presets) wrap negative or to zero and cause heavy texture-creation stalls. Any value outside `1..2000` is automatically clamped in memory to half of available GPU VRAM (`512–1536 MiB`) without editing your ini file.
+- **AVX2 / SSE4.1 PhysX ID search:** Vectorizes `PhysXCore.dll!IDPool::getNewID`'s `O(N)` free-list scan (32 IDs/step on AVX2, 16 on SSE4.1), eliminating 20-30 ms PhysX actor-burst hitches.
+- **Automatic `PoolSize` overflow guard:** `BatmanAC.exe` shifts `BmEngine.ini`'s `PoolSize` left by 20 bits into a signed 32-bit int, so values like `2048` or `4096` (including texture pack launcher presets) wrap negative or to zero and cause heavy texture-creation stalls. Any value outside `1..2000` is automatically clamped in memory to half of available GPU VRAM (`512-1536 MiB`) without editing your ini file.
 
 ## Settings Quick Reference
 
@@ -94,8 +94,8 @@ Requires Visual Studio Build Tools (`x86` prompt for the add-on, `x64` prompt fo
   Outputs `build/Release/renodx-batmanac-dlaa-host64.exe` alongside the FSR DLLs.
 
 ## Credits
-- **RenoDX** — ShortFuse and contributors
-- **Prism tone mapper** — Jon
-- **CORTAO** — Daniel Isheden (Fenris Creations), MIT (https://github.com/theagentd/CORTAO)
-- **GT-VBAO** — Intel XeGTAO (MIT, https://github.com/GameTechDev/XeGTAO) with visibility bitmask by Therrien, Levesque & Gilet (2023, https://arxiv.org/abs/2301.11376)
-- **64-bit upscaler helper design** — adapted from ATN's Total War: Attila helper
+- **RenoDX**: ShortFuse and contributors
+- **Prism tone mapper**: Jon
+- **CORTAO**: Daniel Isheden (Fenris Creations), MIT (https://github.com/theagentd/CORTAO)
+- **GT-VBAO**: Intel XeGTAO (MIT, https://github.com/GameTechDev/XeGTAO) with visibility bitmask by Therrien, Levesque & Gilet (2023, https://arxiv.org/abs/2301.11376)
+- **64-bit upscaler helper design**: adapted from ATN's Total War: Attila helper
