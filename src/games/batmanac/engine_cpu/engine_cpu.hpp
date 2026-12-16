@@ -20,7 +20,9 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <span>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -32,11 +34,13 @@
 #include "../upscaling/engine_offsets.hpp"
 #include "./gc_reachability.hpp"
 #include "./particle_sort.hpp"
+#include "./physx_id_pool.hpp"
 #include "./render_ring_sync.hpp"
 #include "./texture_upload_pool.hpp"
 
 // Faster paths for engine CPU work: a bit-identical replacement for the fmod import, the sprite particle sort, fewer
-// render thread wakeups, texture uploads without a staging texture, and the garbage collection walk on several threads.
+// render thread wakeups, texture uploads without a staging texture, the garbage collection walk on several threads, and
+// a vector search for free PhysX object IDs.
 namespace batmanac::engine_cpu {
 
 using batmanac::upscaling::EngineField;
@@ -134,6 +138,12 @@ static GcEngine gc_engine = {};
 static const std::uintptr_t* permanent_objects = nullptr;
 // Created by the first collection.
 static std::unique_ptr<ReachabilityWalker> gc_walker;
+
+// IDPool::getNewID(pool) in PhysXCore.dll. Several threads call it.
+using PhysxGetNewIdFunction = std::uint32_t(__stdcall*)(PhysxIdPool*);
+static PhysxGetNewIdFunction physx_get_new_id_trampoline = nullptr;
+static HMODULE hooked_physx_module = nullptr;
+static FindLowestIdFunction find_lowest_physx_id = nullptr;
 
 // Called through the _CIfmod import with y in st0 and x in st1. Pops both and leaves fmod(x, y) in st0.
 // msvcr90 classifies both with fxam. For a positive normal y, a normal x reaches fprem, which returns x when |x| < y,
@@ -300,6 +310,10 @@ static void __fastcall OnGcWalk(void* task, void*, EngineArray<GcObject*>* objec
   });
 }
 
+static std::uint32_t __stdcall OnPhysxGetNewId(PhysxIdPool* pool) {
+  return TakeId(pool, find_lowest_physx_id);
+}
+
 // Swaps the pointer in an IAT or vtable slot from one function to the other. Returns false when the slot held
 // something else or its protection could not be changed.
 [[nodiscard]] static bool SwapPointerSlot(void** slot, void* from, void* to, std::string_view name) {
@@ -462,6 +476,46 @@ static void OnInitDevice(reshade::api::device* device) {
       reshade::log::message(reshade::log::level::warning, "batmanac engine cpu: garbage collection walk slot not swapped; garbage collections keep the engine's walk");
     }
   }
+
+  if (HMODULE physx_module = GetModuleHandleW(L"PhysXCore.dll"); physx_module == nullptr) {
+    // The game loads PhysX after its first, short-lived device.
+    reshade::log::message(reshade::log::level::info, "batmanac engine cpu: PhysXCore.dll is not loaded yet; the next device hooks its ID search");
+  } else {
+    auto* physx_image = reinterpret_cast<std::uint8_t*>(physx_module);
+    const auto* physx_headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(physx_image + reinterpret_cast<const IMAGE_DOS_HEADER*>(physx_image)->e_lfanew);
+    const std::span sections(IMAGE_FIRST_SECTION(physx_headers), physx_headers->FileHeader.NumberOfSections);
+    const auto text = std::ranges::find_if(sections, [](const IMAGE_SECTION_HEADER& section) {
+      return std::memcmp(section.Name, ".text\0\0", sizeof(section.Name)) == 0;
+    });
+    std::string_view search_name;
+    try {
+      std::vector<std::uint8_t*> matches;
+      if (text != sections.end()) {
+        matches = FindPhysxGetNewId({physx_image + text->VirtualAddress, text->Misc.VirtualSize});
+      }
+      if (matches.size() == 1u) {
+        // A PhysX thread can still be in the hook after its removal, so the add-on stays loaded until the game exits.
+        if (!renodx::utils::platform::PinModule(reinterpret_cast<const void*>(&OnPhysxGetNewId))) {
+          throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "cannot keep the add-on loaded");
+        }
+        const IdSearch search = SupportedIdSearches().front();
+        find_lowest_physx_id = search.find_lowest;
+        physx_get_new_id_trampoline = reinterpret_cast<PhysxGetNewIdFunction>(matches.front());
+        renodx::utils::detour::Install(std::array{renodx::utils::detour::Function(reinterpret_cast<void**>(&physx_get_new_id_trampoline), &OnPhysxGetNewId)});
+        hooked_physx_module = physx_module;
+        search_name = search.name;
+      } else {
+        reshade::log::message(reshade::log::level::warning,
+                              std::format("batmanac engine cpu: PhysXCore.dll holds {} known ID searches instead of one; PhysX keeps its own", matches.size()).c_str());
+      }
+    } catch (const std::exception& error) {
+      physx_get_new_id_trampoline = nullptr;
+      reshade::log::message(reshade::log::level::warning, std::format("batmanac engine cpu: cannot hook the ID search in PhysXCore.dll ({}); PhysX keeps its own", error.what()).c_str());
+    }
+    if (!search_name.empty()) {
+      reshade::log::message(reshade::log::level::info, std::format("batmanac engine cpu: {} ID search for PhysXCore.dll", search_name).c_str());
+    }
+  }
 }
 
 static void OnDestroyDevice(reshade::api::device* device) {
@@ -515,6 +569,20 @@ static void OnDestroyDevice(reshade::api::device* device) {
       && RestorePointerSlot(gc_walk_slot, reinterpret_cast<void*>(&OnGcWalk), reinterpret_cast<void*>(engine_gc_walk), "garbage collection walk")) {
     gc_walk_slot = nullptr;
     gc_walker.reset();
+  }
+  if (physx_get_new_id_trampoline != nullptr) {
+    if (GetModuleHandleW(L"PhysXCore.dll") == hooked_physx_module) {
+      try {
+        renodx::utils::detour::Uninstall(std::array{renodx::utils::detour::Function(reinterpret_cast<void**>(&physx_get_new_id_trampoline), &OnPhysxGetNewId)});
+        physx_get_new_id_trampoline = nullptr;
+      } catch (const std::exception& error) {
+        // PhysX still jumps to the hook. It keeps working, because the add-on stays loaded.
+        reshade::log::message(reshade::log::level::error, std::format("batmanac engine cpu: cannot unhook the ID search in PhysXCore.dll ({})", error.what()).c_str());
+      }
+    } else {
+      // The game unloaded the hooked DLL.
+      physx_get_new_id_trampoline = nullptr;
+    }
   }
   hooked_device.store(nullptr);
 }
