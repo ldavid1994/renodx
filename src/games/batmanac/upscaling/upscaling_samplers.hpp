@@ -190,6 +190,9 @@ static void OnInitSampler(reshade::api::device* device, const reshade::api::samp
     ID3D11SamplerState*& stored_twin = biased_samplers.twins[sampler.handle];
     replaced_twin = stored_twin;
     stored_twin = twin_sampler;
+    if (replaced_twin != twin_sampler) {
+      biased_samplers.changes.fetch_add(1u, std::memory_order_release);
+    }
   });
   if (replaced_twin != nullptr) {
     replaced_twin->Release();
@@ -204,6 +207,7 @@ static void OnDestroySampler(reshade::api::device* device, reshade::api::sampler
       const auto& [game_sampler, twin_sampler] = *twin;
       released_twin = twin_sampler;
       biased_samplers.twins.erase(twin);
+      biased_samplers.changes.fetch_add(1u, std::memory_order_release);
     }
   }
   if (released_twin != nullptr) {
@@ -223,20 +227,16 @@ static void OnPushDescriptors(
   const std::uint32_t first_slot = update.binding + update.array_offset;
   const auto* game_samplers = static_cast<const reshade::api::sampler*>(update.descriptors);
   std::array<ID3D11SamplerState*, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT> bound = {};
-  // Hold references to the twins while binding, because the map can drop one once the lock is released.
-  std::array<ID3D11SamplerState*, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT> referenced_twins = {};
+  // The lookups hold a reference to each twin. Release the ones they displace after the bind.
+  std::array<ID3D11SamplerState*, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT> twins = {};
+  std::array<ID3D11SamplerState*, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT> displaced_twins = {};
   bool replaced = false;
   if (binding_biased_material_texture) {
-    const std::shared_lock lock(biased_samplers.mutex);
+    twin_lookups.Refresh(biased_samplers.changes);
     for (std::uint32_t i = 0u; i < update.count; ++i) {
-      bound[i] = reinterpret_cast<ID3D11SamplerState*>(game_samplers[i].handle);
-      if (auto twin = biased_samplers.twins.find(game_samplers[i].handle); twin != biased_samplers.twins.end()) {
-        const auto& [game_sampler, twin_sampler] = *twin;
-        twin_sampler->AddRef();
-        bound[i] = twin_sampler;
-        referenced_twins[i] = twin_sampler;
-        replaced = true;
-      }
+      twins[i] = twin_lookups.Find(game_samplers[i].handle, biased_samplers.twins, &biased_samplers.mutex, &displaced_twins[i]);
+      bound[i] = (twins[i] != nullptr ? twins[i] : reinterpret_cast<ID3D11SamplerState*>(game_samplers[i].handle));
+      replaced = replaced || twins[i] != nullptr;
     }
   }
   // Every push to the immediate context updates its slots' record. The upscaler uses that record to restore the game
@@ -246,20 +246,21 @@ static void OnPushDescriptors(
       TwinBinding& binding = twin_bindings[first_slot + i];
       auto* game_sampler = reinterpret_cast<ID3D11SamplerState*>(game_samplers[i].handle);
       // For the same twin and game sampler, keep the existing record and its reference.
-      if (referenced_twins[i] != nullptr && binding.twin == referenced_twins[i] && binding.game_sampler == game_sampler) continue;
+      if (twins[i] != nullptr && binding.twin == twins[i] && binding.game_sampler == game_sampler) continue;
       if (binding.game_sampler != nullptr) {
         binding.game_sampler->Release();
       }
       binding = {};
-      if (referenced_twins[i] != nullptr) {
+      if (twins[i] != nullptr) {
         game_sampler->AddRef();
-        binding = {.twin = referenced_twins[i], .game_sampler = game_sampler};
+        binding = {.twin = twins[i], .game_sampler = game_sampler};
       }
     }
   }
-  if (!replaced) return;
-  reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->PSSetSamplers(first_slot, update.count, bound.data());
-  for (ID3D11SamplerState* twin_sampler : referenced_twins) {
+  if (replaced) {
+    reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->PSSetSamplers(first_slot, update.count, bound.data());
+  }
+  for (ID3D11SamplerState* twin_sampler : displaced_twins) {
     if (twin_sampler != nullptr) {
       twin_sampler->Release();
     }

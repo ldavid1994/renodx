@@ -110,26 +110,6 @@ struct RenderingMeshEmitter {
   std::size_t cpu_lock_bytes = 0u;
 };
 static thread_local RenderingMeshEmitter rendering_mesh_emitter;
-// Sets the vertex buffer slots read by a game input layout's elements, or every slot for an unknown layout. Returns
-// whether the layout is known.
-[[nodiscard]] static bool ReadVertexSlotsOf(ID3D11InputLayout* input_layout, std::bitset<CAPTURED_VERTEX_BUFFER_SLOTS>* read_slots) {
-  bool known_layout = false;
-  input_layout_elements.if_contains(reinterpret_cast<std::uintptr_t>(input_layout), [&](const auto& entry) {
-    const auto& [layout, elements] = entry;
-    known_layout = true;
-    // The first half holds the game elements.
-    for (const D3D11_INPUT_ELEMENT_DESC& element : std::span(elements).first(elements.size() / 2u)) {
-      if (element.InputSlot < read_slots->size()) {
-        read_slots->set(element.InputSlot);
-      }
-    }
-  });
-  if (!known_layout) {
-    read_slots->set();
-  }
-  return known_layout;
-}
-
 // Releases a view state's add-on view buffers for both frame parities.
 static void ReleaseViewStateViews(std::array<FamilyView, 2>* views) {
   for (FamilyView& view : *views) {
@@ -286,6 +266,8 @@ static void NoteEngineLock(const void* handle, std::uint32_t offset, std::uint32
     written->locked_size = size;
     written->byte_width = desc.ByteWidth;
   };
+  // Opening a lock changes nothing that draws read, so count only a new record.
+  bool added = false;
   engine_written.lazy_emplace_l(
       key, [&](auto& entry) {
         auto& [buffer, written] = entry;
@@ -295,7 +277,11 @@ static void NoteEngineLock(const void* handle, std::uint32_t offset, std::uint32
         EngineWrittenBuffer created = {.lifetime = ++engine_written_lifetimes};
         open(&created);
         construct(key, std::move(created));
+        added = true;
       });
+  if (added) {
+    engine_written_changes.Count(key);
+  }
 }
 
 // Runs before the original frees a DEFAULT buffer's block. Copies the new version's bytes of a vertex buffer that was
@@ -353,29 +339,8 @@ static void NoteEngineUnlock(const void* handle, bool vertex_buffer) {
     written.bytes = std::move(bytes);
     written.morph_inputs = (vertex_buffer ? rebuilding_morph_inputs : nullptr);
   });
-}
-
-// Returns the record identifier of a buffer that the draw binds. A buffer that no lock has written yet (created with
-// its contents) gets a record at version 0, so its first lock after the draw counts as a rewrite. Returns 0 for a
-// DYNAMIC buffer that no lock wrote (an RHI ring buffer).
-[[nodiscard]] static std::uint64_t RecordDrawnBuffer(ID3D11Buffer* buffer) {
-  const auto key = reinterpret_cast<std::uintptr_t>(buffer);
-  std::uint64_t lifetime = 0u;
-  auto read_lifetime = [&](const auto& entry) {
-    const auto& [buffer_key, record] = entry;
-    lifetime = record.lifetime;
-  };
-  if (engine_written.if_contains(key, read_lifetime)) return lifetime;
-  D3D11_BUFFER_DESC desc = {};
-  buffer->GetDesc(&desc);
-  if (desc.Usage == D3D11_USAGE_DYNAMIC) return 0u;
-  engine_written.lazy_emplace_l(
-      key, read_lifetime,
-      [&](const auto& construct) {
-        lifetime = ++engine_written_lifetimes;
-        construct(key, EngineWrittenBuffer{.lifetime = lifetime});
-      });
-  return lifetime;
+  // Count it before the lock ends too, so the next player render sees every version of this one.
+  engine_written_changes.Count(key);
 }
 
 static void* __fastcall OnLockVertexBuffer(void* rhi, void*, void* handle, std::uint32_t offset, std::uint32_t size, std::uint32_t read_only) {

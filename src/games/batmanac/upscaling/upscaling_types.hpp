@@ -699,7 +699,8 @@ struct UnknownLayoutBinds {
   bool mixed = false;
 };
 
-// A vertex or index buffer that the engine RHI locked for writing or that a draw read.
+// A vertex or index buffer that the engine RHI locked for writing or that a draw read. DrawnBuffer holds the versions
+// that player renders drew.
 struct EngineWrittenBuffer {
   // Unique identifier of the record. A new buffer at a destroyed buffer's address gets a new one.
   std::uint64_t lifetime = 0u;
@@ -721,10 +722,6 @@ struct EngineWrittenBuffer {
   std::shared_ptr<const std::vector<std::byte>> bytes;
   // Morph targets and weights that the engine morph delta rebuild read, when it wrote the current version.
   std::shared_ptr<const MorphInputs> morph_inputs;
-  // The version drawn by each of the last two player renders.
-  std::array<DrawnVersion, 2> drawn = {};
-  // Binds in each of the last two player renders through unknown input layouts, at a binding that may be read.
-  std::array<UnknownLayoutBinds, 2> unknown_layout_binds = {};
 };
 
 // An add-on copy of one version of an engine-written vertex buffer. Replays bind it in place of the original.

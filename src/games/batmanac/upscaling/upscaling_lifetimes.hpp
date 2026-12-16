@@ -132,17 +132,6 @@ static std::uintptr_t EngineBufferKey(const void* handle) {
   return (handle == nullptr ? 0u : reinterpret_cast<std::uintptr_t>(handle) - 4u);
 }
 
-// Returns whether the engine wrote a buffer after the player render before frame drew it. That is the case when the
-// version that render drew, or bound through an unknown input layout, is not the current one, or when it bound two
-// versions. If that render did not draw the buffer, any unlock in this render counts.
-static bool WrittenSinceDrawn(const EngineWrittenBuffer& record, std::uint64_t frame) {
-  const UnknownLayoutBinds& unknown_layout = record.unknown_layout_binds[(frame - 1u) & 1u];
-  const bool unknown_layout_rewritten = unknown_layout.frame + 1u == frame && (unknown_layout.mixed || unknown_layout.version != record.version);
-  const DrawnVersion& previous = record.drawn[(frame - 1u) & 1u];
-  if (previous.frame + 1u == frame) return unknown_layout_rewritten || previous.mixed || previous.version != record.version;
-  return unknown_layout_rewritten || record.written_render == frame;
-}
-
 // Queues an engine object's destruction so the render thread can erase its records. Call with the queue's lock held.
 // Stores the last player render that can still draw what the engine passed to the render thread before the destruction.
 // That is the next one, because the engine frame-end wait keeps the render thread at most one frame behind.

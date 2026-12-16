@@ -746,27 +746,17 @@ static void ClearRecordedDraws(bool release_uploads) {
   // version 0, so a first engine lock before the replay counts as a rewrite. Empty for an RHI ring buffer (DYNAMIC
   // without a record).
   auto engine_version = [](ID3D11Buffer* buffer) {
-    std::optional<std::uint64_t> version;
-    auto read_version = [&]() {
-      engine_written.if_contains(reinterpret_cast<std::uintptr_t>(buffer), [&](const auto& entry) {
-        const auto& [key, record] = entry;
-        version = record.version;
-      });
-    };
-    read_version();
-    if (!version.has_value() && RecordDrawnBuffer(buffer) != 0u) {
-      read_version();
-    }
-    return version;
+    const DrawnBuffer* const entry = RecordDrawnBuffer(&resolve_state.drawn_buffers, buffer);
+    return (entry != nullptr ? std::optional(entry->version) : std::nullopt);
   };
   auto is_dynamic = [](ID3D11Buffer* buffer) {
     D3D11_BUFFER_DESC desc = {};
     buffer->GetDesc(&desc);
     return desc.Usage == D3D11_USAGE_DYNAMIC;
   };
-  std::bitset<RECORDED_VERTEX_BUFFER_SLOTS> read_slots;
   // An unknown layout counts as reading every slot, so every bound buffer is recorded.
-  [[maybe_unused]] const bool known_layout = ReadVertexSlotsOf(recorded.input_layout, &read_slots);
+  static_assert(RECORDED_VERTEX_BUFFER_SLOTS == CAPTURED_VERTEX_BUFFER_SLOTS);
+  const std::bitset<RECORDED_VERTEX_BUFFER_SLOTS>& read_slots = FindLayoutReads(&resolve_state.layout_lookups, reinterpret_cast<std::uintptr_t>(recorded.input_layout)).read_slots;
   // A DYNAMIC buffer that no engine lock wrote is an RHI ring buffer and is rewritten before the replay. It can be
   // replayed only as DrawPrimitiveUP's vertices, which the RHI copies to slot 0. Copy them into the slot's upload now.
   context->IAGetVertexBuffers(0u, RECORDED_VERTEX_BUFFER_SLOTS, recorded.vertex_buffers.data(), recorded.strides.data(), recorded.offsets.data());

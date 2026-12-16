@@ -700,12 +700,8 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
     for (std::size_t buffer_slot = 0u; buffer_slot < draw.buffer_versions.size(); ++buffer_slot) {
       if (!draw.buffer_versions[buffer_slot].has_value()) continue;
       ID3D11Buffer* const buffer = (buffer_slot < RECORDED_VERTEX_BUFFER_SLOTS ? draw.vertex_buffers[buffer_slot] : draw.index_buffer);
-      std::uint64_t version = 0u;
-      engine_written.if_contains(reinterpret_cast<std::uintptr_t>(buffer), [&](const auto& entry) {
-        const auto& [key, record] = entry;
-        version = record.version;
-      });
-      written_since = written_since || version != *draw.buffer_versions[buffer_slot];
+      const DrawnBuffer* const entry = FindDrawnBuffer(&resolve_state.drawn_buffers, reinterpret_cast<std::uintptr_t>(buffer));
+      written_since = written_since || (entry != nullptr ? entry->version : 0u) != *draw.buffer_versions[buffer_slot];
     }
     if (written_since) {
       CountSkip(Skip::PARTICLE_WRITTEN_BEFORE_REPLAY, draw.pixel_shader_hash);
@@ -880,14 +876,15 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
   copy_to_resolved_texture();
 }
 
-// Erases the uploads of destroyed constant buffers, the replay copies of destroyed vertex buffers and the records
-// listed under destroyed index buffers. A new buffer at the same address then starts without values or a last frame.
+// Erases the uploads of destroyed constant buffers, the drawn versions and replay copies of destroyed vertex and index
+// buffers, and the records listed under destroyed index buffers. A new buffer at the same address then starts without values or a last frame.
 // Render thread only.
 static void ForgetDestroyedBuffers() {
   if (!destroyed_buffers.pending.load(std::memory_order_acquire)) return;
   const std::unique_lock lock(destroyed_buffers.mutex);
   for (const std::uint64_t handle : destroyed_buffers.handles) {
     resolve_state.uploaded_constants.erase(handle);
+    resolve_state.drawn_buffers.erase(static_cast<std::uintptr_t>(handle));
     EraseListedRecords(KeyedObject::INDEX_BUFFER, handle, UINT64_MAX);
     if (const auto replayed = resolve_state.replayed_streams.find(handle); replayed != resolve_state.replayed_streams.end()) {
       auto& [replayed_handle, replayed_stream] = *replayed;

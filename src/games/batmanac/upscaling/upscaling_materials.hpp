@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -195,8 +196,16 @@ constexpr std::size_t POST_LOAD_INSTANCE_WRITER = 9u;
 struct MaterialWriters {
   std::shared_mutex mutex;
   std::uint32_t in_flight = 0u;
+  // Incremented at each entry and return, under the mutex. An answer about a material stays valid while it is unchanged.
+  std::atomic<std::uint32_t> changes = 0u;
 };
 static MaterialWriters material_writers;
+
+// An answer of ShaderAnimatedDraw with the material_writers changes read before it.
+struct AnimatedAnswer {
+  bool animated = false;
+  std::uint32_t material_changes = 0u;
+};
 
 // Stamps the written object, and what GetMaterial reads through it, with the player render. Runs at the function's
 // entry and again at its return.
@@ -228,6 +237,8 @@ static std::uintptr_t __fastcall OnMaterialResolutionWrite(void* object, void*, 
     // failure interrupts the stamps, the count stays too high rather than too low.
     if (entering) {
       ++material_writers.in_flight;
+      // Count it before the stamps, which an allocation failure can interrupt.
+      material_writers.changes.fetch_add(1u, std::memory_order_release);
     }
     {
       const std::shared_lock render_lock(shared_player_render.mutex);
@@ -241,6 +252,7 @@ static std::uintptr_t __fastcall OnMaterialResolutionWrite(void* object, void*, 
     if (!entering) {
       --material_writers.in_flight;
     }
+    material_writers.changes.fetch_add(1u, std::memory_order_release);
   };
   // The FMaterial is being destroyed, so the render thread erases its time reads.
   if constexpr (WRITER == DESTROY_MATERIAL_WRITER) {

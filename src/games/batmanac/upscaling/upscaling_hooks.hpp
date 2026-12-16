@@ -126,7 +126,7 @@ static void __fastcall OnDestroyVertexShader(void* shader, void*) {
     const std::unique_lock lock(shared_shader_states.mutex);
     const auto held = shared_shader_states.held_states_by_vertex_shader.find(reinterpret_cast<std::uintptr_t>(shader) + RHI_RESOURCE_HANDLE_OFFSET);
     if (held == shared_shader_states.held_states_by_vertex_shader.end()) return;
-    shared_shader_states.ended_states.insert(shared_shader_states.ended_states.end(), held->second.begin(), held->second.end());
+    ended_shader_states.Add(held->second);
     shared_shader_states.held_states_by_vertex_shader.erase(held);
   });
   destroy_vertex_shader_trampoline(shader);
@@ -135,18 +135,18 @@ static void __fastcall OnDestroyVertexShader(void* shader, void*) {
 static void* __cdecl OnFindShaderState(std::uintptr_t argument_0, std::uintptr_t argument_1, std::uintptr_t argument_2, std::uintptr_t argument_3, std::uintptr_t argument_4,
                                        std::uintptr_t argument_5, std::uintptr_t argument_6) {
   if (GetCurrentThreadId() == render_thread_id.load(std::memory_order_relaxed)) {
-    std::vector<std::uintptr_t> ended_states;
-    RhiReferenceFunction release_state = nullptr;
-    void* rhi = nullptr;
-    {
-      const std::unique_lock lock(shared_shader_states.mutex);
-      ended_states.swap(shared_shader_states.ended_states);
-      release_state = shared_shader_states.release_state;
-      rhi = shared_shader_states.rhi;
-    }
-    // Release outside the lock, since it can run the state's destructor, which releases D3D11 objects.
-    for (const std::uintptr_t state : ended_states) {
-      release_state(rhi, state);
+    if (const std::vector<std::uintptr_t> ended_states = ended_shader_states.Take(); !ended_states.empty()) {
+      RhiReferenceFunction release_state = nullptr;
+      void* rhi = nullptr;
+      {
+        const std::shared_lock lock(shared_shader_states.mutex);
+        release_state = shared_shader_states.release_state;
+        rhi = shared_shader_states.rhi;
+      }
+      // Release outside the lock, since it can run the state's destructor, which releases D3D11 objects.
+      for (const std::uintptr_t state : ended_states) {
+        release_state(rhi, state);
+      }
     }
   }
   return find_shader_state_trampoline(argument_0, argument_1, argument_2, argument_3, argument_4, argument_5, argument_6);

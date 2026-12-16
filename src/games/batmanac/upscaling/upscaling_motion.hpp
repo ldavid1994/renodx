@@ -369,21 +369,6 @@ static void ReleaseCharacterTargets() {
   ResetMotionBatch();
 }
 
-// State of a buffer read by a draw of a replayed pass.
-// - Whether the engine wrote it after the previous player render drew it, so the version drawn then is not the current
-//   one. If that render did not draw it, any later unlock counts.
-// - Its record identifier (0 for none), the version that render drew, and the return address of its last lock.
-// - For a morph delta buffer, the inputs of the rebuild that wrote it.
-// A DYNAMIC buffer that no lock wrote is one of the RHI's ring buffers, filled from CPU data at every draw.
-struct StreamWrite {
-  bool written = false;
-  std::uint64_t lifetime = 0u;
-  std::uint64_t version = 0u;
-  DrawnVersion previous_drawn;
-  std::uintptr_t writer = 0u;
-  std::shared_ptr<const MorphInputs> morph_inputs;
-};
-
 // Vertex streams that a draw's input layout reads, and the write state of each one and of the index buffer. All streams
 // count as read when the layout's elements are unknown. A buffer that an earlier draw left bound in another slot does
 // not belong to this draw.
@@ -394,6 +379,10 @@ struct DrawnStreams {
   std::uintptr_t input_layout = 0u;
   std::array<StreamWrite, CAPTURED_VERTEX_BUFFER_SLOTS> stream_writes = {};
   StreamWrite index_write;
+  // The bound index buffer (compared only) and its offset, which identify an indexed draw's mesh. 0 for a non-indexed
+  // draw, which ignores the binding left by the previous draw.
+  std::uintptr_t index_buffer = 0u;
+  std::uint32_t index_offset = 0u;
 };
 
 // Records the depth of the frame's first immediate mask or motion draw. The check before the upscaler runs against it.
@@ -898,8 +887,9 @@ struct RecordedMotion {
 
 // Issues a moving draw (skinned, CPU-animated, or a moved or shader-animated static mesh) and streams out its positions
 // for its motion or mask. Returns true when it issued the draw, so the original is skipped.
+// animated_without_tessellation is ShaderAnimatedDraw's answer for the draw without tessellation, when already known.
 [[nodiscard]] static bool MarkCharacter(reshade::api::command_list* cmd_list, const DrawArguments& draw, std::uint32_t vertex_shader, const DrawnStreams& drawn_streams,
-                                        renodx::utils::state::CommandListStateCache* state_cache) {
+                                        const std::optional<AnimatedAnswer>& animated_without_tessellation, renodx::utils::state::CommandListStateCache* state_cache) {
   MarkedDraw marked = {.vertex_shader = vertex_shader};
   // Only the engine mesh draw identifies the mesh of a draw. A mesh element draw whose material setup did not reach its
   // DrawMesh gets no motion.
@@ -970,44 +960,36 @@ struct RecordedMotion {
   marked.tessellated = marked.hull_shader_hash != 0u;
   bool stream_out_pending = false;
   {
-    const std::shared_lock lock(motion_shaders.mutex);
-    const auto found = motion_shaders.vertex_shaders.find(marked.vertex_shader);
-    if (found == motion_shaders.vertex_shaders.end()) return CountSkip(Skip::NOT_MOTION_SHADER, marked.vertex_shader);
-    const auto& [hash, shader] = *found;
-    marked.reads_object_transform = shader.reads_object_transform;
-    marked.vertex_constant_slots = shader.constant_slots;
-    marked.declared_rows[0] = shader.constant_rows;
-    marked.stream_out_shader = shader.stream_out_shader;
+    // Only the render thread changes a stored shader, so reading one needs no lock.
+    const MotionVertexShader* const shader =
+        resolve_state.vertex_shader_lookups.Find(marked.vertex_shader, &motion_shaders.vertex_shaders, &motion_shaders.mutex, motion_shaders.inserts);
+    if (shader == nullptr) return CountSkip(Skip::NOT_MOTION_SHADER, marked.vertex_shader);
+    marked.reads_object_transform = shader->reads_object_transform;
+    marked.vertex_constant_slots = shader->constant_slots;
+    marked.declared_rows[0] = shader->constant_rows;
+    marked.stream_out_shader = shader->stream_out_shader;
     // A shader that feeds tessellation streams out nothing and keeps its bytecode for velocity copies.
-    stream_out_pending = !shader.code.empty() && shader.position_register != UINT32_MAX;
-    marked.position_register = shader.position_register;
-    if (const auto domain = motion_shaders.domain_shaders.find(marked.domain_shader_hash); domain != motion_shaders.domain_shaders.end()) {
-      const auto& [domain_hash, domain_shader] = *domain;
-      marked.domain_position_register = domain_shader.position_register;
-      marked.declared_rows[2] = domain_shader.constant_rows;
+    stream_out_pending = !shader->code.empty() && shader->position_register != UINT32_MAX;
+    marked.position_register = shader->position_register;
+    if (const MotionDomainShader* const domain_shader =
+            resolve_state.domain_shader_lookups.Find(marked.domain_shader_hash, &motion_shaders.domain_shaders, &motion_shaders.mutex, motion_shaders.inserts);
+        domain_shader != nullptr) {
+      marked.domain_position_register = domain_shader->position_register;
+      marked.declared_rows[2] = domain_shader->constant_rows;
     }
   }
   // Whether the engine animates the draw's vertices in its shaders. Sprite, beam, trail and lens flare draws do not
   // take this path. Their depth-writing sprite quads replay last render's quads, and the others take the mask.
-  marked.shader_animated = !marked.particle_sprites
-                           && ShaderAnimatedDraw(mesh_bracket.material, next_scene_info.scene_info, (SetUpForDrawnMesh(next_scene_info.mesh) ? next_scene_info.mesh : 0u),
-                                                 mesh_bracket.static_element, mesh_bracket.pass, marked.tessellated);
-  // Returns the bound index buffer's address and offset, which identify an indexed draw's mesh. A non-indexed draw
-  // ignores the binding left by the previous draw.
-  auto bound_index_buffer = [&]() {
-    std::pair<std::uint64_t, std::uint64_t> bound = {};
-    if (draw.indexed) {
-      ID3D11Buffer* index_buffer = nullptr;
-      DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
-      UINT index_offset = 0u;
-      context->IAGetIndexBuffer(&index_buffer, &index_format, &index_offset);
-      if (index_buffer != nullptr) {
-        bound = {reinterpret_cast<std::uintptr_t>(index_buffer), index_offset};
-        index_buffer->Release();
-      }
+  if (!marked.particle_sprites) {
+    // A function that changes materials may have started or returned since the answer. Ask again then.
+    if (!marked.tessellated && animated_without_tessellation.has_value()
+        && animated_without_tessellation->material_changes == material_writers.changes.load(std::memory_order_acquire)) {
+      marked.shader_animated = animated_without_tessellation->animated;
+    } else {
+      marked.shader_animated = ShaderAnimatedDraw(mesh_bracket.material, next_scene_info.scene_info, (SetUpForDrawnMesh(next_scene_info.mesh) ? next_scene_info.mesh : 0u),
+                                                  mesh_bracket.static_element, mesh_bracket.pass, marked.tessellated);
     }
-    return bound;
-  };
+  }
   // Transform update or re-attach of the draw's primitive since the last player render, if any.
   const auto moved = resolve_state.proxy_transforms.find(SetUpForDrawnMesh(next_scene_info.mesh) ? next_scene_info.scene_info : 0u);
   marked.moved_transform = (moved == resolve_state.proxy_transforms.end() ? nullptr : &moved->second);
@@ -1314,7 +1296,8 @@ struct RecordedMotion {
         }
       }
     }
-    const auto [index_buffer, index_offset] = bound_index_buffer();
+    const std::uint64_t index_buffer = drawn_streams.index_buffer;
+    const std::uint64_t index_offset = drawn_streams.index_offset;
     // The draw key is FNV-1a over what identifies the draw's mesh. It leaves out the vertex buffers, which cloth
     // alternates between frames.
     // - The scene object (none for CPU cloth and debris), a skinned draw's mesh object, and the hull and domain
@@ -1760,7 +1743,7 @@ struct RecordedMotion {
       }
       // Without a cached last frame, the draw's range in last frame's bytes is known only if that render used a single
       // binding for the buffer and this draw uses the same one.
-      const DrawnVersion& previous_drawn = stream_write.previous_drawn;
+      const DrawnVersion& previous_drawn = *stream_write.previous_drawn;
       const bool same_range = !previous_drawn.several_bindings && previous_drawn.binding == std::pair<std::uint32_t, std::uint32_t>{bindings.vertex_offsets[slot], bindings.vertex_strides[slot]};
       ID3D11Buffer* const replayed = (same_range ? previous_bytes(buffer_key, previous_drawn) : nullptr);
       if (replayed == nullptr) {
@@ -1776,10 +1759,9 @@ struct RecordedMotion {
     // The engine rewrote the morph delta buffer this frame, but the draw does not bind it in a slot that the replay
     // could replace.
     if (morph_buffer != 0u && !morph_slot.has_value()) {
-      engine_written.if_contains(morph_buffer, [&](const auto& entry) {
-        const auto& [key, record] = entry;
-        morph_deltas_unknown = WrittenSinceDrawn(record, frame);
-      });
+      if (const DrawnBuffer* const deltas = FindDrawnBuffer(&resolve_state.drawn_buffers, morph_buffer); deltas != nullptr) {
+        morph_deltas_unknown = WrittenSinceDrawn(*deltas, frame);
+      }
     }
     // An index buffer written after the previous player render drew it no longer holds the indices of last frame's
     // shape. Two kinds of draw are exempt.
@@ -2126,13 +2108,12 @@ struct RecordedMotion {
         }
         // Use the version drawn by the previous player render, if it is the one this draw read.
         DrawnVersion previous_drawn;
-        engine_written.if_contains(previous_stream, [&](const auto& entry) {
-          const auto& [buffer, record] = entry;
-          const DrawnVersion& drawn = record.drawn[(frame - 1u) & 1u];
-          if (previous_lifetime != 0u && record.lifetime == previous_lifetime && drawn.version == bindings.captured->vertex_stream_versions[previous_set][slot]) {
+        if (const DrawnBuffer* const record = FindDrawnBuffer(&resolve_state.drawn_buffers, previous_stream); record != nullptr) {
+          const DrawnVersion& drawn = record->drawn[(frame - 1u) & 1u];
+          if (record->lifetime == previous_lifetime && drawn.version == bindings.captured->vertex_stream_versions[previous_set][slot]) {
             previous_drawn = drawn;
           }
-        });
+        }
         if (ID3D11Buffer* const replayed = previous_bytes(previous_stream, previous_drawn); replayed != nullptr) {
           bindings.previous_vertex_buffers[slot] = replayed;
           continue;

@@ -69,7 +69,9 @@
 namespace batmanac::upscaling {
 
 static void OnDestroyPipeline(reshade::api::device* /*device*/, reshade::api::pipeline pipeline) {
-  input_layout_elements.erase(pipeline.handle);
+  if (input_layout_elements.erase(pipeline.handle) != 0u) {
+    input_layout_changes.Count(pipeline.handle);
+  }
   instanced_translation_parameters.erase(static_cast<std::uintptr_t>(pipeline.handle));
 }
 
@@ -156,6 +158,8 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
   const reshade::api::resource_usage usage = device->get_resource_desc(resource).usage;
   if ((usage & (reshade::api::resource_usage::vertex_buffer | reshade::api::resource_usage::index_buffer)) != 0) {
     engine_written.erase(static_cast<std::uintptr_t>(resource.handle));
+    // Count it without a record too, because the render thread also remembers buffers that have none.
+    engine_written_changes.Count(resource.handle);
   }
   if (render_scene_trampoline == nullptr
       || (usage & (reshade::api::resource_usage::constant_buffer | reshade::api::resource_usage::vertex_buffer | reshade::api::resource_usage::index_buffer)) == 0) return;
@@ -184,6 +188,24 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
     renodx::utils::state::CommandListStateCache state_cache;
     const std::uint32_t vertex_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader, &state_cache);
     CaptureViewBuffer(context);
+    // The draw's bound index buffer (held by the context, not referenced here) and its offset, read once.
+    std::optional<std::pair<ID3D11Buffer*, UINT>> bound_index_buffer;
+    auto read_index_buffer = [&]() {
+      if (!bound_index_buffer.has_value()) {
+        ID3D11Buffer* index_buffer = nullptr;
+        DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
+        UINT index_offset = 0u;
+        if (draw.indexed) {
+          context->IAGetIndexBuffer(&index_buffer, &index_format, &index_offset);
+        }
+        if (index_buffer != nullptr) {
+          index_buffer->Release();
+        }
+        bound_index_buffer.emplace(index_buffer, (index_buffer != nullptr ? index_offset : 0u));
+      }
+      return *bound_index_buffer;
+    };
+    std::optional<AnimatedAnswer> animated_without_tessellation;
     // At a player-view draw of a tessellated or shader-animated mesh, moving or not, cache the rows of the engine-set
     // slots from the engine RHI's CPU copies, per primitive section. A draw with no cached last frame rebuilds last
     // frame's constants from the material Set's values instead.
@@ -191,9 +213,12 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
       const std::uint64_t frame = resolve_state.player_render;
       const auto view_slot = static_cast<std::uint32_t>(frame & 1u);
       const std::uint32_t hull_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::hull_shader, &state_cache);
-      const bool history_draw = hull_shader != 0u
-                                || ShaderAnimatedDraw(mesh_bracket.material, next_scene_info.scene_info, (SetUpForDrawnMesh(next_scene_info.mesh) ? next_scene_info.mesh : 0u),
-                                                      mesh_bracket.static_element, mesh_bracket.pass, false);
+      if (hull_shader == 0u) {
+        const std::uint32_t material_changes = material_writers.changes.load(std::memory_order_acquire);
+        animated_without_tessellation = {.animated = ShaderAnimatedDraw(mesh_bracket.material, next_scene_info.scene_info, next_scene_info.mesh, mesh_bracket.static_element, mesh_bracket.pass, false),
+                                         .material_changes = material_changes};
+      }
+      const bool history_draw = !animated_without_tessellation.has_value() || animated_without_tessellation->animated;
       // Only draws of a view family that contains the player's view this frame.
       const bool player_view = IsPlayerViewDraw();
       // Cache the material values that each stage of the draw reads. They come from the stage's last Set, which belongs
@@ -228,11 +253,12 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
         // Set on this thread before the draw, or none when that Set was for another proxy.
         // A later draw of the scene info that switches to tessellation finds no hull or domain entry and reads the
         // proxy's record instead.
+        const std::shared_ptr<const MaterialValues> no_values;
         for (std::size_t stage = 0u; stage < material_set_calls.size(); ++stage) {
           if (stage != 0u && hull_shader == 0u) continue;
           const MaterialSetCall& set_call = material_set_calls[stage];
           const bool proxy_set = set_call.proxy == mesh_bracket.material && set_call.frame == frame;
-          const std::shared_ptr<const MaterialValues> read_values = (proxy_set ? set_call.values : nullptr);
+          const std::shared_ptr<const MaterialValues>& read_values = (proxy_set ? set_call.values : no_values);
           record(&entries, stage, read_values);
           // A long-lived proxy's record takes the stages of the draw from the Set of that proxy. Those are the values
           // that the engine evaluated into the proxy's cache, and draws of every scene info with the proxy read them.
@@ -247,23 +273,23 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
         // Constant buffer slots that each stage's shader declares, and the number of rows in each.
         std::array<std::uint16_t, 3> declared_slots = {};
         std::array<std::array<std::uint16_t, VERTEX_CONSTANT_SLOTS>, 3> declared_rows = {};
-        {
-          const std::shared_lock lock(motion_shaders.mutex);
-          if (const auto shader = motion_shaders.vertex_shaders.find(vertex_shader); shader != motion_shaders.vertex_shaders.end()) {
-            const auto& [hash, motion_shader] = *shader;
-            declared_slots[0] = motion_shader.constant_slots;
-            declared_rows[0] = motion_shader.constant_rows;
-          }
-          if (const auto shader = motion_shaders.hull_shaders.find(hull_shader); shader != motion_shaders.hull_shaders.end()) {
-            const auto& [hash, motion_shader] = *shader;
-            declared_slots[1] = motion_shader.constant_slots;
-            declared_rows[1] = motion_shader.constant_rows;
-          }
-          if (const auto shader = motion_shaders.domain_shaders.find(domain_shader); shader != motion_shaders.domain_shaders.end()) {
-            const auto& [hash, motion_shader] = *shader;
-            declared_slots[2] = motion_shader.constant_slots;
-            declared_rows[2] = motion_shader.constant_rows;
-          }
+        if (const MotionVertexShader* const shader =
+                resolve_state.vertex_shader_lookups.Find(vertex_shader, &motion_shaders.vertex_shaders, &motion_shaders.mutex, motion_shaders.inserts);
+            shader != nullptr) {
+          declared_slots[0] = shader->constant_slots;
+          declared_rows[0] = shader->constant_rows;
+        }
+        if (const MotionHullShader* const shader =
+                resolve_state.hull_shader_lookups.Find(hull_shader, &motion_shaders.hull_shaders, &motion_shaders.mutex, motion_shaders.inserts);
+            shader != nullptr) {
+          declared_slots[1] = shader->constant_slots;
+          declared_rows[1] = shader->constant_rows;
+        }
+        if (const MotionDomainShader* const shader =
+                resolve_state.domain_shader_lookups.Find(domain_shader, &motion_shaders.domain_shaders, &motion_shaders.mutex, motion_shaders.inserts);
+            shader != nullptr) {
+          declared_slots[2] = shader->constant_slots;
+          declared_rows[2] = shader->constant_rows;
         }
         const std::size_t stages = (hull_shader == 0u ? 1u : 3u);
         // Get each stage's buffers from its first to its last declared slot.
@@ -281,18 +307,13 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
             context->DSGetConstantBuffers(first, count, fetched);
           }
         }
-        ID3D11Buffer* index_buffer = nullptr;
-        DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
-        UINT index_offset = 0u;
-        if (draw.indexed) {
-          context->IAGetIndexBuffer(&index_buffer, &index_format, &index_offset);
-        }
+        const auto [index_buffer, index_offset] = read_index_buffer();
         const std::uint64_t primitive_key = PrimitiveKey(next_scene_info.scene_info, vertex_shader, hull_shader, domain_shader, reinterpret_cast<std::uintptr_t>(index_buffer),
-                                                         (index_buffer != nullptr ? index_offset : 0u), draw);
+                                                         index_offset, draw);
         std::uint64_t index_lifetime = 0u;
         if (index_buffer != nullptr) {
-          index_lifetime = RecordDrawnBuffer(index_buffer);
-          index_buffer->Release();
+          const DrawnBuffer* const drawn_indices = RecordDrawnBuffer(&resolve_state.drawn_buffers, index_buffer);
+          index_lifetime = (drawn_indices != nullptr ? drawn_indices->lifetime : 0u);
         }
         const auto [primitive_entry, primitive_added] = resolve_state.primitive_constants.try_emplace(primitive_key);
         auto& [recorded_key, primitive] = *primitive_entry;
@@ -326,10 +347,10 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
         }
       }
     }
-    const std::uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader, &state_cache);
     // A zero count is an empty draw, or DrawAuto, whose vertex count is in the stream output. Neither is held back or
     // issued again.
     if (draw.count == 0u || draw.instance_count == 0u) return;
+    const std::uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader, &state_cache);
 
     // Whether this render has already attempted its upscale, successfully or not. Draws held back now would be replayed
     // after effects drawn since.
@@ -531,80 +552,42 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
     if (scene_draw && aa_resolving.load() && mesh_bracket.mesh != 0u && InReplayedPass()) {
       ID3D11InputLayout* input_layout = nullptr;
       context->IAGetInputLayout(&input_layout);
-      drawn_streams.known_layout = ReadVertexSlotsOf(input_layout, &drawn_streams.read_streams);
+      const LayoutReads& layout_reads = FindLayoutReads(&resolve_state.layout_lookups, reinterpret_cast<std::uintptr_t>(input_layout));
+      drawn_streams.known_layout = layout_reads.known_layout;
+      drawn_streams.read_streams = layout_reads.read_slots;
       drawn_streams.input_layout = reinterpret_cast<std::uintptr_t>(input_layout);
       if (input_layout != nullptr) {
         input_layout->Release();
       }
       const std::uint64_t frame = resolve_state.player_render;
-      // A draw through an unknown input layout may not read the buffer. It takes the buffer's state, and records only
-      // that this render bound it at a binding that may be read. A buffer without a record is an RHI ring buffer and
-      // counts as written.
-      auto note_drawn = [&](ID3D11Buffer* buffer, bool notes, std::uint32_t offset, std::uint32_t stride, StreamWrite* stream_write) {
-        auto note = [&](EngineWrittenBuffer* record) {
-          const DrawnVersion& previous = record->drawn[(frame - 1u) & 1u];
-          if (previous.frame + 1u == frame) {
-            stream_write->previous_drawn = previous;
-          }
-          stream_write->written = WrittenSinceDrawn(*record, frame);
-          stream_write->lifetime = record->lifetime;
-          stream_write->version = record->version;
-          stream_write->writer = record->writer;
-          stream_write->morph_inputs = record->morph_inputs;
-          DrawnVersion& drawn = record->drawn[frame & 1u];
-          // A draw that may read the buffer at any binding makes this render's bindings ambiguous.
-          if (!notes) {
-            UnknownLayoutBinds& unknown_layout = record->unknown_layout_binds[frame & 1u];
-            if (unknown_layout.frame != frame) {
-              unknown_layout = {.frame = frame, .version = record->version};
-            } else if (unknown_layout.version != record->version) {
-              unknown_layout.mixed = true;
-            }
-            drawn.several_bindings = drawn.several_bindings || drawn.frame == frame;
-            return;
-          }
-          if (drawn.frame == frame && drawn.version != record->version) {
-            drawn = {.frame = frame, .version = record->version, .mixed = true};
-          } else if (drawn.frame != frame) {
-            drawn = {.frame = frame,
-                     .version = record->version,
-                     .bytes = record->bytes,
-                     .morph_inputs = record->morph_inputs,
-                     .binding = {offset, stride},
-                     .several_bindings = record->unknown_layout_binds[frame & 1u].frame == frame};
-          } else if (drawn.binding != std::pair{offset, stride}) {
-            drawn.several_bindings = true;
-          }
-        };
-        const auto key = reinterpret_cast<std::uintptr_t>(buffer);
-        if (engine_written.modify_if(key, [&](auto& entry) { note(&entry.second); })) return;
-        if (RecordDrawnBuffer(buffer) == 0u) {
+      // A buffer without a record is an RHI ring buffer and counts as written.
+      auto note_drawn = [&](ID3D11Buffer* buffer, bool known_layout, std::uint32_t offset, std::uint32_t stride, StreamWrite* stream_write) {
+        if (DrawnBuffer* const entry = RecordDrawnBuffer(&resolve_state.drawn_buffers, buffer); entry != nullptr) {
+          NoteDrawnBuffer(entry, frame, known_layout, {offset, stride}, stream_write);
+        } else {
           stream_write->written = true;
-          return;
         }
-        engine_written.modify_if(key, [&](auto& entry) { note(&entry.second); });
       };
-      std::array<ID3D11Buffer*, CAPTURED_VERTEX_BUFFER_SLOTS> bound_streams = {};
-      std::array<UINT, CAPTURED_VERTEX_BUFFER_SLOTS> bound_strides = {};
-      std::array<UINT, CAPTURED_VERTEX_BUFFER_SLOTS> bound_offsets = {};
-      context->IAGetVertexBuffers(0u, CAPTURED_VERTEX_BUFFER_SLOTS, bound_streams.data(), bound_strides.data(), bound_offsets.data());
-      for (UINT slot = 0u; slot < CAPTURED_VERTEX_BUFFER_SLOTS; ++slot) {
-        ID3D11Buffer* const buffer = bound_streams[slot];
-        if (buffer == nullptr) continue;
-        if (drawn_streams.read_streams.test(slot)) {
-          note_drawn(buffer, drawn_streams.known_layout, bound_offsets[slot], bound_strides[slot], &drawn_streams.stream_writes[slot]);
+      if (const auto read_slots = static_cast<std::uint32_t>(drawn_streams.read_streams.to_ulong()); read_slots != 0u) {
+        const auto first_slot = static_cast<UINT>(std::countr_zero(read_slots));
+        const UINT end_slot = static_cast<UINT>(std::bit_width(read_slots));
+        std::array<ID3D11Buffer*, CAPTURED_VERTEX_BUFFER_SLOTS> bound_streams = {};
+        std::array<UINT, CAPTURED_VERTEX_BUFFER_SLOTS> bound_strides = {};
+        std::array<UINT, CAPTURED_VERTEX_BUFFER_SLOTS> bound_offsets = {};
+        context->IAGetVertexBuffers(first_slot, end_slot - first_slot, bound_streams.data() + first_slot, bound_strides.data() + first_slot, bound_offsets.data() + first_slot);
+        for (UINT slot = first_slot; slot < end_slot; ++slot) {
+          ID3D11Buffer* const buffer = bound_streams[slot];
+          if (buffer == nullptr) continue;
+          if (drawn_streams.read_streams.test(slot)) {
+            note_drawn(buffer, drawn_streams.known_layout, bound_offsets[slot], bound_strides[slot], &drawn_streams.stream_writes[slot]);
+          }
+          buffer->Release();
         }
-        buffer->Release();
       }
-      if (draw.indexed) {
-        ID3D11Buffer* index_buffer = nullptr;
-        DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
-        UINT index_offset = 0u;
-        context->IAGetIndexBuffer(&index_buffer, &index_format, &index_offset);
-        if (index_buffer != nullptr) {
-          note_drawn(index_buffer, true, index_offset, 0u, &drawn_streams.index_write);
-          index_buffer->Release();
-        }
+      if (const auto [index_buffer, index_offset] = read_index_buffer(); index_buffer != nullptr) {
+        drawn_streams.index_buffer = reinterpret_cast<std::uintptr_t>(index_buffer);
+        drawn_streams.index_offset = index_offset;
+        note_drawn(index_buffer, true, index_offset, 0u, &drawn_streams.index_write);
       }
     }
     // Hold back only while the previous frame resolved, so this frame's upscaler call can be expected to replay the
@@ -646,7 +629,7 @@ static void OnDestroyResource(reshade::api::device* device, reshade::api::resour
     if (aa_enabled == 0.f || after_fog || after_upscale_attempt || !scene_draw || !aa_resolving.load()) {
       CountSkip(Skip::AFTER_UPSCALER, 0u);
     } else {
-      handled = MarkCharacter(cmd_list, draw, vertex_shader, drawn_streams, &state_cache);
+      handled = MarkCharacter(cmd_list, draw, vertex_shader, drawn_streams, animated_without_tessellation, &state_cache);
     }
   });
   return handled || game_draw_issued;
@@ -707,6 +690,7 @@ static void OnInitPipeline(
         }
       }
       input_layout_elements.insert_or_assign(pipeline.handle, std::move(descs));
+      input_layout_changes.Count(pipeline.handle);
       // ReShade also passes the shader that the layout was created for, as the source of its input signature. That
       // shader was already examined when the game created it, and the game creates layouts every frame.
       return;
@@ -768,6 +752,7 @@ static void OnInitPipeline(
         }
         const std::unique_lock lock(motion_shaders.mutex);
         motion_shaders.vertex_shaders.try_emplace(hash, MotionVertexShader{.code = {code, code + shader->code_size}, .position_register = position_register, .reads_object_transform = reads_object_transform, .constant_slots = constant_slots, .constant_rows = constant_rows});
+        motion_shaders.inserts.fetch_add(1u, std::memory_order_release);
       } else if (type == reshade::api::pipeline_subobject_type::geometry_shader) {
         // Register of its SV_Position output, which then reaches the pixel shader. A shader model 5 geometry shader's
         // output signature also contains each element's stream (OSG5 has seven tokens per element, the stream first).
@@ -787,6 +772,7 @@ static void OnInitPipeline(
       } else if (type == reshade::api::pipeline_subobject_type::hull_shader) {
         const std::unique_lock lock(motion_shaders.mutex);
         motion_shaders.hull_shaders.try_emplace(hash, MotionHullShader{.code = {code, code + shader->code_size}, .constant_slots = constant_slots, .constant_rows = constant_rows});
+        motion_shaders.inserts.fetch_add(1u, std::memory_order_release);
       } else {
         std::uint32_t position_register = UINT32_MAX;
         const std::span<const std::uint32_t> outputs = dxbc::FindChunk(tokens, dxbc::OSGN_FOURCC);
@@ -798,6 +784,7 @@ static void OnInitPipeline(
         const std::unique_lock lock(motion_shaders.mutex);
         motion_shaders.domain_shaders.try_emplace(
             hash, MotionDomainShader{.code = {code, code + shader->code_size}, .position_register = position_register, .constant_slots = constant_slots, .constant_rows = constant_rows});
+        motion_shaders.inserts.fetch_add(1u, std::memory_order_release);
       }
     }
   });
@@ -899,7 +886,7 @@ static void OnDestroyDevice(reshade::api::device* device) {
     {
       const std::unique_lock lock(shared_shader_states.mutex);
       held_states.swap(shared_shader_states.held_states_by_vertex_shader);
-      ended_states.swap(shared_shader_states.ended_states);
+      ended_states = ended_shader_states.Take();
       kept_declarations.swap(shared_shader_states.kept_declarations);
       shared_shader_states.declarations.clear();
       rhi = std::exchange(shared_shader_states.rhi, nullptr);
@@ -972,10 +959,13 @@ static void OnDestroyDevice(reshade::api::device* device) {
   scene_view_jitters.clear();
   view_info_jitters.clear();
   engine_written.clear();
+  resolve_state.drawn_buffers.clear();
   instanced_translation_parameters.clear();
   removed_component_transforms.clear();
   input_layout_elements.clear();
+  resolve_state.layout_lookups = {};
   ReleaseTwinBindings();
+  twin_lookups.Release();
   {
     std::unordered_map<std::uint64_t, ID3D11SamplerState*> twins;
     {
@@ -1033,6 +1023,9 @@ static void OnDestroyDevice(reshade::api::device* device) {
     motion_shaders.pixel_constant_slots.clear();
     motion_shaders.geometry_position_registers.clear();
   }
+  resolve_state.vertex_shader_lookups.Clear();
+  resolve_state.hull_shader_lookups.Clear();
+  resolve_state.domain_shader_lookups.Clear();
   RunAtBoundary("out of memory while resetting the upscaling state", [&]() { resolve_state = {}; });
   {
     const std::unique_lock lock(shared_player_render.mutex);

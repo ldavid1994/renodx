@@ -99,20 +99,19 @@ static void __fastcall OnUpdateSkinnedMesh(void* mesh_object, void*, void* dynam
           // are unknown.
           std::uint32_t drawn_delta_buffers = 0u;
           for (std::int32_t lod = 0; lod < EngineField<std::int32_t>(mesh_object, MESH_OBJECT_LOD_RESOURCES_COUNT_FIELD); ++lod) {
-            engine_written.if_contains(MorphBufferKey(mesh_object, lod), [&](const auto& entry) {
-              const auto& [buffer, written] = entry;
-              const DrawnVersion& drawn = written.drawn[(frame - 1u) & 1u];
-              const UnknownLayoutBinds& unknown_layout = written.unknown_layout_binds[(frame - 1u) & 1u];
-              const bool drawn_known = drawn.frame + 1u == frame;
-              const bool bound_unknown = unknown_layout.frame + 1u == frame;
-              if (!drawn_known && !bound_unknown) return;
-              ++drawn_delta_buffers;
-              const bool one_version = drawn_known && !drawn.mixed && (!bound_unknown || (!unknown_layout.mixed && unknown_layout.version == drawn.version));
-              pose.morphing = true;
-              pose.morph_inputs = ((one_version && drawn_delta_buffers == 1u) ? drawn.morph_inputs : nullptr);
-              pose.morph_lifetime = written.lifetime;
-              pose.morph_version = drawn.version;
-            });
+            const DrawnBuffer* const deltas = FindDrawnBuffer(&resolve_state.drawn_buffers, MorphBufferKey(mesh_object, lod));
+            if (deltas == nullptr) continue;
+            const DrawnVersion& drawn = deltas->drawn[(frame - 1u) & 1u];
+            const UnknownLayoutBinds& unknown_layout = deltas->unknown_layout_binds[(frame - 1u) & 1u];
+            const bool drawn_known = drawn.frame + 1u == frame;
+            const bool bound_unknown = unknown_layout.frame + 1u == frame;
+            if (!drawn_known && !bound_unknown) continue;
+            ++drawn_delta_buffers;
+            const bool one_version = drawn_known && !drawn.mixed && (!bound_unknown || (!unknown_layout.mixed && unknown_layout.version == drawn.version));
+            pose.morphing = true;
+            pose.morph_inputs = ((one_version && drawn_delta_buffers == 1u) ? drawn.morph_inputs : nullptr);
+            pose.morph_lifetime = deltas->lifetime;
+            pose.morph_version = drawn.version;
           }
         }
       }

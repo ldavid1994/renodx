@@ -40,6 +40,7 @@
 #include "../shared.h"
 #include "./engine_offsets.hpp"
 #include "./upscaling_types.hpp"
+#include "./upscaling_buffer_records.hpp"
 
 // State shared by the upscaling passes: the views that the game thread queues for the render thread, the captured data
 // of each moving draw, the frame's motion batches and the settings.
@@ -84,6 +85,52 @@ static void ReleaseCapturedConstants(CapturedConstants* captured) {
   }
 }
 
+// A vertex shader's bytecode. It is released once the first draw with motion creates the geometry shader that streams
+// out the clip positions (null when that failed). A shader that feeds tessellation keeps its bytecode for its velocity
+// copies.
+struct MotionVertexShader {
+  std::vector<std::uint8_t> code;
+  ID3D11GeometryShader* stream_out_shader = nullptr;
+  // Register of its SV_Position output, or UINT32_MAX for a shader that feeds tessellation.
+  std::uint32_t position_register = UINT32_MAX;
+  // Whether it declares vertex cb7, which holds the local-to-world rows of static meshes.
+  bool reads_object_transform = false;
+  // Constant buffer slots it declares, one bit per slot (b1 is the view), and the number of rows declared in each.
+  std::uint16_t constant_slots = 0u;
+  std::array<std::uint16_t, VERTEX_CONSTANT_SLOTS> constant_rows = {};
+};
+
+// Bytecode of the game hull and domain shaders, for the velocity copies of the tessellated draws that use them.
+struct MotionHullShader {
+  std::vector<std::uint8_t> code;
+  // Constant buffer slots it declares, one bit per slot, and the number of rows declared in each.
+  std::uint16_t constant_slots = 0u;
+  std::array<std::uint16_t, VERTEX_CONSTANT_SLOTS> constant_rows = {};
+};
+
+struct MotionDomainShader {
+  std::vector<std::uint8_t> code;
+  // Register of its SV_Position output, which reaches the pixel shader when no geometry shader is bound.
+  std::uint32_t position_register = UINT32_MAX;
+  // Constant buffer slots it declares, one bit per slot, and the number of rows declared in each.
+  std::uint16_t constant_slots = 0u;
+  std::array<std::uint16_t, VERTEX_CONSTANT_SLOTS> constant_rows = {};
+};
+
+// Game shaders by bytecode CRC32.
+struct MotionShaders {
+  std::shared_mutex mutex;
+  // Incremented after each insert into the vertex, hull and domain shaders. Only device destruction removes entries.
+  std::atomic<std::uint32_t> inserts = 0u;
+  std::unordered_map<std::uint32_t, MotionVertexShader> vertex_shaders;
+  std::unordered_map<std::uint32_t, MotionHullShader> hull_shaders;
+  std::unordered_map<std::uint32_t, MotionDomainShader> domain_shaders;
+  // Constant buffer slots that each pixel shader declares, one bit per slot.
+  std::unordered_map<std::uint32_t, std::uint16_t> pixel_constant_slots;
+  // Register of each geometry shader's SV_Position output. The immediate mask draw reads its depth from it.
+  std::unordered_map<std::uint32_t, std::uint32_t> geometry_position_registers;
+};
+static MotionShaders motion_shaders;
 
 struct ResolveState {
   // Upscaler output targets.
@@ -335,6 +382,13 @@ struct ResolveState {
   // Copied bytes of engine-written vertex buffers, uploaded for replays. Keyed by the game buffer until it is
   // destroyed.
   std::unordered_map<std::uint64_t, ReplayedStream> replayed_streams;
+  // Vertex and index buffers that draws read, with the versions they drew, until the buffer is destroyed.
+  DrawnBuffers drawn_buffers;
+  // Shared lookups that draws repeat.
+  LayoutLookups layout_lookups = {};
+  NodeLookups<MotionVertexShader> vertex_shader_lookups;
+  NodeLookups<MotionHullShader> hull_shader_lookups;
+  NodeLookups<MotionDomainShader> domain_shader_lookups;
   // Last full upload of each constant buffer, by handle, until the buffer is destroyed.
   std::unordered_map<std::uint64_t, UploadedConstants> uploaded_constants;
   // Depth view last checked for static meshes this frame (compared only, holds no reference) and whether it is the main
@@ -411,51 +465,6 @@ struct SceneDepthTexture {
           .srv = EngineField<ID3D11ShaderResourceView*>(depth_texture, SCENE_DEPTH_SRV_FIELD)};
 }
 
-// A vertex shader's bytecode. It is released once the first draw with motion creates the geometry shader that streams
-// out the clip positions (null when that failed). A shader that feeds tessellation keeps its bytecode for its velocity
-// copies.
-struct MotionVertexShader {
-  std::vector<std::uint8_t> code;
-  ID3D11GeometryShader* stream_out_shader = nullptr;
-  // Register of its SV_Position output, or UINT32_MAX for a shader that feeds tessellation.
-  std::uint32_t position_register = UINT32_MAX;
-  // Whether it declares vertex cb7, which holds the local-to-world rows of static meshes.
-  bool reads_object_transform = false;
-  // Constant buffer slots it declares, one bit per slot (b1 is the view), and the number of rows declared in each.
-  std::uint16_t constant_slots = 0u;
-  std::array<std::uint16_t, VERTEX_CONSTANT_SLOTS> constant_rows = {};
-};
-
-// Bytecode of the game hull and domain shaders, for the velocity copies of the tessellated draws that use them.
-struct MotionHullShader {
-  std::vector<std::uint8_t> code;
-  // Constant buffer slots it declares, one bit per slot, and the number of rows declared in each.
-  std::uint16_t constant_slots = 0u;
-  std::array<std::uint16_t, VERTEX_CONSTANT_SLOTS> constant_rows = {};
-};
-
-struct MotionDomainShader {
-  std::vector<std::uint8_t> code;
-  // Register of its SV_Position output, which reaches the pixel shader when no geometry shader is bound.
-  std::uint32_t position_register = UINT32_MAX;
-  // Constant buffer slots it declares, one bit per slot, and the number of rows declared in each.
-  std::uint16_t constant_slots = 0u;
-  std::array<std::uint16_t, VERTEX_CONSTANT_SLOTS> constant_rows = {};
-};
-
-// Game shaders by bytecode CRC32.
-struct MotionShaders {
-  std::shared_mutex mutex;
-  std::unordered_map<std::uint32_t, MotionVertexShader> vertex_shaders;
-  std::unordered_map<std::uint32_t, MotionHullShader> hull_shaders;
-  std::unordered_map<std::uint32_t, MotionDomainShader> domain_shaders;
-  // Constant buffer slots that each pixel shader declares, one bit per slot.
-  std::unordered_map<std::uint32_t, std::uint16_t> pixel_constant_slots;
-  // Register of each geometry shader's SV_Position output. The immediate mask draw reads its depth from it.
-  std::unordered_map<std::uint32_t, std::uint32_t> geometry_position_registers;
-};
-static MotionShaders motion_shaders;
-
 // The jitter of each player FViewInfo, from its renderer's constructor (game thread) to its destructor. The render
 // thread reads it at InitViews.
 static renodx::utils::data::ParallelFlatHashMap<std::uintptr_t, WrittenJitter, std::shared_mutex> view_info_jitters;
@@ -466,10 +475,6 @@ static ResolveState resolve_state;
 
 // Keyed by ID3D11VertexShader, from the Set hook (render thread) until the shader is destroyed.
 static renodx::utils::data::ParallelFlatHashMap<std::uintptr_t, InstancedTranslationParameter, std::shared_mutex> instanced_translation_parameters;
-// Vertex and index buffers that the engine RHI locked for writing on any thread, by D3D buffer, until destroyed.
-static renodx::utils::data::ParallelFlatHashMap<std::uintptr_t, EngineWrittenBuffer, std::shared_mutex> engine_written;
-// Last identifier assigned to a record of engine_written.
-static std::atomic<std::uint64_t> engine_written_lifetimes = 0u;
 
 // Constant and vertex buffers that the game destroyed on any thread. The render thread drops their uploads and replay
 // copies before it next records or reads one.
@@ -572,10 +577,9 @@ struct SharedShaderStates {
   // Every declaration that the add-on holds a reference to.
   std::unordered_set<std::uintptr_t> kept_declarations;
   std::unordered_map<std::uintptr_t, std::vector<std::uintptr_t>> held_states_by_vertex_shader;
-  // Held states whose vertex shader was destroyed. The render thread releases them before the next cache lookup.
-  std::vector<std::uintptr_t> ended_states;
 };
 static SharedShaderStates shared_shader_states;
+static EndedStates ended_shader_states;
 // Destruction of an engine object seen on a thread other than the render thread, with the player render at that time.
 // The render thread's next player render erases the object's records made at or before that render. Newer records
 // belong to a later object at the same address.
@@ -672,8 +676,12 @@ struct BiasedSamplers {
   std::shared_mutex mutex;
   // Maps each game sampler to its twin (referenced).
   std::unordered_map<std::uint64_t, ID3D11SamplerState*> twins;
+  // Incremented after each change of a stored twin.
+  std::atomic<std::uint32_t> changes = 0u;
 };
 static BiasedSamplers biased_samplers;
+// Render thread only.
+static TwinLookups<ID3D11SamplerState> twin_lookups;
 
 // Pixel sampler slots of the immediate context where the add-on bound a twin. Stores the twin (compared, not
 // referenced) and the game sampler it replaces (referenced).
@@ -820,9 +828,6 @@ static DrawQuadFunction draw_quad_trampoline = nullptr;
 using DrawPrimitiveUpFunction = void(__thiscall*)(void*, std::uint32_t, std::uint32_t, const void*, std::uint32_t);
 static DrawPrimitiveUpFunction draw_primitive_up_trampoline = nullptr;
 
-// Elements of each game input layout, followed by copies for a velocity copy's last-frame inputs. The copies use the
-// PREV_ prefix and input slots offset by PREVIOUS_VERTEX_BUFFER_SLOT. The names point into semantic_names.
-static renodx::utils::data::ParallelFlatHashMap<std::uint64_t, std::vector<D3D11_INPUT_ELEMENT_DESC>, std::shared_mutex> input_layout_elements;
 // Semantic names of the input layouts and their PREV_ names, looked up by string view.
 struct SemanticNames {
   struct Hash {
