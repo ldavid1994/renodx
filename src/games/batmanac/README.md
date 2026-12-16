@@ -48,6 +48,7 @@ With PhysX on High, the game runs PhysXCore's CUDA kernels through the 32-bit CU
 - **Streamed texture uploads:** a write-only `FD3D11Texture2D::Lock` hands out a reused CPU buffer (at most 16 MB kept idle) and `Unlock` uploads it with `UpdateSubresource`, instead of creating a staging texture for every mip.
 - **Garbage collection:** the walk that finds every object still in use (UE3's reachability analysis, about 186 000 objects in the open world) runs on up to six worker threads with memory prefetching. It marks the same objects and clears the same references as the engine's walk.
 - **PhysX object IDs:** PhysX 2.8 searches its whole list of freed IDs for the lowest one at every new object (`IDPool::getNewID` in `PhysXCore.dll`), which takes over 20 ms in a burst of new objects. The search now reads 32 IDs at a time with AVX2 (16 with SSE4.1) and returns the same ID. An unknown `PhysXCore.dll` keeps its own search.
+- **Texture pool size:** a `PoolSize` in `BmEngine.ini` outside 1 to 2000 (4096, for example, overflows the engine's 32-bit byte count) is replaced for the session with half of the GPU's available memory, from 512 to 1536 MiB. The file is not changed.
 
 ## Key Settings
 
@@ -63,31 +64,6 @@ With PhysX on High, the game runs PhysXCore's CUDA kernels through the 32-bit CU
 - **Depth of Field** (its own section): **Mode** is `Game Default` (the game's quarter-resolution blur) or `Bokeh` (near and far objects blurred separately at half resolution, at the game's own focus and blur limits, with HDR highlights kept). **Quality** is the samples per blur kernel (`Low` 36, `Medium` 64 default, `High` 100; views with several blur sizes use several kernels). The **Depth of Field** slider under Effects sets the blur size (`50` = a full blur of 1% of the screen height). Works with or without DLAA/FSR; Tone Mapper `Vanilla`, detective mode and the game-over screen keep the game's depth of field.
 - **Upscaler Status:** Displays the active upscaler and DLL version, or explains why anti-aliasing was disabled.
 - **64-bit PhysX Bridge** (PhysX section, Advanced): `Enabled` (default) or `Disabled`; applies at the next game start.
-
-## Optional: `BmEngine.ini` Texture Streaming Tweak
-
-Optional and applied by you, not by the mod. It cuts UE3's DX11 `CreateTexture2D` mip churn while gliding through the open world. Back up `Documents\WB Games\Batman Arkham City GOTY\BmGame\Config\BmEngine.ini` first, then set:
-
-```ini
-[TextureStreaming]
-PoolSize=1024
-MemoryMargin=64
-HysteresisLimit=60
-DropMipLevelsLimit=48
-StopIncreasingLimit=48
-StopStreamingLimit=24
-MinTimeToGuaranteeMinMipCount=10
-MaxTimeToGuaranteeMinMipCount=60
-
-[SystemSettings]
-OnlyStreamInTextures=True
-```
-
-- Keep `PoolSize` at 2000 or below. The engine turns it into a signed 32-bit byte count, so 2048 becomes negative and 4096 becomes 0. The mod replaces any value outside 1 to 2000 for the session with half of the GPU's available memory, from 512 to 1536 (a line in `ReShade.log`), without changing the file.
-- In the Steel Mill, `1024` instead of `4096` removed the six frames over 30 ms of a one-minute run and lifted 0.1% lows from 30.7 to 54.2 FPS.
-- With 4K/8K texture packs (such as Redux), watch the 32-bit game's memory on very long sessions.
-- The game or launcher can reset `PoolSize`; making `BmEngine.ini` read-only keeps it.
-- Excluding the game folder from Windows Defender real-time scanning avoids scan spikes on `.upk` / `.tfc` streaming reads.
 
 ## Known Limitations
 
