@@ -324,15 +324,13 @@ struct ResolveState {
   ID3D11Buffer* previous_instances = nullptr;
   ID3D11Buffer* previous_translation_constants = nullptr;
   // Each Ocean draw by proxy * 2 + draw (0 for Waves, 1 for Skirt) and frame parity.
-  // the Waves and Skirt motion vertex shaders.
-  // vertex shaders.
   std::unordered_map<std::uint64_t, std::array<OceanDraw, 2>> ocean_draws;
   ID3D11Buffer* previous_ocean_constants = nullptr;
   ID3D11Buffer* ocean_grid_constants = nullptr;
   std::array<ID3D11VertexShader*, 2> ocean_motion_shaders = {};
   // Per pool, its last two player renders whose Render drew its instances (instanced path, valid data, instances).
-  // Stores the update drawn by that render's first such Render and the emitter's ZOffset at that time. For a pool also
-  // drawn the render before, stores this render's instances as that render drew them.
+  // Stores the update and ZOffset of that render's first such Render, and last frame's instances for a pool also drawn
+  // the render before.
   struct DrawnPool {
     std::uint64_t frame = UINT64_MAX;
     std::shared_ptr<const PoolUpdate> update;
@@ -547,8 +545,7 @@ struct SharedPlayerRender {
   std::uint64_t value = 0u;
 };
 static SharedPlayerRender shared_player_render;
-// Input of a vertex declaration as the constructor reads it, one element per value. Equal layouts produce equal
-// declarations.
+// Input of a vertex declaration as the constructor reads it, one element per value.
 struct VertexLayout {
   std::uint32_t element_count = 0u;
   std::array<std::uint64_t, MAX_VERTEX_ELEMENTS> elements = {};
@@ -564,10 +561,10 @@ struct VertexLayoutHash {
   }
 };
 using RhiReferenceFunction = void(__thiscall*)(void*, std::uintptr_t);
-// Caches one vertex declaration per layout and returns it for later requests. Creating new declarations every frame
-// would make the bound shader states miss the cache and recreate their input layouts.
-// Each bound shader state built from a cached declaration is held until its vertex shader is destroyed. The cache key
-// contains that shader object, which the state does not keep alive. Reference counts change only on the render thread.
+// Caches one vertex declaration per layout. New declarations every frame would make the bound shader states miss the
+// cache and recreate their input layouts. Each state built from a cached declaration is held until its vertex shader is
+// destroyed, because the cache key contains that shader but does not keep it alive. Reference counts change only on the
+// render thread.
 struct SharedShaderStates {
   std::shared_mutex mutex;
   void* rhi = nullptr;
@@ -582,9 +579,9 @@ struct SharedShaderStates {
 };
 static SharedShaderStates shared_shader_states;
 static EndedStates ended_shader_states;
-// Destruction of an engine object seen on a thread other than the render thread, with the player render at that time.
-// The render thread's next player render erases the object's records made at or before that render. Newer records
-// belong to a later object at the same address.
+// Destruction of an engine object on a thread other than the render thread, with the player render at that time. The
+// next player render erases the object's records made at or before that render. Newer records belong to a later object
+// at the same address.
 struct EndedObject {
   std::uintptr_t address = 0u;
   std::uint64_t render = 0u;
@@ -618,7 +615,7 @@ struct MeshParticles {
 };
 static MeshParticles mesh_particles;
 // FMaterials, material render proxies, GPU-skin mesh objects and render resources that were destroyed on the game
-// thread or an unidentified thread. The render thread then erases their records: material time reads, drawn material
+// thread or another thread. The render thread then erases their records: material time reads, drawn material
 // entries, and the hashed-key records listed under mesh objects and vertex factories.
 struct EndedObjects {
   std::shared_mutex mutex;
@@ -629,11 +626,8 @@ struct EndedObjects {
 };
 static EndedObjects ended_objects;
 // Views of the player's view state by frame parity (FamilyView), recorded at each view's first draw into the main depth
-// each frame. They are used to remove each frame's jitter from the motion and to supply last frame's constants. Views
-// with another view state, or none, are not recorded.
-// The render thread writes and reads them. The view state's destructor erases its record on the game thread (or inline
-// when it runs elsewhere), after every render command that referenced it has run. A draw's record is therefore never
-// erased while it is read.
+// each frame. They remove each frame's jitter from the motion and supply last frame's constants. The view state's
+// destructor erases its record after every render command that referenced it, so a draw never reads an erased record.
 struct ViewStateViews {
   std::shared_mutex mutex;
   std::unordered_map<std::uintptr_t, std::array<FamilyView, 2>> views;
@@ -641,10 +635,9 @@ struct ViewStateViews {
   std::atomic<std::uint64_t> generation = 0u;
 };
 static ViewStateViews view_state_views;
-// Rope fills made on the game thread, by the render data each one built. The record stays until a rebuild on the render
-// thread takes it or the render data is destroyed.
-// Also the serials of the last leaf, node or capsule free at each address and of each RRope component's last reverse,
-// join or split. The serial orders fills, frees and restructures.
+// Rope fills made on the game thread, by the render data each one built, until a rebuild takes the record or the render
+// data is destroyed. Also the serials of the last leaf, node or capsule free at each address and of each RRope
+// component's last reverse, join or split.
 struct RopeFills {
   std::shared_mutex mutex;
   std::uint64_t serial = 0u;
@@ -718,9 +711,9 @@ constexpr std::array<std::array<std::size_t, 3>, 3> HELD_BACK_MATERIAL_PATHS = {
     {4u, 6u, 7u},
     {5u, 6u, 7u},
 }};
-// BatmanAC.exe's FName::Init(name, number, find type, split name), __thiscall on the FName (index, number), ret 10h.
-// With FNAME_FIND on an initialized name table, it only walks the name hash. Entries are pushed at a bucket's head and
-// never removed, so it is safe while another thread adds a name. A name not in the table returns index 0.
+// FName::Init(name, number, find type, split name), __thiscall on the FName (index, number), ret 10h. With FNAME_FIND
+// on an initialized name table, it only walks the name hash. Entries are pushed at a bucket's head and never removed,
+// so it is safe while another thread adds a name. A name not in the table returns index 0.
 using NameInitFunction = void(__thiscall*)(std::int32_t*, const wchar_t*, std::int32_t, std::int32_t, std::int32_t);
 static NameInitFunction name_init = nullptr;
 constexpr std::int32_t FNAME_FIND = 0;
@@ -767,8 +760,8 @@ static ProxyMaterialObjects MaterialObjectsOf(const void* proxy) {
 // MaterialInstance resource passes them from its +0xB8 and +0xBC for its parent (+0xAC).
 using GetRenderProxyFunction = const void*(__thiscall*)(const void*, std::uint32_t, std::uint32_t);
 
-// BatmanAC.exe's material render proxy GetMaterial (vtable slot 0), __thiscall with no stack arguments. The pixel
-// constant setup and the translucency DrawDynamicMesh call it to get the FMaterial.
+// Material render proxy GetMaterial (vtable slot 0), __thiscall with no stack arguments. The pixel constant setup and
+// the translucency DrawDynamicMesh call it to get the FMaterial.
 using GetMaterialFunction = const void*(__thiscall*)(const void*);
 
 // Whether a uniform expression block's vector (+0x0) and scalar (+0xC) trees contain a Time or RealTime expression, or

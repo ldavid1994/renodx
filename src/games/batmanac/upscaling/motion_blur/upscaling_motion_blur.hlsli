@@ -1,4 +1,4 @@
-// Derives what the motion blur passes need from the upscaler's inputs: each pixel's blur half-vector and view distance.
+// Computes each pixel's blur half-vector and view distance from the upscaler's inputs, for the motion blur passes.
 
 #include "../shaders/upscaling_common.hlsli"
 
@@ -8,13 +8,9 @@ Texture2D<float2> motion_vector_texture : register(t1);
 // depth.
 Texture2D<float> upscaler_depth_texture : register(t2);
 
-// Returns the blur half-vector in pixels. It is the motion over half the shutter of a 30 fps frame, limited to the tile
-// size.
-// Object Only keeps the direction of the on-screen motion and shortens it to the length of the motion left after
-// removing the camera's motion at the same depth. Static surfaces and a character that the camera follows both stay
-// sharp.
-// The camera term is rounded to half, as stored in the motion texture. A remainder under a quarter pixel is only that
-// rounding.
+// Returns the blur half-vector in pixels: the motion over half the shutter of a 30 fps frame, limited to the tile size.
+// Object Only keeps the on-screen direction but uses the length of the motion left after removing the camera's.
+// Half-float rounding leaves remainders under a quarter pixel, which count as none.
 float2 BlurHalfVector(int2 pixel, float2 screen_size) {
   float2 motion = motion_vector_texture.Load(int3(pixel, 0));
   if (CUSTOM_MOTION_BLUR == CUSTOM_MOTION_BLUR_OBJECT_ONLY) {

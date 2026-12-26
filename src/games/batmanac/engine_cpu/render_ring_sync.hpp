@@ -29,7 +29,7 @@ static_assert(sizeof(void*) != 4u || offsetof(RenderRing, write_pointer) == 0x08
 static_assert(sizeof(void*) != 4u || offsetof(RenderRing, read_pointer) == 0x10u);
 static_assert(sizeof(void*) != 4u || offsetof(RenderRing, data_written_event) == 0x18u);
 
-// How long the render thread polls an empty ring before it sleeps on the event.
+// Time the render thread polls an empty ring before it sleeps on the event.
 constexpr std::chrono::microseconds RING_SPIN_TIME{100};
 // Ring polls between two clock reads.
 constexpr std::int32_t RING_POLLS_PER_CLOCK_READ = 64;

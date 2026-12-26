@@ -51,7 +51,7 @@ struct Target {
   std::array<ComPtr<ID3D11UnorderedAccessView>, MIP_COUNT> mip_uavs;
 };
 
-// Everything that the passes create, at the first draw with the bokeh on.
+// Device objects of the passes, created at the first draw with the bokeh on.
 struct Objects {
   ComPtr<ID3D11ComputeShader> tiles_shader;
   ComPtr<ID3D11ComputeShader> dilate_horizontal_shader;
@@ -72,8 +72,8 @@ struct Objects {
   // Largest and smallest near and far radius per tile. The dilation writes to the other target and back.
   Target tiles;
   Target dilated_tiles;
-  // Half-resolution layers: prefiltered with their mips, the squared blur of those, and blurred. The smoothing pass
-  // writes the final layers over mip 0 of the prefiltered ones, which nothing reads after the gathers.
+  // Half-resolution layers: prefiltered with mips, squared blur, and blurred. The smoothing pass overwrites mip 0 of
+  // the prefiltered layers, which nothing reads after the gathers.
   Target near_prefiltered;
   Target far_prefiltered;
   Target near_squared_blur;
@@ -325,7 +325,7 @@ static bool TurnOff(const char* reason, HRESULT result) {
   return true;
 }
 
-// Before the stock blur's last pass. Its alpha then leaves the depth of field to the tonemap pass.
+// Runs before the last stock blur pass, whose alpha then leaves the depth of field to the tonemap pass.
 static bool OnBlurDraw([[maybe_unused]] reshade::api::command_list* cmd_list) {
   shader_injection->custom_dof_bokeh = (IsBokehSelected() ? 1.f : 0.f);
   return true;

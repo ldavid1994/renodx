@@ -33,11 +33,10 @@
 
 namespace batmanac::upscaling {
 
-// DLSS ships only for x64, so the upscaler (DLSS or FSR) runs in a 64-bit host process. The add-on writes the inputs
-// into shared textures, signals the host, and composites the host output over the scene once the GPU has it. The CPU
-// normally finds the answer to the previous frame already there.
-// Any failure turns anti-aliasing off until the device is recreated, and the scene then stays as the game drew it. A
-// failed evaluation may be detected one frame late, so that frame can still show the previous output.
+// DLSS ships only for x64, so the upscaler (DLSS or FSR) runs in a 64-bit host process. The add-on writes the shared
+// textures, signals the host, and composites the output after a GPU wait. Any failure turns anti-aliasing off until the
+// device is recreated. A failed evaluation may be detected one frame late, so that frame can still show the previous
+// output.
 struct HostLink {
   HANDLE mapping = nullptr;
   HANDLE request_event = nullptr;
@@ -56,10 +55,10 @@ struct HostLink {
   ID3D11DeviceContext4* context = nullptr;
   // The last fence value signaled by the host. Each request waits for this value plus one.
   std::uint64_t done_value = 0u;
-  // Whether a request's answer is still unread. It is read at the next request and has normally arrived long before.
+  // Whether a request's answer is still unread. The next request reads it.
   bool pending = false;
-  // Whether the last answer was a frame evaluated with the requested preset. The upscaler is then ready, so the next
-  // request does not need to wait for its answer.
+  // Whether the last answer was a frame evaluated with the requested preset. The next request then does not wait for
+  // its answer.
   bool steady = false;
   float steady_preset = 0.f;
   ID3D11UnorderedAccessView* depth_uav = nullptr;
@@ -100,13 +99,13 @@ static void TurnOffAntiAliasing(std::string_view reason) {
   }
 }
 
-// Engine detours also run on the game thread, while TurnOffAntiAliasing writes render-thread settings. The detour only
-// stores the operation here, and the next present turns anti-aliasing off.
+// Operation that ran out of memory in an engine detour, on any thread. TurnOffAntiAliasing writes render-thread
+// settings, so the next present calls it.
 static std::atomic<const char*> out_of_memory_operation = nullptr;
 
-// Runs add-on work in an engine detour or ReShade callback. If it runs out of memory, the records may be half written,
-// so resolving stops immediately and the next present turns anti-aliasing off for the session. The caller still makes
-// the original call exactly once.
+// Runs add-on work in an engine detour or ReShade callback. After an allocation failure the records may be half
+// written, so resolving stops immediately and the next present turns anti-aliasing off for the session. The caller
+// still makes its engine call exactly once.
 template <typename Work>
 static void RunAtBoundary(const char* operation, Work&& work) noexcept {
   try {
@@ -286,7 +285,7 @@ static std::string HostFailure(std::string_view otherwise) {
     dlss_available = false;
     reshade::log::message(reshade::log::level::info, "batmanac upscaling: DLSS cannot run (see renodx-batmanac-dlaa-host64.log); FSR replaces it");
   }
-  // The player's choice stays saved, since DLAA may run again on a later device. FSR is used where DLSS cannot run.
+  // Keep the saved choice, since DLAA may run again on a later device. Use FSR where DLSS cannot run.
   const float used_upscaler = (dlss_available ? upscaler : static_cast<float>(Upscaler::FSR));
 
   if (host_link.width == width && host_link.height == height && host_link.upscaler == used_upscaler) return true;
@@ -371,10 +370,9 @@ static std::string HostFailure(std::string_view otherwise) {
   return true;
 }
 
-// Runs one frame: writes the inputs (prepare), passes them to the host, then composites the output (composite) after
-// the GPU has waited for it. Returns false when the exchange failed, and the scene then stays as the game drew it.
-// The answer is normally read at the next request. The first request after new textures or a DLSS preset change waits
-// for it, since the host creates its DLSS feature then.
+// Runs one frame: writes the inputs (prepare), passes them to the host, then composites the output (composite) after a
+// GPU wait. Returns false when the exchange failed, which leaves the scene unchanged. Only the first request after new
+// textures or a DLSS preset change waits for its answer, because the host creates the DLSS feature then.
 template <typename Prepare, typename Composite>
 [[nodiscard]] static bool RunUpscaler(const ViewMatrices& view, bool history_valid, const Prepare& prepare, const Composite& composite) {
   constexpr DWORD ANSWER_TIMEOUT_MILLISECONDS = 5000u;

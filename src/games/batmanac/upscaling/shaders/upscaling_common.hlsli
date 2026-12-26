@@ -30,10 +30,9 @@ cbuffer upscaling_constants : register(b0) {
   float motion_blur_fps_scale;
 };
 
-// Returns the camera's motion in pixels for a static point on the unjittered ray of uv at the given device depth.
-// The view point is homogeneous, (x, y, 1, 1 / view distance), so distant surfaces keep their precision and the sky
-// becomes a point at infinity. A point behind the previous camera had no position on screen, so it gets no motion and
-// is not reprojected.
+// Returns the camera's motion in pixels for a static point on the unjittered ray of uv at the given device depth. The
+// homogeneous view point (x, y, 1, 1 / view distance) keeps precision for distant surfaces and the sky. A point behind
+// the previous camera gets no motion.
 float2 CameraMotion(float2 unjittered_uv, float device_depth, float infinite_depth, float2 screen_size, out bool reprojected) {
   const float2 ndc = float2(unjittered_uv.x * 2.f - 1.f, 1.f - unjittered_uv.y * 2.f);
   const float4 view_point = float4(ndc * projection_terms.xy, 1.f, (device_depth - infinite_depth) * projection_terms.w);

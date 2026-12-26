@@ -1,13 +1,9 @@
-// Last motion blur pass: McGuire's reconstruction filter (2012) with Guertin's improvements (2014) and Jimenez's
-// refinements (2014).
-// Each pixel gathers symmetric pairs of taps along the longest half-vector of its tile's neighborhood. These find the
-// foreground that blurs over the pixel, which is a nearer surface, or a faster one on the same surface, whose swept
-// path crosses it. Jimenez's depth shares classify the taps, and the coverage has a soft edge one pixel wide.
-// The part that a pair leaves uncovered shows the pixel's own blur, read at the same offsets both ways along the
-// pixel's own half-vector. This covers its surface and what lies behind it, as far as that blur reaches. A side hidden
-// by a nearer surface uses the other side instead (Jimenez's mirror).
-// A slow surface therefore blurs the same in a fast tile and a slow one, and the surface behind a blurred edge is
-// sampled where it is visible. The center counts as one more tap. The average of the taps sets the blur's opacity.
+// Last motion blur pass: McGuire's reconstruction filter (2012) with Guertin's (2014) and Jimenez's (2014) refinements.
+// - Symmetric pairs of taps along the longest half-vector of the tile's neighborhood find the foreground that blurs
+//   over the pixel. Jimenez's depth shares classify the taps.
+// - The uncovered part shows the pixel's blur along its half-vector. A side hidden by a nearer surface uses the other
+//   side instead (Jimenez's mirror).
+// - The center counts as one more tap, and the average of the taps sets the blur's opacity.
 
 #include "./upscaling_motion_blur.hlsli"
 
@@ -107,8 +103,8 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
       [unroll]
       for (uint side = 0u; side < 2u; ++side) {
         const Tap own_tap = ReadTap(pixel, center_vector * (side == 0u ? -t : t), last_pixel, screen_size, center_distance, center_vector);
-        // A nearer surface hides the pixel's own surface there, and a faster part of the same surface that blurs over
-        // the pixel is foreground. The neighborhood's taps handle both cases.
+        // Exclude nearer surfaces, and faster parts of the same surface that blur over the pixel. The neighborhood's
+        // taps handle both cases.
         const float in_front = saturate(2.f * own_tap.depth_shares.y - 1.f);
         const float same_surface = 1.f - abs(own_tap.depth_shares.x - own_tap.depth_shares.y);
         const float visible = 1.f - saturate(in_front + same_surface * saturate(own_tap.reach - center_reach) * own_tap.coverage.x);

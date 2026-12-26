@@ -49,8 +49,8 @@ struct MotionBlurState {
 
 static MotionBlurState motion_blur;
 
-// Returns whether stock motion blur is on (its launcher setting). Running the add-on motion blur on top of it would
-// blur the frame twice. Returns false before the engine hooks are installed.
+// Returns whether stock motion blur is on (a launcher setting), since both effects together would blur the frame twice.
+// Returns false before the engine hooks are installed.
 [[nodiscard]] static bool GameMotionBlurOn() {
   return game_image != 0u && EngineField<std::uint32_t>(reinterpret_cast<const void*>(game_image), SYSTEM_SETTINGS_MOTION_BLUR_OFFSET) != 0u;
 }
@@ -63,11 +63,9 @@ static void DestroyMotionBlurTargets(reshade::api::device* device) {
   motion_blur.height = 0u;
 }
 
-// Returns the upscaler output that the composite draws. Runs between the wait for the host output and the composite.
-// While Motion Blur is on and the history is valid (no blur across a camera cut), the output is blurred by the motion
-// passed to the upscaler. Otherwise returns host_link.output_srv. Turning it off, or stock motion blur being on,
-// releases the targets.
-// The passes use the input pass's layout and compute slots, which Resolve saves and restores.
+// Returns the upscaler output for the composite, blurred by the upscaler's motion while Motion Blur is on and the
+// history is valid. Runs between the wait for the host output and the composite. Releases the targets while the blur is
+// off. The passes use the input pass's layout and compute slots, which Resolve saves and restores.
 [[nodiscard]] static ID3D11ShaderResourceView* MotionBlurredOutput(reshade::api::command_list* cmd_list, const UpscalingConstants& constants, bool history_valid) {
   auto* device = cmd_list->get_device();
   // Use the wall clock instead of game time. Slow motion then keeps its short streaks, and a hitch's long frame is

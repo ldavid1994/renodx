@@ -24,6 +24,6 @@ void main(
     return;
   }
 
-  // max(0) keeps negatives out of pow, as the original saturate did.
+  // max(0) keeps negatives out of pow, as the stock saturate did.
   o0.rgb = RenderEncoded(pow(max(0, untonemapped), cb0[2].x));
 }

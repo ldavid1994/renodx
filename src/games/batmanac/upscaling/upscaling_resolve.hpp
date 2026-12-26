@@ -567,8 +567,8 @@ static void RebindViews(ID3D11DeviceContext* context, BoundShaderResources* view
 
 // Where a player render runs the upscaler.
 // - Group 1 effects: when a view has a group-1, lighting-only-0 effect (x-ray and filter views), group 1's World
-//   MaterialEffects runner call replays the held-back draws without upscaling. Those effects and depth priority group 2
-//   then draw into the jittered scene against group 1's jittered depth.
+//   MaterialEffects runner call replays the held-back draws without upscaling. Those effects and group 2 then draw into
+//   the jittered scene against the jittered depth.
 // - Group 3 begin: such a render upscales here if group 3 begins, before it clears the depth.
 // - Group 6 call: upscales any render that has not attempted an upscale yet.
 enum class UpscalePlace : std::uint8_t {
@@ -578,10 +578,9 @@ enum class UpscalePlace : std::uint8_t {
 };
 
 // Runs at the start of a post-process runner call or of group 3 in a player render (renderer is the scene renderer).
-// Upscales the scene color surface (except at group 1's effect call) and replays the held-back draws into it. Then has
-// the engine copy the surface into its resolved texture, as the player Render does before its group-6 call, because the
-// effects and post passes read that texture. With nothing to replay, the copy runs only after an upscale.
-// Each render makes one upscale attempt. Later calls find no held-back draws.
+// Upscales the scene color surface, except at group 1's effect call, and replays the held-back draws into it. Then has
+// the engine copy the surface into its resolved texture, which the effects and post passes read. Each render makes one
+// upscale attempt.
 static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
   reshade::api::command_queue* queue = game_queue.load();
   // ReShade fires init_command_queue for the immediate context right after the device's init_device.
@@ -593,9 +592,8 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
     resolve_scene_color(reinterpret_cast<void*>(game_image + SCENE_TARGETS_OFFSET), &rect);
   };
   // With MSAA on, the upscaler would run without per-object motion and add to MSAA's cost. Check at every player render
-  // so the settings show it before anti-aliasing is turned on.
-  // This check also gates the upscale, because a setting write that was parsed before anti-aliasing was held off could
-  // have turned it back on.
+  // so the settings show it before anti-aliasing is turned on. This also gates the upscale, because a setting write
+  // parsed before the hold-off could have turned anti-aliasing back on.
   D3D11_TEXTURE2D_DESC scene_desc = {};
   surface.texture->GetDesc(&scene_desc);
   const bool multisampled = (scene_desc.SampleDesc.Count != 1u);
@@ -620,12 +618,9 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
     return;
   }
 
-  // Replays the held-back particle draws into the scene, then restores the engine state.
-  // Soft particles read the upscaler's composite in place of either scene texture. It is the same scene whether or not
-  // a debug view was shown. Its alpha is group 1's when that was copied as group 2 began, otherwise the accumulated
-  // alpha.
-  // Without a composite this frame (before the upscale at group 1's effect call, or after a failed upscale), they keep
-  // the resolved texture, and nothing replaces the surface.
+  // Replays the held-back particle draws into the scene, then restores the engine state. Soft particles read a copy of
+  // the upscaler's composite in place of either scene texture. Its alpha is group 1's when that was copied as group 2
+  // began, otherwise the accumulated alpha. Without a composite this frame, they read the resolved texture.
   ID3D11ShaderResourceView* composite_copy = nullptr;
   if (resolve_state.composite_output_frame == resolve_state.player_render) {
     composite_copy = reinterpret_cast<ID3D11ShaderResourceView*>(resolve_state.outputs[0].srv.handle);
@@ -695,7 +690,7 @@ static void OnUpscalerEntry(void* renderer, UpscalePlace place) {
   context->DSSetShader(nullptr, nullptr, 0u);
   for (std::size_t i = 0u; i < particle_recorder.count; ++i) {
     RecordedDraw& draw = particle_recorder.draws[i];
-    // If an engine lock wrote one of the draw's buffers since it was recorded, the bytes it drew are gone.
+    // Skip a draw when an engine lock wrote one of its buffers after it was recorded.
     bool written_since = false;
     for (std::size_t buffer_slot = 0u; buffer_slot < draw.buffer_versions.size(); ++buffer_slot) {
       if (!draw.buffer_versions[buffer_slot].has_value()) continue;

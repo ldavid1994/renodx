@@ -69,8 +69,8 @@ auto* peak_nits_setting = new renodx::utils::settings::Setting{
     .max = 4000.f,
 };
 
-// UE3 needs a borderless flip-model swap chain for HDR. These are global settings, applied in DllMain before the game
-// creates its swap chain.
+// UE3 needs a borderless flip-model swap chain for HDR. Apply these global settings in DllMain, before the game creates
+// its swap chain.
 auto* force_borderless_setting = new renodx::utils::settings::Setting{
     .key = "SwapChainForceBorderless",
     .value_type = renodx::utils::settings::SettingValueType::INTEGER,
@@ -473,8 +473,8 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
     }
   }
 
-  // Peak Brightness defaults to the display's peak, read once from the first DXGI swap chain. If it is still at the old
-  // default, update it too, so a fresh install starts at the display's peak.
+  // Peak Brightness defaults to the display's peak, read once from the first DXGI swap chain. Also update a value that
+  // is still at the old default, so a fresh install starts at the display's peak.
   if (fired_on_init_swapchain) return;
   if (!renodx::utils::swapchain::IsDXGI(swapchain)) return;
 
@@ -489,9 +489,8 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
   fired_on_init_swapchain = true;
 }
 
-// UE3 creates the game window with WS_EX_TOOLWINDOW and clears the style only after CreateSwapChain, so mods::swapchain
-// would skip the only swap chain as a tool window. Clear it here first, as the game does moments later.
-// Registered before mods::swapchain so it runs first. Remove when mods::swapchain stops rejecting this window.
+// UE3 clears WS_EX_TOOLWINDOW only after CreateSwapChain, and mods::swapchain skips tool windows. Clear the style here
+// first. Register this before mods::swapchain, and remove it once mods::swapchain accepts the window.
 bool OnCreateSwapchain(reshade::api::device_api api, reshade::api::swapchain_desc& desc, void* hwnd) {
   auto* window = static_cast<HWND>(hwnd);
   if (!renodx::utils::platform::IsToolWindow(window)) return false;
@@ -551,8 +550,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .usage_include = reshade::api::resource_usage::render_target,
         });
         // FXAA's input, which the tonemap pass writes instead of the back buffer. FXAA only blends it, so HDR survives.
-        // With MSAA the game allocates a multisampled twin that resolves into it (both unused). The formats must match,
-        // or the game crashes.
+        // With MSAA, the game also allocates a multisampled twin. Their formats must match, or the game crashes.
         renodx::mods::swapchain::resource_upgrade_infos.push_back({
             .old_format = reshade::api::format::r8g8b8a8_unorm,
             .new_format = reshade::api::format::r16g16b16a16_float,
@@ -591,8 +589,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
                 "Native-resolution temporal anti-aliasing using the selected method.\n"
                 "Requires MSAA and FXAA disabled in the game launcher.",
             .labels = {"Off", "On"},
-            // Grayed out with MSAA or after a failure, without changing the saved choice. The notice above or the
-            // status line below explains why it is off.
+            // Grayed out with MSAA or after a failure, without changing the saved choice.
             .is_enabled = []() { return !batmanac::upscaling::host_link.failed && !batmanac::upscaling::scene_multisampled.load(); },
             // Every write (overlay, preset, Reset All) keeps anti-aliasing off while either condition holds. The saved
             // choice does not change.
@@ -672,8 +669,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             // Also visible after a failure, which turns anti-aliasing off and shows the reason.
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f || batmanac::upscaling::host_link.failed; },
         });
-        // Grayed out while the stock motion blur is on, or after creating the passes or textures failed until the game
-        // restarts its renderer. The saved values do not change.
+        // Grayed out while stock motion blur is on, or after a resource creation failure until the device is recreated.
+        // The saved values do not change.
         const auto motion_blur_editable = []() { return !batmanac::upscaling::motion_blur.failed && !batmanac::upscaling::GameMotionBlurOn(); };
         settings.push_back(new renodx::utils::settings::Setting{
             .value_type = renodx::utils::settings::SettingValueType::TEXT,
@@ -728,8 +725,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .parse = [](float value) { return 9.f + value * 6.f; },
             .is_visible = []() { return batmanac::upscaling::aa_enabled != 0.f && shader_injection.custom_motion_blur != 0.f; },
         });
-        // Grayed out without the engine hooks, with MSAA, or after a failure until the game restarts its renderer.
-        // Vanilla ambient occlusion is used, and the saved values do not change.
+        // Grayed out without the engine hooks, with MSAA, or after a failure until the device is recreated. Stock
+        // ambient occlusion runs instead, and the saved values do not change.
         const auto ambient_occlusion_editable = []() {
           return batmanac::upscaling::hbao_compute_trampoline != nullptr && !batmanac::upscaling::ambient_occlusion.failed && !batmanac::upscaling::scene_multisampled.load();
         };

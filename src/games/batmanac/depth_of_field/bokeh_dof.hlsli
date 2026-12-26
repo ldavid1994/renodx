@@ -31,8 +31,8 @@ float BlurAmount(float focus_offset, float4 focus, float4 blur_limits) {
   return min(max_blur, blur);
 }
 
-// Share of the maximum radius that a depth is blurred by, negative in front of the focus plane. The curve keeps light
-// blurs small: the stock uber pass mixes a lightly blurred pixel with the sharp one, which a small radius matches.
+// Returns a depth's blur as a share of the maximum radius, negative in front of the focus plane. The curve keeps light
+// blurs small to match the stock uber pass, which mixes a lightly blurred pixel with the sharp one.
 float SignedBlur(float depth, float4 depth_terms, float4 focus, float4 blur_limits) {
   float focus_offset = FocusOffset(depth, depth_terms, focus.x);
   return pow(saturate(BlurAmount(focus_offset, focus, blur_limits)), 1.5f) * sign(focus_offset);

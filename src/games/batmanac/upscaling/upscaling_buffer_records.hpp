@@ -137,9 +137,9 @@ template <typename Buffer>
   return FindDrawnBuffer(drawn_buffers, key);
 }
 
-// Returns whether the engine wrote a buffer after the player render before frame drew it. That is the case when the
-// version that render drew, or bound through an unknown input layout, is not the current one, or when it bound two
-// versions. If that render did not draw the buffer, any unlock in this render counts.
+// Returns whether the engine wrote a buffer after the player render before frame drew it. That holds when the version
+// that render drew or bound through an unknown input layout is outdated, or when it bound two versions. If that render
+// did not draw the buffer, any unlock in this render counts.
 [[nodiscard]] static bool WrittenSinceDrawn(const DrawnBuffer& buffer, std::uint64_t frame) {
   const UnknownLayoutBinds& unknown_layout = buffer.unknown_layout_binds[(frame - 1u) & 1u];
   const bool unknown_layout_rewritten = unknown_layout.frame + 1u == frame && (unknown_layout.mixed || unknown_layout.version != buffer.version);
@@ -166,8 +166,8 @@ struct StreamWrite {
   std::shared_ptr<const MorphInputs> morph_inputs;
 };
 
-// Notes that the player render draws a buffer's current version, and returns the buffer's write state. A draw through
-// an unknown input layout may not read the buffer, so it notes only that this render bound it.
+// Records that the player render draws a buffer's current version, and returns the buffer's write state. A draw through
+// an unknown input layout may not read the buffer, so only the bind is recorded.
 static void NoteDrawnBuffer(DrawnBuffer* buffer, std::uint64_t frame, bool known_layout, std::pair<std::uint32_t, std::uint32_t> binding, StreamWrite* stream_write) {
   const DrawnVersion& previous = buffer->drawn[(frame - 1u) & 1u];
   if (previous.frame + 1u == frame) {
@@ -267,8 +267,8 @@ class NodeLookups {
   std::array<Entry, 64> entries = {};
 };
 
-// Render thread lookups of the biased twins, each with a reference. A bind therefore needs no lock and no reference of
-// its own.
+// Render thread lookups of the biased twins. Each lookup holds a reference, so a bind needs no lock and no further
+// reference.
 template <typename Sampler>
 class TwinLookups {
  public:

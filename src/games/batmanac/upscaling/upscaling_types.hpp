@@ -39,7 +39,7 @@ constexpr std::array<float, 4> CLEAR_COLOR = {0.f, 0.f, 0.f, 0.f};
 // Clear the motion targets to unknown motion, which marks pixels where no draw wrote a vector.
 constexpr std::array<float, 4> MOTION_CLEAR_COLOR = {CHARACTER_MOTION_UNKNOWN, CHARACTER_MOTION_UNKNOWN, 0.f, 0.f};
 
-// BatmanAC.exe's InitViews, __thiscall on the renderer with no stack arguments.
+// InitViews, __thiscall on the renderer with no stack arguments.
 using InitViewsFunction = void(__thiscall*)(void*);
 
 // UE3 FMatrix: row-major, row vectors (clip = position * matrix).
@@ -168,11 +168,10 @@ struct CapturedConstants {
   // stage (vertex, hull, domain) * VERTEX_CONSTANT_SLOTS + slot, and are empty for non-tessellated draws.
   std::array<std::vector<float>, 2> constants = {};
   std::array<std::vector<KeptConstantRange>, 2> constant_ranges = {};
-  std::array<bool, 2> constants_without_engine_bytes = {};
   // Whether a slot that the shaders read had no engine bytes.
-  // The bound vertex buffers. The pointers are compared only and hold no reference. The lifetimes are their record
-  // identifiers (0 for none).
-  // Last frame's stream bytes are read with last frame's offsets and strides.
+  std::array<bool, 2> constants_without_engine_bytes = {};
+  // The bound vertex buffers, compared only and not referenced. The lifetimes are their record identifiers (0 for
+  // none). Last frame's stream bytes are read with last frame's offsets and strides.
   std::array<std::array<std::uintptr_t, CAPTURED_VERTEX_BUFFER_SLOTS>, 2> vertex_streams = {};
   std::array<std::array<std::uint64_t, CAPTURED_VERTEX_BUFFER_SLOTS>, 2> vertex_stream_lifetimes = {};
   std::array<std::array<std::uint64_t, CAPTURED_VERTEX_BUFFER_SLOTS>, 2> vertex_stream_versions = {};
@@ -266,9 +265,9 @@ struct ReplacedPose {
   std::uint64_t frame = UINT64_MAX;
 };
 
-// Contents of an engine bone palette array before its owner's first write this frame. The array holds 3x4 rows per bone
-// at +0 and their count at +4.
-// The explosive gel's GPU-skin vertex factories and UE3's APEX bone buffers rewrite their arrays in place.
+// Rows of an engine bone palette array before its first write this frame. The array holds 3x4 rows per bone at +0 and
+// their count at +4. The explosive gel's GPU-skin vertex factories and UE3's APEX bone buffers rewrite their arrays in
+// place.
 struct ReplacedPalette {
   std::vector<std::array<float, 12>> rows;
   std::uint64_t frame = UINT64_MAX;
@@ -400,7 +399,7 @@ enum class RopeClass : std::uint8_t {
   COUNT,
 };
 
-// Why a player-view rope draw keeps the mask when its proxy did not draw that build last render.
+// Why a player-view rope draw falls back to the mask when its proxy did not draw that build last render.
 // - NEW_KEY: the previous build lacks a point key.
 // - UNMAPPED: the points are not mapped. Causes are no fill record, a capsule chain, carried or unhooked RRope2 points,
 //   ends that share one point, or spooled or refreshed points that the hooks could not identify.
@@ -420,12 +419,10 @@ enum class RopeRebuildMiss : std::uint8_t {
   COUNT,
 };
 
-// Identifies a render point by what its fill read: a leaf's end, a node, the end attached to an attach component, or a
-// base physics anchor. It can also be an RRope2 end connection's point on the render updater, either appended, written
-// over the end point, or one of the two points of a rope built from the connections alone.
-// A render offset may have moved the point. The spooled effect's second copy of a one-point rope is tagged. A spooled
-// sub-point between the segment's first point and this one stores the bits of the segment step and its t. Step bits of
-// 0 mean it is not a sub-point.
+// Identifies a render point by the object its fill read: a leaf's end, a node, an attached end, a base physics anchor
+// or an RRope2 end connection. Flags mark a point moved by a render offset and the spooled effect's second copy of a
+// one-point rope. A spooled sub-point also stores its segment's first point and the bits of the segment step and its t.
+// Step bits of 0 mean it is not a sub-point.
 struct RopePointKey {
   enum class Point : std::uint8_t {
     LEAF_END_1,
@@ -822,10 +819,9 @@ constexpr std::array<SkipInfo, static_cast<std::size_t>(Skip::COUNT)> SKIP_INFO 
     {.text = "motion history: the index buffer was written or replaced since last frame's positions", .shader_stage = "vertex shader", .logs_first = true},
 }};
 
-// Material values read by the draws of one material proxy, stage and pass in each player render, by frame parity. They
-// are cached per scene info and per proxy.
-// Each is the stage's last Set of the proxy before the render's last such draw. It is null when that Set evaluated into
-// a temporary instead of the proxy's cache, and ambiguous when the render's draws read different values.
+// Material values read by the draws of one material proxy, stage and pass in each player render, by frame parity. Each
+// is the stage's last Set of the proxy before the render's last such draw. It is null when that Set evaluated into a
+// temporary, and ambiguous when the render's draws read different values.
 struct DrawnMaterialValues {
   std::uintptr_t proxy = 0u;
   std::size_t stage = 0u;
@@ -848,8 +844,8 @@ struct ProxyMaterialRecords {
   std::unordered_map<std::uintptr_t, std::vector<DrawnMaterialValues>> records;
   // The player render of each MaterialInstance resource's last parameter or parent command.
   std::unordered_map<std::uintptr_t, std::uint64_t> written_renders;
-  // By address of an FMaterial, shader map or MaterialInstance, the player render of the last entry or return of a
-  // function that changes what a proxy resolves to. Written on the threads that run those functions.
+  // By address of an FMaterial, shader map or MaterialInstance, the player render of the last material writer entry or
+  // return. Written on the threads that run the writers.
   std::unordered_map<std::uintptr_t, std::uint64_t> resolution_stamps;
 };
 
@@ -866,8 +862,7 @@ enum class UnchangedMaterial : std::uint8_t {
   READS_FLIP_BOOK,
   // Rendering was not threaded through both renders.
   RENDERING_NOT_THREADED,
-  // A function that changes what the proxy resolves to is running, or stamped an object that GetMaterial reads this
-  // render or last.
+  // A material writer is in flight, or stamped an object that GetMaterial reads this render or last.
   RESOLUTION_WRITTEN,
   // The UE3 selection colors are on, or its unselected color changed (the color parameter of a default instance).
   SELECTION_COLORS,
@@ -913,8 +908,8 @@ constexpr std::array<const char*, static_cast<std::size_t>(AnimatedReason::COUNT
 constexpr std::array<std::string_view, static_cast<std::size_t>(MeshPass::COUNT)> MESH_PASS_NAMES = {
     "base", "base with fog density", "depth only", "velocity", "shadow depth", "modulated shadow", "dynamic light", "distortion", "fog", "editor"};
 
-// BatmanAC.exe's SetMeshRenderState(view, scene info, mesh element, back-face index, entry), shared by every drawing
-// policy and FMeshDrawingPolicy. __thiscall with five stack arguments (ret 14h).
+// SetMeshRenderState(view, scene info, mesh element, back-face index, entry), shared by every drawing policy and
+// FMeshDrawingPolicy. __thiscall with five stack arguments (ret 14h).
 using MeshRenderStateFunction = std::uintptr_t(__thiscall*)(void*, void*, void*, void*, std::uint32_t, void*);
 
 // Parts of a moving draw's key, in mixing order.
@@ -928,8 +923,6 @@ enum class SceneRender : std::uint8_t {
   EXTRA_FAMILY,
   CAPTURE,
 };
-
-// Render-thread state of the upscaling pass.
 
 // The instanced translation parameter of a particle instanced mesh vertex shader, as Set passes it to the RHI: VS
 // constant slot, byte offset and size (at most 12 bytes, 0 when the engine writes none). Conflicting is set when a Set
@@ -992,7 +985,7 @@ struct MarkedDraw {
   bool cached_rope_build = false;
   // The draw call draws a build that the proxy did not draw last render. If last render drew only the preceding build,
   // and its points hold every key of this one, this build's vertices are rebuilt at last frame's positions. Otherwise
-  // the miss records why the draw keeps the mask.
+  // the miss records why the draw falls back to the mask.
   bool rope_rebuild_draw = false;
   const std::vector<std::byte>* rebuilt_rope_vertices = nullptr;
   std::optional<RopeRebuildMiss> rope_rebuild_miss;

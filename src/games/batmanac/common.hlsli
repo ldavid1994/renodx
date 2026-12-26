@@ -22,10 +22,9 @@ static const float3x3 PRISM_OUTSET = {
   -0.031037839f, -0.078318328f, 1.109356184f
 };
 
-// Emissive flame sheets have their cool (edge) color above SDR white but their hot (core) color at it, so the core
-// looks darker once nothing clips.
-// Outside Vanilla, scale a dimmer hot color by the cool color's luminance above white, keeping its hue. When the cool
-// color is at or below white, both colors are unchanged.
+// Emissive flame sheets have a cool (edge) color above SDR white and a hot (core) color at it, so the core looks darker
+// once nothing clips. Outside Vanilla, scale a dimmer hot color by the cool color's luminance above white, keeping its
+// hue.
 float3 MatchHotLuminance(float3 cool_color, float3 hot_color) {
   if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) return hot_color;
   const float cool_luminance = renodx::color::y::from::BT709(cool_color);
@@ -54,8 +53,8 @@ float3 RebuildClippedRed(float3 texel, float green_ratio) {
   return texel;
 }
 
-// Corrects a green-heavy particle color over a yellow fire texture. The original clip turned it yellow once its layers
-// summed past white. Outside Vanilla, use the hue that the color has with green limited to red (OKLab hue).
+// Corrects a green-heavy particle color over a yellow fire texture. The stock clip turned it yellow once its layers
+// summed past white. Outside Vanilla, use the OKLab hue of the color with green limited to red.
 float3 YellowFireHue(float3 color) {
   if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) return color;
   color = max(0.f, color);
@@ -68,9 +67,8 @@ float3 ClampGlow(float3 color) {
   return max(0.f, color);
 }
 
-// Renders a pass's encoded output. Decode it as sRGB like Vanilla, then apply Gamma Correction to show it as a 2.2
-// display would. Prism tone maps and grades it, and None applies only Exposure. The passes themselves apply Vanilla's
-// clip at white.
+// Renders a pass's encoded output: decodes it as sRGB like Vanilla, then applies Gamma Correction. Prism tone maps and
+// grades it, and None applies only Exposure. The passes themselves apply Vanilla's clip at white.
 float3 RenderEncoded(float3 encoded) {
   float3 color = renodx::color::srgb::DecodeSafe(encoded);
   [branch]

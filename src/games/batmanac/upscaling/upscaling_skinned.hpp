@@ -93,10 +93,9 @@ static void __fastcall OnUpdateSkinnedMesh(void* mesh_object, void*, void* dynam
             }
           }
           pose.morphing = EngineSkinnedLod(mesh_object, shown).morphing;
-          // Find the morph deltas that the previous player render drew, which are the version of an LOD's delta buffer
-          // that its draws read. A later update does not change what that render drew.
-          // If two were read (two LODs or two versions, including a bind through an unknown input layout), the deltas
-          // are unknown.
+          // Find the morph deltas that the previous player render drew, from the version of the delta buffer that its
+          // draws read. The deltas are unknown when they read two LODs or versions, including a bind through an unknown
+          // input layout.
           std::uint32_t drawn_delta_buffers = 0u;
           for (std::int32_t lod = 0; lod < EngineField<std::int32_t>(mesh_object, MESH_OBJECT_LOD_RESOURCES_COUNT_FIELD); ++lod) {
             const DrawnBuffer* const deltas = FindDrawnBuffer(&resolve_state.drawn_buffers, MorphBufferKey(mesh_object, lod));
@@ -120,8 +119,8 @@ static void __fastcall OnUpdateSkinnedMesh(void* mesh_object, void*, void* dynam
   update_skinned_mesh_trampoline(mesh_object, dynamic_data);
 }
 
-// BatmanAC.exe's morph delta buffer rebuild(&ActiveMorphs) for one LOD's resources, __thiscall with one stack argument
-// (ret 4). ActiveMorphs holds (target, weight) pairs of 8 bytes, count at +4. Only the skinned mesh update calls it.
+// Morph delta buffer rebuild(&ActiveMorphs) for one LOD's resources, __thiscall with one stack argument (ret 4).
+// ActiveMorphs holds (target, weight) pairs of 8 bytes, count at +4. Only the skinned mesh update calls it.
 using UpdateMorphVertexBufferFunction = void(__thiscall*)(void*, const void*);
 static UpdateMorphVertexBufferFunction update_morph_vertex_buffer_trampoline = nullptr;
 // The function's fill entry (16 bytes: zero position delta, packed zero tangent delta) and the guard whose bit 0 is set
@@ -156,7 +155,7 @@ static std::span<const std::array<float, 12>> PaletteRows(const void* array) {
   return {rows, static_cast<std::size_t>(std::max(EngineField<std::int32_t>(array, ENGINE_ARRAY_COUNT_FIELD), 0))};
 }
 
-// Saves the rows of an engine bone palette array before its owner's first write this frame.
+// Saves the rows of an engine bone palette array before its first write this frame.
 static void KeepReplacedPalette(const void* palette_array) {
   ReplacedPalette& replaced = resolve_state.replaced_palettes[reinterpret_cast<std::uintptr_t>(palette_array)];
   if (replaced.frame == resolve_state.player_render) return;
@@ -165,9 +164,9 @@ static void KeepReplacedPalette(const void* palette_array) {
   replaced.rows.assign(rows.begin(), rows.end());
 }
 
-// BatmanAC.exe's explosive gel palette write(gel resource, bones as 4x4 matrices), __cdecl, run by a render command
-// only while the gel moves. It rewrites the palette (+0x218) of each GPU-skin vertex factory of the resource from that
-// factory's share of the bones. The factories are 0x234 bytes each at +4, with their count at +8.
+// Explosive gel palette write(gel resource, bones as 4x4 matrices), __cdecl, run by a render command only while the gel
+// moves. It rewrites the palette (+0x218) of each GPU-skin vertex factory of the resource from that factory's share of
+// the bones. The factories are 0x234 bytes each at +4, with their count at +8.
 using WriteGelPaletteFunction = void(__cdecl*)(void*, void*);
 static WriteGelPaletteFunction write_gel_palette_trampoline = nullptr;
 

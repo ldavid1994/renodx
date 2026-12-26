@@ -18,9 +18,8 @@
 #include <vector>
 
 // Lifts PhysXCore's 32-bit PTX modules (.address_size 32, sm_52) to 64-bit addressing in one D3D12 buffer that mirrors
-// PhysX's device memory.
-// Every global address becomes base_delta + zext(ptr32), where base_delta is an appended .u64 entry parameter. The
-// kernels' own 32-bit pointer arithmetic is unchanged, and shared and local addresses stay 32-bit.
+// PhysX's device memory. Every global address becomes base_delta + zext(ptr32), where base_delta is an appended .u64
+// entry parameter. 32-bit pointer arithmetic and shared and local addresses are unchanged.
 // - ld/st/atom/red .global and generic: zero-extends the address register or immediate and adds base_delta.
 // - .const symbols are stored in the mirror at their 32-bit device address. ld.const becomes ld.global there, and
 //   mov.u32 of a symbol becomes its address.

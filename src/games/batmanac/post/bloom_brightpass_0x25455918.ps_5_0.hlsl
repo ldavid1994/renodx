@@ -1,6 +1,6 @@
-// Bloom bright pass 0x25455918: five taps of the DOF blur target, scaled, thresholded and squared, capped at 8.
-// The blur target is now float, so cap the taps at 1 here as its UNORM format did. Vanilla caps per channel. Otherwise
-// cap by the largest channel, so red fire blooms red instead of turning yellow.
+// Bloom bright pass 0x25455918: five taps of the DOF blur target, scaled, thresholded and squared, capped at 8. Cap the
+// taps of the float blur target at 1, as its UNORM format did. Outside Vanilla, cap by the largest channel, so red fire
+// blooms red instead of yellow.
 
 #include "../shared.h"
 

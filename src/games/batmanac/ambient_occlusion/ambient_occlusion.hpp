@@ -43,11 +43,9 @@ constexpr float CORTAO_FILTER_DEPTH_SENSITIVITY = 512.f;
 constexpr float CORTAO_FILTER_NORMAL_SENSITIVITY = 128.f;
 // Maximum number of mips of the packed buffer that the prepass writes.
 constexpr UINT CORTAO_MAX_MIPS = 8u;
-// GT-VBAO's bitmask thickness behind each sample, in world units, and the XeGTAO constants that its passes read from
-// the constant buffer (XeGTAO.h's defaults). The radius multiplier and sample distribution power are compiled in, and
-// the bitmask applies no final power.
-// The depth-mip offset is XeGTAO's default of 3.3 plus 1, so samples read a coarser mip only beyond twice the distance.
-// A mip's averaged depth at a full-resolution sample would otherwise set sectors on flat surfaces.
+// GT-VBAO's bitmask thickness behind each sample, in world units, then the XeGTAO constants from XeGTAO.h's defaults.
+// The depth-mip offset is XeGTAO's 3.3 plus 1, because the averaged depth of a coarser mip would set sectors on flat
+// surfaces.
 constexpr float GTVBAO_THICKNESS = 60.f;
 constexpr float GTVBAO_FALLOFF_RANGE = 0.615f;
 constexpr float GTVBAO_DEPTH_MIP_SAMPLING_OFFSET = 4.3f;
@@ -140,8 +138,8 @@ struct CortaoObjects {
   ID3D11Buffer* prepass_constants = nullptr;
   ID3D11Buffer* main_constants = nullptr;
   ID3D11Buffer* filter_constants = nullptr;
-  // The views keep their textures alive: linear depth and normal packed in one float with its mips, the main pass's
-  // occlusion, and the filtered occlusion that the apply multiplies by.
+  // The views keep their textures alive: packed linear depth and normal with mips, raw occlusion, and the filtered
+  // occlusion that the apply pass reads.
   ID3D11ShaderResourceView* packed_srv = nullptr;
   std::array<ID3D11UnorderedAccessView*, CORTAO_MAX_MIPS> packed_mip_uavs = {};
   ID3D11ShaderResourceView* occlusion_srv = nullptr;
@@ -162,9 +160,8 @@ struct GtvbaoObjects {
   ID3D11ComputeShader* denoise_shader = nullptr;
   ID3D11ComputeShader* last_denoise_shader = nullptr;
   ID3D11Buffer* constants = nullptr;
-  // The views keep their textures alive: the view-depth pyramid, two occlusion terms and the depth edges.
-  // The main pass and the denoise passes alternate between the two terms, writing through R8_UINT views and reading
-  // through R8_UNORM ones. The second term ends up as the filtered occlusion that the apply multiplies by.
+  // The views keep their textures alive: the view-depth pyramid, two occlusion terms and the depth edges. The passes
+  // alternate between the terms, writing R8_UINT views and reading R8_UNORM ones. The apply pass reads the second term.
   ID3D11ShaderResourceView* view_depth_srv = nullptr;
   std::array<ID3D11UnorderedAccessView*, GTVBAO_DEPTH_MIPS> view_depth_mip_uavs = {};
   std::array<ID3D11ShaderResourceView*, 2> occlusion_term_srvs = {};
@@ -176,9 +173,8 @@ struct GtvbaoObjects {
   std::uint32_t height = 0u;
 };
 
-// State of the technique that replaces vanilla HBAO. The shared objects are created when either technique first runs.
-// Of the per-technique objects, only the selected technique's are kept.
-// Render thread only, except failed, which the settings read.
+// State of the technique that replaces stock HBAO. Only the selected technique's objects are kept. Render thread only,
+// except failed, which the settings read.
 struct AmbientOcclusionState {
   ID3D11VertexShader* vertex_shader = nullptr;
   ID3D11PixelShader* apply_shader = nullptr;
@@ -204,10 +200,9 @@ struct AmbientOcclusionState {
 
 static AmbientOcclusionState ambient_occlusion;
 
-// BatmanAC.exe's D3D11 RHI HBAO compute (depth texture, four floats; ret 14h) and apply (scene color surface, view 0's
-// +0x708 float; ret 8), both __thiscall, and the DPG begin's veto function.
-// The base pass calls both for the view. With one global set, the apply instead runs after the final copy (0x9A23C7),
-// for the compute that the base pass ran.
+// HBAO compute (depth texture, four floats; ret 14h) and apply (scene color surface, view 0's +0x708 float; ret 8) of
+// the D3D11 RHI, both __thiscall, and the DPG begin's veto function. With one global set, the apply runs after the
+// final copy (0x9A23C7) instead of in the base pass.
 using HbaoComputeFunction = void(__thiscall*)(void*, void*, float, float, float, float);
 static HbaoComputeFunction hbao_compute_trampoline = nullptr;
 using HbaoApplyFunction = void(__thiscall*)(void*, void*, float);
@@ -317,11 +312,9 @@ static void DestroyAmbientOcclusion() {
   ReleaseAmbientOcclusionObject(&ambient_occlusion.annotation);
 }
 
-// Runs at a base pass call (renderer is the scene renderer). Returns whether the selected technique replaces the HBAO
-// inside it, after creating its objects for this render.
-// The test is the DPG begin's HBAO gate without its HBAO_GATE_GLOBAL term, so it also passes when vanilla ambient
-// occlusion is off. It then applies the base pass's view test and requires Ambient Occlusion to be set to a technique.
-// Switching to the other technique releases the previous one's objects. Switching to Game Default releases all of them.
+// Runs at a base pass call (renderer is the scene renderer) and returns whether the selected technique replaces its
+// HBAO. Applies the DPG begin's HBAO gate without the HBAO_GATE_GLOBAL term, so it also passes when stock ambient
+// occlusion is off. Creates the technique's objects and releases those of an unselected one.
 [[nodiscard]] static bool PrepareAmbientOcclusion(void* renderer, std::uint32_t group, [[maybe_unused]] bool player_render) {
   const auto mode = static_cast<std::uint32_t>(shader_injection->custom_ambient_occlusion);
   if (mode == 0u) {
@@ -583,9 +576,8 @@ static void DestroyAmbientOcclusion() {
   return true;
 }
 
-// Runs after a base pass call that PrepareAmbientOcclusion accepted (renderer is the scene renderer). Runs the
-// technique's passes from the scene depth and view 0's projection, then multiplies the result into the scene color.
-// Saves and restores the engine pipeline state.
+// Runs the technique's passes after a base pass call that PrepareAmbientOcclusion accepted (renderer is the scene
+// renderer), then multiplies the result into the scene color. Saves and restores the engine pipeline state.
 static void RunAmbientOcclusion(void* renderer) {
   const SceneDepthTexture scene_depth = ReadSceneDepthTexture();
   const SceneColorSurface surface = ReadSceneColorSurface();
@@ -598,10 +590,9 @@ static void RunAmbientOcclusion(void* renderer) {
   const std::uint32_t width = (gtvbao_runs ? ambient_occlusion.gtvbao.width : ambient_occlusion.cortao.width);
   const std::uint32_t height = (gtvbao_runs ? ambient_occlusion.gtvbao.height : ambient_occlusion.cortao.height);
 
-  // View 0's projection as drawn, including the anti-aliasing jitter. It uses row vectors, with view depth z forward.
-  // The device depth is P[2][2] + P[3][2] / z. NDC x is (x / z) P[0][0] + P[2][0] and NDC y is (y / z) P[1][1] +
-  // P[2][1], while texture y runs down. The unprojection maps texture coordinates and a linear depth to view x right
-  // and y up.
+  // View 0's projection as drawn, including the anti-aliasing jitter. It uses row vectors with view depth z forward:
+  // device depth is P[2][2] + P[3][2] / z, NDC x is (x / z) P[0][0] + P[2][0] and NDC y is (y / z) P[1][1] + P[2][1].
+  // The unprojection maps texture coordinates (y down) and a linear depth to view x right and y up.
   const auto* view = reinterpret_cast<const void*>(EngineField<std::uintptr_t>(renderer, RENDERER_VIEWS_FIELD));
   const Matrix4 projection = EngineField<Matrix4>(view, VIEW_PROJECTION_MATRIX_FIELD);
   const float scale_x = projection.m[0];

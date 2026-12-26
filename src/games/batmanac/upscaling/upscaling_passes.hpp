@@ -91,9 +91,8 @@ static std::uint32_t __cdecl OnTranslucencyDraw(void* view, TranslucencyContext 
 }
 
 
-// BatmanAC.exe's BeginRenderingViewFamily(canvas, view family), __cdecl, on the game thread. It increments the engine
-// frame, builds the family's FSceneRenderer and queues its Render. Without a rendering thread, it runs that Render
-// before it returns.
+// BeginRenderingViewFamily(canvas, view family), __cdecl, on the game thread. It increments the engine frame, builds
+// the family's FSceneRenderer and queues its Render. Without a rendering thread, it runs that Render before it returns.
 // The viewport client's Draw calls it for the players' family, and before that for an extra family that the game
 // creates.
 using BeginRenderingViewFamilyFunction = void*(__cdecl*)(void*, void*);
@@ -151,9 +150,9 @@ struct ViewportRenderers {
 };
 static ViewportRenderers viewport_renderers;
 
-// BatmanAC.exe's FSceneRenderer constructor(view family, hit proxy consumer, canvas transform, is scene capture),
-// __thiscall, ret 10h. BeginRenderingViewFamily constructs the renderer before it queues or runs its Render, so the
-// kind is always recorded before its first Render.
+// FSceneRenderer constructor(view family, hit proxy consumer, canvas transform, is scene capture), __thiscall, ret 10h.
+// BeginRenderingViewFamily constructs the renderer before it queues or runs its Render, so the kind is always recorded
+// before its first Render.
 using ConstructSceneRendererFunction = void*(__thiscall*)(void*, void*, void*, void*, std::uint32_t);
 static ConstructSceneRendererFunction construct_scene_renderer_trampoline = nullptr;
 static std::atomic<bool> other_renderer_call_logged = false;
@@ -180,8 +179,8 @@ static void* __fastcall OnConstructSceneRenderer(void* renderer, void*, void* fa
   return renderer;
 }
 
-// BatmanAC.exe's FSceneRenderer destructor, __thiscall. Erase the renderer's record here, so a later renderer at the
-// same address never finds it.
+// FSceneRenderer destructor, __thiscall. Erase the renderer's record here, so a later renderer at the same address
+// never finds it.
 using DestroySceneRendererFunction = void(__thiscall*)(void*);
 static DestroySceneRendererFunction destroy_scene_renderer_trampoline = nullptr;
 
@@ -305,9 +304,8 @@ static void __cdecl OnConstructSceneView(std::uintptr_t return_address, std::uin
   });
 }
 
-// BatmanAC.exe's FSceneView constructor, __thiscall with 27 stack arguments. At this stub's entry, ecx is the
-// FSceneView, the return address is at esp and the projection argument is at esp + 0x3C. pushad and pushfd add 36
-// bytes.
+// FSceneView constructor, __thiscall with 27 stack arguments. At this stub's entry, ecx is the FSceneView, the return
+// address is at esp and the projection argument is at esp + 0x3C. pushad and pushfd add 36 bytes.
 static void* construct_scene_view_trampoline = nullptr;
 __declspec(naked) static void SceneViewConstructorStub() {
   __asm {
@@ -324,7 +322,7 @@ __declspec(naked) static void SceneViewConstructorStub() {
   }
 }
 
-// BatmanAC.exe's FViewInfo constructor from an FSceneView, __thiscall, ret 4. Returns the FViewInfo.
+// FViewInfo constructor from an FSceneView, __thiscall, ret 4. Returns the FViewInfo.
 using ConstructViewInfoFunction = void*(__thiscall*)(void*, void*);
 static ConstructViewInfoFunction construct_view_info_trampoline = nullptr;
 
@@ -340,8 +338,8 @@ static void* __fastcall OnConstructViewInfo(void* view_info, void*, void* scene_
       return true;
     });
     if (jitter.has_value()) {
-      // The renderer draws from a separate copy. The HUD's Canvas keeps using the FSceneView, whose Project places
-      // world-anchored HUD markers. Remove the jitter from its view-projection by subtracting ViewMatrix column 2 times
+      // The renderer draws from the FViewInfo, while the HUD's Canvas projects world-anchored markers with the
+      // FSceneView. Remove the jitter from the FSceneView's view-projection by subtracting ViewMatrix column 2 times
       // the offset.
       const Matrix4 view_matrix = EngineField<Matrix4>(scene_view, VIEW_MATRIX_FIELD);
       Matrix4 view_projection = EngineField<Matrix4>(scene_view, VIEW_VIEW_PROJECTION_MATRIX_FIELD);
@@ -356,9 +354,9 @@ static void* __fastcall OnConstructViewInfo(void* view_info, void*, void* scene_
   return result;
 }
 
-// BatmanAC.exe's InitViews, __thiscall on the renderer with no stack arguments. When it returns in a player render,
-// record the player's view per view state: its matrices without the jitter, its PreViewTranslation, and the engine
-// history reset. Exclude the instant-switch term when the camera's ViewTarget is the view state's previous one.
+// InitViews, __thiscall on the renderer with no stack arguments. When it returns in a player render, record the
+// player's view per view state: its matrices without the jitter, its PreViewTranslation, and the engine history reset.
+// Exclude the instant-switch term when the camera's ViewTarget is the view state's previous one.
 static void __fastcall OnInitViews(void* renderer, void*) {
   const std::uintptr_t return_offset = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - game_image;
   // Each player render has one view. Otherwise OnRenderScene turns anti-aliasing off.
@@ -513,8 +511,7 @@ static void __fastcall OnRenderScene(void* renderer, void*) {
       // Start of a player render. Do the per-frame work before its draws. Records made since the previous player render
       // returned use this render's frame.
       ForgetDestroyedBuffers();
-      // After running out of memory since the last present, keep resolving off until that present turns anti-aliasing
-      // off.
+      // After an allocation failure, keep resolving off until the next present turns anti-aliasing off.
       aa_resolving.store(aa_enabled != 0.f && out_of_memory_operation.load() == nullptr && resolve_state.last_resolve_frame != UINT64_MAX
                          && resolve_state.last_resolve_frame + 1u == resolve_state.player_render);
       resolve_state.resolving_renders[resolve_state.player_render & 1u] = (aa_resolving.load() ? resolve_state.player_render : UINT64_MAX);
@@ -532,7 +529,7 @@ static void __fastcall OnRenderScene(void* renderer, void*) {
       // Discard draws held back in a frame that never reached the upscaler.
       ClearRecordedDraws(false);
       // Erase records of engine objects that were destroyed on another thread, once this render is past the render of
-      // the destruction. Only records made at or before that render are erased. Other destroyed objects stay queued.
+      // the destruction. Keep records made after it, and leave other destroyed objects queued.
       auto requeue_waiting = [](std::vector<EndedObject>* ended, std::vector<EndedObject>* queue) {
         const auto waiting = std::ranges::partition(*ended, [](const EndedObject& end) { return end.render < resolve_state.player_render; });
         queue->insert(queue->end(), waiting.begin(), waiting.end());
@@ -603,8 +600,8 @@ static void __fastcall OnRenderScene(void* renderer, void*) {
       resolve_state.last_times_values.clear();
       resolve_state.last_render_lod_fades.clear();
       {
-        // A proxy keeps its mask only because of stamps from this render and last render. Keep stamps longer, because a
-        // time-reads walk last used two renders ago is still compared with the stamps written since.
+        // A proxy falls back to the mask only because of stamps from this render and last render. Keep stamps longer,
+        // because a time-reads walk last used two renders ago is still compared with the stamps written since.
         const std::unique_lock lock(proxy_material_records.mutex);
         std::erase_if(proxy_material_records.resolution_stamps, [](const auto& entry) {
           const auto& [address, stamp] = entry;
@@ -622,10 +619,9 @@ static void __fastcall OnRenderScene(void* renderer, void*) {
         return before_update.frame < resolve_state.player_render;
       });
       {
-        // A free is only compared with the record of a cached build or waiting fill made before it. Erase a free that
-        // is older than all of them, or whose address is in none of their keys.
-        // Keep a restructure while a cached or waiting record of its component exists. Without one, the component's
-        // later fills read none and pair only with each other.
+        // Frees matter only to cached builds and waiting fills made before them. Erase a free that is older than all of
+        // them, or whose address is in none of their keys. Keep a restructure while a cached or waiting record of its
+        // component exists.
         const std::unique_lock lock(rope_fills.mutex);
         rope_fills.player_render = resolve_state.player_render;
         auto visit_kept_fills = [](const auto& visit) {
@@ -656,9 +652,9 @@ static void __fastcall OnRenderScene(void* renderer, void*) {
           return !component_kept;
         });
       }
-      // Erase an entry when its proxy was released and the entry was last drawn at or before the release. Entries of
-      // long-lived proxies end only this way. Erase the others (stack and temporary proxies, whose release is not
-      // hooked) two renders after their last draw.
+      // Erase an entry whose proxy was released at or after the entry's last draw. Entries of long-lived proxies end
+      // only this way. The release of stack and temporary proxies is not hooked, so erase their entries two renders
+      // after their last draw.
       auto proxy_ended = [&](const DrawnMaterialValues& drawn) {
         const auto [first, last] = std::ranges::equal_range(ended_proxies, drawn.proxy, {}, &EndedObject::address);
         return first != last && std::ranges::all_of(drawn.frames, [&](std::uint64_t read) { return read == UINT64_MAX || read <= std::prev(last)->render; });
@@ -805,12 +801,10 @@ static std::uintptr_t __fastcall OnRenderDPGEnd(void* renderer, void*, std::uint
   return result;
 }
 
-// Group 2 begins only for views with x-ray, scan or thermal on. Groups 2-3 then clear the scene depth and overwrite the
-// scene alpha that the held-back draws depth-tested and faded against at their original draw. While there are held-back
-// draws, copy both here, as group 1 left them.
-// A render flagged at group 1's effect call (a view with a group-1 effect) is upscaled when group 3 begins, because
-// group 3's depth pass clears the depth that group 2 tested against. Any other player render copies that depth here for
-// its upscale.
+// Groups 2-3 clear the scene depth and overwrite the scene alpha that the held-back draws test and fade against. While
+// there are held-back draws, copy both here, as group 1 left them. A render flagged at group 1's effect call is
+// upscaled when group 3 begins, before group 3's depth pass clears the depth. Any other player render copies that depth
+// here for its upscale.
 static std::uintptr_t __fastcall OnGroupBegin(void* renderer, void*, std::uint32_t group, std::uint32_t second, std::uint32_t third, std::uint32_t fourth) {
   RunAtBoundary("out of memory at the upscaler entry", [&]() {
     const bool player_render = (render_bracket.render == SceneRender::PLAYER);

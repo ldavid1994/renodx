@@ -74,7 +74,7 @@ static thread_local RenderBracket render_bracket;
 static thread_local std::shared_ptr<const MorphInputs> rebuilding_morph_inputs;
 
 
-// How a mesh emitter's Render draws, determined by the same tests that Render makes on its emitter data.
+// Draw path of a mesh emitter's Render, determined by the same tests that Render makes on its emitter data.
 // - One mesh element per particle, in a loop.
 // - One instanced draw of a pool's particles (+0x148 bit 0 set, with both instance buffer objects).
 // - One CPU-instanced draw (RenderInstanced 0xA5D2C0, +0x148 bit 0 clear and +0x144 non-null).
@@ -102,8 +102,8 @@ struct RenderingMeshEmitter {
   std::uintptr_t pool = 0u;
   std::shared_ptr<const PoolLastFrame> last_frame;
   std::shared_ptr<const CpuInstancedSnapshot> cpu_instances;
-  // CPU-side staging buffer for RenderInstanced's (0xA5D2C0) WRITE_DISCARD lock. The unlock copies it write-only to the
-  // mapping, so write-combined memory is never read. Owned by unique_ptr so that moving it at unlock never allocates.
+  // CPU staging buffer for RenderInstanced's (0xA5D2C0) WRITE_DISCARD lock. The unlock copies it to the mapping, so
+  // write-combined memory is never read. Owned by unique_ptr so that moving it at unlock never allocates.
   const void* cpu_lock_handle = nullptr;
   std::byte* cpu_lock_mapping = nullptr;
   std::unique_ptr<std::byte[]> cpu_lock_records;
@@ -130,9 +130,8 @@ struct NextMeshTransform {
   std::uintptr_t mesh = 0u;
   // The local vertex factory's shader parameters when its SetMesh set up the element (null for other factories).
   const void* local_parameters = nullptr;
-  // Whether a mesh emitter's per-particle loop set up the element, and for which particle. The particle is identified
-  // by its emitter template (0 when the emitter data has no spawn serials), its slot, and the serial of the slot's last
-  // PreSpawn when the data was built.
+  // Whether a mesh emitter's per-particle loop set up the element, and for which particle. Its emitter template (0 when
+  // the emitter data has no spawn serials), its slot and the serial of the slot's last PreSpawn identify the particle.
   bool mesh_particle = false;
   std::uintptr_t particle_emitter_template = 0u;
   std::uint32_t particle_slot = 0u;
@@ -152,9 +151,9 @@ struct NextSkinnedDraw {
 };
 static thread_local NextSkinnedDraw next_skinned_draw;
 
-// BatmanAC.exe's FGPUSkinVertexFactoryShaderParameters SetMesh(shader, mesh, view), __thiscall with three stack
-// arguments (ret 0Ch). It uploads the mesh's LocalToWorld translated by the view's PreViewTranslation. The draw reads
-// the palette of the mesh's vertex factory (+0x84).
+// FGPUSkinVertexFactoryShaderParameters SetMesh(shader, mesh, view), __thiscall with three stack arguments (ret 0Ch).
+// It uploads the mesh's LocalToWorld translated by the view's PreViewTranslation. The draw reads the palette of the
+// mesh's vertex factory (+0x84).
 using SetSkinMeshFunction = void(__thiscall*)(void*, void*, void*, void*);
 static SetSkinMeshFunction set_skin_mesh_trampoline = nullptr;
 
@@ -211,8 +210,8 @@ static std::uintptr_t VertexFactoryType(const void* vertex_factory) {
   return reinterpret_cast<std::uintptr_t>(get_vertex_factory_type(vertex_factory)) - game_image;
 }
 
-// BatmanAC.exe's local vertex factory shader parameters SetMesh(shader, mesh, view), __thiscall with three stack
-// arguments (ret 0Ch). Static meshes and the APEX skin factories' draws use it.
+// Local vertex factory shader parameters SetMesh(shader, mesh, view), __thiscall with three stack arguments (ret 0Ch).
+// Static meshes and the APEX skin factories' draws use it.
 // It uploads LocalToWorld to VS b7 rows 0-3, the same way as the GPU-skin version, followed by two more values:
 // - The sign of the determinant of LocalToWorld's rotation (1 or -1; parameter +0xA, only when bound).
 // - The mesh element's WorldToLocal (+0x40; parameter +0x10), the D3DX inverse of the LocalToWorld that the element was
@@ -284,7 +283,7 @@ static void NoteEngineLock(const void* handle, std::uint32_t offset, std::uint32
   }
 }
 
-// Runs before the original frees a DEFAULT buffer's block. Copies the new version's bytes of a vertex buffer that was
+// Runs before the engine frees a DEFAULT buffer's block. Copies the new version's bytes of a vertex buffer that was
 // written before, then updates the version and its player render. Index buffers and a buffer's first write are not
 // copied.
 static void NoteEngineUnlock(const void* handle, bool vertex_buffer) {
@@ -350,9 +349,8 @@ static void* __fastcall OnLockVertexBuffer(void* rhi, void*, void* handle, std::
   RunAtBoundary("out of memory in the engine buffer lock hooks", [&]() {
     std::uint32_t byte_width = 0u;
     NoteEngineLock(handle, offset, size, locked, read_only != 0u, writer, &byte_width);
-    // RenderInstanced (0xA5D2C0) fills its WRITE_DISCARD instance buffer sequentially and unlocks it right before
-    // PDI->DrawMesh. Return cached CPU memory instead, and copy it write-only to the mapping at unlock, so
-    // write-combined memory is never read.
+    // RenderInstanced (0xA5D2C0) fills its WRITE_DISCARD instance buffer and unlocks it right before PDI->DrawMesh.
+    // Return cached CPU memory instead, so write-combined memory is never read. The unlock copies it to the mapping.
     if (aa_resolving.load() && locked != nullptr && read_only == 0u && offset == 0u
         && rendering_mesh_emitter.path == MeshEmitterPath::INSTANCED_CPU && render_bracket.render == SceneRender::PLAYER
         && rendering_mesh_emitter.data != nullptr) {
@@ -434,9 +432,9 @@ static void __fastcall OnUnlockIndexBuffer(void* rhi, void*, void* handle) {
   unlock_index_buffer_trampoline(rhi, handle);
 }
 
-// BatmanAC.exe's StartRenderingThread (no arguments, plain ret), called on the game thread. It sets the
-// threaded-rendering flag and starts a new rendering thread. Between a stop and this start, the engine writes the
-// foliage proxies directly without their command.
+// StartRenderingThread (no arguments, plain ret), called on the game thread. It sets the threaded-rendering flag and
+// starts a new rendering thread. Between a stop and this start, the engine writes the foliage proxies directly without
+// their command.
 using StartRenderingThreadFunction = void (*)();
 static StartRenderingThreadFunction start_rendering_thread_trampoline = nullptr;
 
@@ -454,18 +452,12 @@ static void OnStartRenderingThread() {
          && current_starts.count == last_starts.count;
 }
 
-// BatmanAC.exe's FSceneRenderer::Render, __thiscall on the render thread with no stack arguments (plain ret). It draws
-// a renderer's scene, both for the viewport (queued by BeginRenderingViewFamily, which deletes the renderer afterwards)
-// and for scene captures.
+// FSceneRenderer::Render, __thiscall on the render thread with no stack arguments (plain ret). It draws a renderer's
+// scene, both for the viewport (queued by BeginRenderingViewFamily, which deletes the renderer afterwards) and for
+// scene captures.
 using RenderSceneFunction = void(__thiscall*)(void*);
 static RenderSceneFunction render_scene_trampoline = nullptr;
 static std::array<std::atomic<bool>, 2> unplaced_renders_logged = {};
-
-// BatmanAC.exe's TickRenderingTickables, __cdecl with no arguments.
-// Each engine tick starts on the render thread with the ResetDeferredUpdatesAndTickTickables command, which calls this
-// function. FEngineLoop::Tick queues that command before anything else in the tick. Without a rendering thread, the
-// tick calls it inline.
-// The rendering thread's loop also calls it while waiting for the game thread. Those calls do not start a tick.
 
 // The DrawMesh call running on this thread: the mesh element it draws (0 for none), its drawing policy's material and
 // vertex factory type, and its pass, determined by the caller (empty for a caller not in DRAW_MESH_CALLERS). Every D3D
@@ -484,8 +476,8 @@ struct MeshBracket {
 };
 static thread_local MeshBracket mesh_bracket;
 
-// BatmanAC.exe's FMeshDrawingPolicy::DrawMesh(mesh element), shared by every drawing policy. It issues the element's
-// one RHI draw in its pass. __thiscall with one stack argument (ret 4).
+// FMeshDrawingPolicy::DrawMesh(mesh element), shared by every drawing policy. It issues the element's one RHI draw in
+// its pass. __thiscall with one stack argument (ret 4).
 using DrawMeshFunction = void(__thiscall*)(void*, void*);
 static DrawMeshFunction draw_mesh_trampoline = nullptr;
 static std::atomic<bool> other_draw_mesh_call_logged = false;
@@ -502,9 +494,8 @@ static bool InReplayedPass() {
   return mesh_bracket.pass == MeshPass::BASE || mesh_bracket.pass == MeshPass::BASE_FOG_DENSITY || mesh_bracket.pass == MeshPass::DEPTH_ONLY;
 }
 
-// BatmanAC.exe's FMeshDrawingPolicy::SetMeshRenderState. In the base, translucency and depth-only passes, every drawing
-// policy's SetMeshRenderState calls it once with its policy, mesh element and back-face index before the element's
-// DrawMesh.
+// FMeshDrawingPolicy::SetMeshRenderState. In the base, translucency and depth-only passes, every drawing policy's
+// SetMeshRenderState calls it once with its policy, mesh element and back-face index before the element's DrawMesh.
 static MeshRenderStateFunction mesh_render_state_trampoline = nullptr;
 
 // Policy, mesh element and back-face index of the last FMeshDrawingPolicy::SetMeshRenderState call on this thread.
@@ -557,11 +548,9 @@ static void __fastcall OnDrawMesh(void* policy, void*, void* mesh) {
   mesh_bracket = outer_bracket;
 }
 
-// BatmanAC.exe's render-thread body of the transform update command. `this` is the command, with the scene info at +0
-// and the new LocalToWorld at +0x10. It moves the scene info's proxy (+4, LocalToWorld at +0x10).
-// The engine also sets a new proxy's transform on the game thread when it adds a primitive. This command moves a proxy
-// that has already been added.
-// __thiscall with no stack arguments (plain ret).
+// Render-thread body of the transform update command, __thiscall on the command with no stack arguments (plain ret).
+// The command holds the scene info at +0 and the new LocalToWorld at +0x10. It moves a proxy that has already been
+// added (scene info +4, LocalToWorld at +0x10).
 using UpdatePrimitiveTransformFunction = void(__thiscall*)(void*);
 static UpdatePrimitiveTransformFunction update_primitive_transform_trampoline = nullptr;
 
@@ -618,8 +607,7 @@ static std::span<const float> EngineConstants(std::size_t stage, UINT slot, ID3D
   return {reinterpret_cast<const float*>(game_image + SLOT_10_CONSTANTS_OFFSET), bound_desc.ByteWidth / sizeof(float)};
 }
 
-// BatmanAC.exe's base pass of one depth priority group in one view(group, view, flag), __thiscall on the scene
-// renderer, ret 0Ch.
+// Base pass of one depth priority group in one view(group, view, flag), __thiscall on the scene renderer, ret 0Ch.
 // Before its draws it fills the slot 10 global for the group through 0x996520, the global's only writer, which is
 // called only here. The global stays unchanged until this thread's next call.
 using RenderBasePassGroupFunction = std::uint32_t(__thiscall*)(void*, std::uint32_t, void*, std::uint32_t);
@@ -664,13 +652,13 @@ static std::uint32_t __fastcall OnRenderBasePassGroup(void* renderer, void*, std
   return result;
 }
 
-// BatmanAC.exe's D3D11 RHI SetViewParameters(view, view-projection, three more), __thiscall with five stack arguments
-// (ret 14h). Every pass calls it before its draws.
-// It writes a view's per-view buffers into the RHI's CPU copies: VS b1 (view-projection, camera and the view's
-// PreViewTranslation, 0x60 bytes), HS b4 (0xE0) and DS b5 (0x60). Every later draw on the thread reads that view until
-// the next call.
-// The record copies those values, the view's state (+4) and PreViewTranslation (+0x240) at the call, because the engine
-// frees its views at the end of the frame.
+// SetViewParameters(view, view-projection, three more) of the D3D11 RHI, __thiscall with five stack arguments (ret
+// 14h).
+// - It writes a view's per-view buffers into the RHI's CPU copies: VS b1 (view-projection, camera and the view's
+//   PreViewTranslation, 0x60 bytes), HS b4 (0xE0) and DS b5 (0x60).
+// - Every later draw on the thread reads that view until the next call.
+// - The hook copies those values, the view's state (+4) and PreViewTranslation (+0x240), because the engine frees its
+//   views at the end of the frame.
 using SetViewParametersFunction = void(__thiscall*)(void*, void*, void*, void*, void*, void*);
 static SetViewParametersFunction set_view_parameters_trampoline = nullptr;
 struct EngineView {
@@ -709,9 +697,8 @@ static void __fastcall OnSetViewParameters(void* rhi, void*, void* view, void* v
   engine_view.translation = EngineField<std::array<float, 3>>(view, VIEW_PRE_VIEW_TRANSLATION_FIELD);
   engine_view.frame = resolve_state.player_render;
 
-  // After this render's upscale, the scene is unjittered, so later draws must be too. Remove the jitter from the
-  // view-projection in the view buffers, and from the projection in the hull shader's buffer. The rest of each buffer
-  // and the engine view fields are unchanged.
+  // The scene is unjittered after this render's upscale. Remove the jitter from the view-projection in the view
+  // buffers, and from the projection in the hull shader's buffer. The engine view fields are unchanged.
   if (set_view_caller == game_image + MATERIAL_EFFECT_SET_VIEW_RETURN_OFFSET) return;
   if (resolve_state.last_resolve_frame != resolve_state.player_render) return;
   std::optional<WrittenJitter> jitter;
@@ -731,18 +718,17 @@ static void __fastcall OnSetViewParameters(void* rhi, void*, void* view, void* v
       }
     }
   }
-  // The original call already marked these CPU copies dirty. The RHI uploads them at its next commit of each slot.
+  // The engine call already marked these CPU copies dirty. The RHI uploads them at its next commit of each slot.
   std::memcpy(cpu_copy(0u, 1u), unjittered_view_projection.m.data(), sizeof(Matrix4::m));
   std::memcpy(cpu_copy(1u, 4u) + 8u, unjittered_view_projection.m.data(), sizeof(Matrix4::m));
   std::memcpy(cpu_copy(1u, 4u) + 24u, projection.m.data(), sizeof(Matrix4::m));
   std::memcpy(cpu_copy(2u, 5u), unjittered_view_projection.m.data(), sizeof(Matrix4::m));
 }
 
-// Returns the view records, by frame parity, of the view state that a draw uses. That is the state of the last engine
-// view setup this frame, whose view buffers the draw reads. Null without the engine hooks, or when that view state has
-// no records (only the player's has them).
-// The record stays valid after the lock is released, because only the destruction of its view state erases it, after
-// the draws that read it. Map nodes do not move, so this thread's last lookup stays valid until the generation changes.
+// Returns the view records, by frame parity, of the last engine view setup's view state this frame. Null without the
+// engine hooks, or when that view state has no records (only the player's has them). A record is erased only after the
+// draws that read it, so it stays valid without the lock. Map nodes do not move, so this thread's last lookup stays
+// valid until the generation changes.
 static std::array<FamilyView, 2>* DrawViewStateViews() {
   if (set_view_parameters_trampoline == nullptr || engine_view.frame != resolve_state.player_render) return nullptr;
   struct LastLookup {
@@ -761,9 +747,8 @@ static std::array<FamilyView, 2>* DrawViewStateViews() {
   return last_lookup.views;
 }
 
-// BatmanAC.exe's FSceneViewState destructor body, __thiscall on the view state. Its deferred delete runs it on the game
-// thread after every render command that referenced the state has run. Its Destroy runs it directly when called off the
-// game thread. Release its record and view buffers here.
+// FSceneViewState destructor body, __thiscall on the view state. It runs on the game thread after every render command
+// that referenced the state, or directly in Destroy off the game thread. Release its record and view buffers here.
 static DestroyObjectFunction destroy_view_state_trampoline = nullptr;
 
 static void __fastcall OnDestroyViewState(void* view_state, void*) {
@@ -787,10 +772,9 @@ static bool IsPlayerViewDraw() {
   return SetUpForDrawnMesh(next_scene_info.mesh) && views != nullptr && (*views)[frame & 1u].frame == frame;
 }
 
-// Returns where a draw's mesh is stored: its index buffer, the offset into it, its first index and its base vertex.
-// The engine draw from CPU data uses ring buffers at new offsets every call. Its mesh is identified by its indices
-// (hashed once per call) and vertex count instead, because equal ones from the engine mean the same mesh, vertex for
-// vertex.
+// Returns a draw's mesh location: its index buffer, the offset into it, its first index and its base vertex. The engine
+// draw from CPU data uses ring buffers at new offsets every call, so a hash of its indices and its vertex count
+// identify the mesh instead.
 static std::array<std::uint64_t, 4> MeshPlacement(std::uint64_t index_buffer, std::uint64_t index_offset, const DrawArguments& draw) {
   if (cpu_data_draw.indices == nullptr) {
     return {index_buffer, index_offset, static_cast<std::uint64_t>(draw.first), static_cast<std::uint64_t>(static_cast<std::uint32_t>(draw.base_vertex))};

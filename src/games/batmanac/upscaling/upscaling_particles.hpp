@@ -39,15 +39,14 @@
 #include "./upscaling_materials.hpp"
 #include "./upscaling_samplers.hpp"
 
-// Translucent effects (glows, light volumes, haze, fog, smoke, fire and similar) use the motion of the surface behind
-// them. They are drawn normally, and drawn again into the effect color, which biases the upscaler toward the current
-// frame. In the later post-process groups (the vision modes' overlays), only draws animated by engine time go into it.
-// The rain function and a few materials that change in place faster than the upscaler can follow are held back and
-// replayed when the upscaler next runs.
+// Translucent effects use the motion of the surface behind them. They are drawn a second time into the effect color,
+// which biases the upscaler toward the current frame. In the later post-process groups, only draws animated by engine
+// time go into it. Rain and materials that change faster than the upscaler can follow are held back and replayed when
+// the upscaler next runs.
 namespace batmanac::upscaling {
 
-// The rain function's draws are held back in world space. Effects are the translucency draws of a scene caller (the
-// function draws only for a translucent blend mode or SoftMasked) and the particle upsample composite.
+// Hold back the rain function's draws in world space. Effects are the scene callers' translucency draws (translucent or
+// SoftMasked) and the particle upsample composite.
 static EffectDraw EffectDrawOf() {
   if (in_rain_function) return EffectDraw::HELD_BACK_WORLD;
   if (translucency_bracket.held_back != EffectDraw::NONE) return translucency_bracket.held_back;
@@ -57,7 +56,7 @@ static EffectDraw EffectDrawOf() {
 }
 constexpr UINT SPRITE_QUAD_STREAMED_VERTICES = 6u;
 
-// BatmanAC.exe's mesh emitter data Render(proxy, PDI, view, depth priority group), __thiscall, ret 10h.
+// Mesh emitter data Render(proxy, PDI, view, depth priority group), __thiscall, ret 10h.
 using RenderMeshEmitterFunction = void(__thiscall*)(void*, void*, void*, void*, std::uint32_t);
 static RenderMeshEmitterFunction render_mesh_emitter_trampoline = nullptr;
 
@@ -145,8 +144,8 @@ static void __fastcall OnRenderMeshEmitter(void* data, void*, void* proxy, void*
   rendering_mesh_emitter = {};
 }
 
-// BatmanAC.exe's mesh emitter data Init(selected, emitter instance, mesh, static mesh component, instancing),
-// __thiscall, ret 14h, on the game thread.
+// Mesh emitter data Init(selected, emitter instance, mesh, static mesh component, instancing), __thiscall, ret 14h, on
+// the game thread.
 // Every mesh emitter data with a mesh runs it after copying its instance's particles and before the engine passes the
 // data on. This covers per-particle dynamic data, a pool's instanced data and replay data.
 // The instance's template (+4) is unique per emitter of the particle system, while several emitters may share the mesh.
@@ -173,8 +172,8 @@ static void __fastcall OnInitMeshEmitterData(void* data, void*, std::uint32_t se
     MeshParticles::EmitterData& record = mesh_particles.emitter_datas[reinterpret_cast<std::uintptr_t>(data)];
     record.emitter_template = EngineField<std::uintptr_t>(instance, EMITTER_INSTANCE_SPRITE_TEMPLATE_FIELD);
     record.emitter_instance = reinterpret_cast<std::uintptr_t>(instance);
-    // Without its instance's spawn serials, its particles take the mask. A pool's instanced data pairs its instances by
-    // id instead.
+    // Without its instance's spawn serials, its particles fall back to the mask. A pool's instanced data pairs its
+    // instances by id instead.
     record.spawns = nullptr;
     if (!replay_frame && instancing == 0u) {
       record.spawns = InstanceSpawns(instance);
@@ -183,8 +182,8 @@ static void __fastcall OnInitMeshEmitterData(void* data, void*, std::uint32_t se
   init_mesh_emitter_data_trampoline(data, selected, instance, mesh, mesh_component, instancing);
 }
 
-// BatmanAC.exe's sprite emitter instance GetDynamicData(selected), __thiscall, ret 4, on the game thread. Returns new
-// sprite emitter data per call, or null when there is none this frame.
+// Sprite emitter instance GetDynamicData(selected), __thiscall, ret 4, on the game thread. Returns new sprite emitter
+// data per call, or null when there is none this frame.
 // It copies the instance's particles and particle indices inside the call. The data stores no pointer to its instance.
 using GetDynamicDataFunction = void*(__thiscall*)(void*, std::uint32_t);
 static GetDynamicDataFunction get_sprite_dynamic_data_trampoline = nullptr;
@@ -202,8 +201,8 @@ static void* __fastcall OnGetSpriteDynamicData(void* instance, void*, std::uint3
   return data;
 }
 
-// BatmanAC.exe's emitter instance PreSpawn(particle), __thiscall, ret 4. Every particle spawned into an instance's slot
-// goes through it, and the slot holds that particle until the next spawn.
+// Emitter instance PreSpawn(particle), __thiscall, ret 4. Every particle spawned into an instance's slot goes through
+// it, and the slot holds that particle until the next spawn.
 using PreSpawnFunction = void(__thiscall*)(void*, void*);
 static PreSpawnFunction pre_spawn_trampoline = nullptr;
 
@@ -223,9 +222,8 @@ static void __fastcall OnPreSpawn(void* instance, void*, void* particle) {
   });
 }
 
-// BatmanAC.exe's particle pool slot add(element, value at +0x18), __thiscall, ret 8, on the game thread. It copies the
-// element, including its particle id (+0x4), into the slot after the last one. Record only the mesh particle feeder's
-// adds.
+// Particle pool slot add(element, value at +0x18), __thiscall, ret 8, on the game thread. It copies the element,
+// including its particle id (+0x4), into the slot after the last one. Record only the mesh particle feeder's adds.
 using AddPoolSlotFunction = void(__thiscall*)(void*, const void*, std::uint32_t);
 static AddPoolSlotFunction add_pool_slot_trampoline = nullptr;
 
@@ -243,9 +241,9 @@ static void __fastcall OnAddPoolSlot(void* pool, void*, const void* element, std
   });
 }
 
-// BatmanAC.exe's pooled mesh particle update(delta time, mode, rate), __thiscall, ret 0Ch, on the game thread. It makes
-// its owner (+0x44) build new emitter data (owner +0x18) with one instance record per slot in slot order, before the
-// tick removes or reorders any slot.
+// Pooled mesh particle update(delta time, mode, rate), __thiscall, ret 0Ch, on the game thread. The pool's owner
+// (+0x44) builds new emitter data (owner +0x18) with one instance record per slot in slot order, before the tick
+// removes or reorders any slot.
 using UpdateMeshPoolFunction = void(__thiscall*)(void*, float, std::uint32_t, float);
 static UpdateMeshPoolFunction update_mesh_pool_trampoline = nullptr;
 
@@ -259,14 +257,14 @@ static void __fastcall OnUpdateMeshPool(void* pool, void*, float delta_time, std
     const auto* slots = EngineField<const std::byte*>(pool, POOL_SLOTS_FIELD);
     const auto stride = EngineField<std::uint32_t>(pool, POOL_SLOT_STRIDE_FIELD);
     const std::unique_lock lock(mesh_particles.mutex);
-    // The update's Init already registered the emitter data it built. An update that built none (an empty pool, or a
-    // skipped one) leaves the owner's last data, which the update that built it has already recorded.
+    // The update's Init already registered the emitter data it built. An update that built none leaves the owner's last
+    // data, which is already recorded.
     const auto entry = mesh_particles.emitter_datas.find(data);
     if (entry == mesh_particles.emitter_datas.end()) return;
     auto& [listed_data, record] = *entry;
     if (record.pool != 0u) return;
     // Data without an update (the engine did not allocate the records) still belongs to the pool. Its instanced draw
-    // takes the mask.
+    // falls back to the mask.
     record.pool = reinterpret_cast<std::uintptr_t>(pool);
     const auto* written_records = EngineField<const std::byte*>(emitter_data, MESH_DATA_INSTANCE_RECORDS_FIELD);
     // The engine can fail to allocate the records. The update then exits before writing any.
@@ -299,8 +297,8 @@ static void __fastcall OnDestroyMeshPool(void* pool, void*) {
   destroy_mesh_pool_trampoline(pool);
 }
 
-// BatmanAC.exe's emitter data base destructor body, __thiscall. Every emitter data destructor (mesh and sprite
-// included) runs it last. Erase the data's record here, so later emitter data at the same address never reads it.
+// Emitter data base destructor body, __thiscall. Every emitter data destructor (mesh and sprite included) runs it last.
+// Erase the data's record here, so later emitter data at the same address never reads it.
 static DestroyObjectFunction destroy_emitter_data_trampoline = nullptr;
 
 static void __fastcall OnDestroyEmitterData(void* data, void*) {
@@ -311,8 +309,8 @@ static void __fastcall OnDestroyEmitterData(void* data, void*) {
   destroy_emitter_data_trampoline(data);
 }
 
-// BatmanAC.exe's emitter instance base destructor body, __thiscall. Every emitter instance destructor (mesh and sprite
-// included) runs it.
+// Emitter instance base destructor body, __thiscall. Every emitter instance destructor (mesh and sprite included) runs
+// it.
 // Erase the instance's spawn serials here, so a later instance at the same address starts without them, and queue its
 // render-thread records for removal.
 static DestroyObjectFunction destroy_emitter_instance_trampoline = nullptr;
@@ -326,8 +324,8 @@ static void __fastcall OnDestroyEmitterInstance(void* instance, void*) {
   destroy_emitter_instance_trampoline(instance);
 }
 
-// BatmanAC.exe's particle instanced mesh vertex factory shader parameters Set(shader, vertex factory, view), __thiscall
-// with three stack arguments (ret 0Ch). The pools' and APEX instanced factories share it.
+// Particle instanced mesh vertex factory shader parameters Set(shader, vertex factory, view), __thiscall with three
+// stack arguments (ret 0Ch). The pools' and APEX instanced factories share it.
 // It writes the view's PreViewTranslation (+0x240) through the instanced translation parameter (+0x10: VS constant
 // slot, byte offset, size) into the RHI's copy of that slot, at most 12 bytes.
 using SetInstancedMeshParametersFunction = void(__thiscall*)(void*, void*, void*, void*);
@@ -383,8 +381,8 @@ static void __fastcall OnDrawIndexedPrimitiveUp(void* rhi, void*, std::uint32_t 
   sprite_fill.vertices = nullptr;
 }
 
-// BatmanAC.exe's sprite emitter data fill(vertices, indices, order), __thiscall, ret 0Ch. Returns 1. It runs on the
-// render thread inside the RHI's DrawMesh, before the draw from CPU data.
+// Sprite emitter data fill(vertices, indices, order), __thiscall, ret 0Ch. Returns 1. It runs on the render thread
+// inside the RHI's DrawMesh, before the draw from CPU data.
 // Quad i (vertices 4i to 4i + 3) shows the particle in slot WORD [[data + 0xA4] + 2k], where k is the index position of
 // order entry i, or i without an order. It writes the first min(data + 0x90, data + 0xCC) particles, or all of data +
 // 0x90 when + 0xCC is negative.
@@ -395,7 +393,7 @@ static std::uint32_t __fastcall OnFillSpriteVertices(void* data, void*, void* ve
   const std::uint32_t result = fill_sprite_vertices_trampoline(data, vertices, indices, order);
   sprite_fill.data = nullptr;
   RunAtBoundary("out of memory in the sprite fill hook", [&]() {
-    // Only the player render records sprite history. Depth-writing sprites in other renders take the mask.
+    // Only the player render records sprite history. Depth-writing sprites in other renders fall back to the mask.
     if (!aa_resolving.load() || render_bracket.render != SceneRender::PLAYER) return;
     const auto particle_count = EngineField<std::int32_t>(data, SPRITE_DATA_PARTICLE_COUNT_FIELD);
     const auto max_drawn = EngineField<std::int32_t>(data, SPRITE_DATA_MAX_DRAWN_FIELD);
@@ -434,8 +432,8 @@ constexpr UINT RECORDED_SAMPLER_SLOTS = D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
 // Constants are recorded for a held-back draw's vertex and pixel stages.
 constexpr std::size_t RECORDED_CONSTANT_STAGES = 2u;
 
-// The game state at a held-back draw. Its streams are the engine buffers, checked against engine writes at the replay,
-// or DrawPrimitiveUP's vertices as passed by the CPU. Its constants are the engine RHI's CPU copies.
+// Pipeline state at a held-back draw. Its streams are the engine buffers, checked against engine writes at the replay,
+// or DrawPrimitiveUP's CPU vertices. Its constants are the engine RHI's CPU copies.
 struct RecordedDraw {
   // Buffers owned by the slot and reused from frame to frame. They receive the CPU values at the draw.
   std::array<std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>, RECORDED_CONSTANT_STAGES> constant_uploads = {};
@@ -548,11 +546,10 @@ static void ClearRecordedDraws(bool release_uploads) {
   particle_recorder.draws.clear();
 }
 
-// Handles an effect draw of the player render before the upscaler pass: a held-back one, or a masked one that keeps its
-// place and is also drawn into the effect color.
-// Returns true when the draw was recorded, so the original is skipped.
-// - A held-back draw is recorded and replayed when the upscaler next runs: over its output, into the scene after a
-//   failed upscale, or before the upscale at group 1's effect call.
+// Handles an effect draw of the player render before the upscaler pass. Returns true when the draw was recorded, so the
+// caller skips it.
+// - A held-back draw is recorded and replayed when the upscaler next runs, or before the upscale at group 1's effect
+//   call.
 // - An effect that renders to the engine scene color surface is drawn again into the effect color.
 [[nodiscard]] __declspec(noinline) static bool RecordParticleDraw(ID3D11DeviceContext* context, const DrawArguments& draw, std::uint32_t vertex_shader_hash, std::uint32_t pixel_shader_hash, EffectDraw effect_draw,
                                                                   bool masked) {
@@ -573,8 +570,8 @@ static void ClearRecordedDraws(bool release_uploads) {
     ReleaseRecordedReferences(&recorded);
     return CountSkip(Skip::PARTICLE_NOT_QUALIFYING, pixel_shader_hash);
   }
-  // Draw again over black into the effect color with the game blend and depth states, so that it holds what the effects
-  // add to each pixel. The game then draws it normally.
+  // Draw again over black into the effect color with the game blend and depth states, to accumulate only the light that
+  // the effects add. The game then draws it normally.
   if (masked) {
     // The upscaler creates the effect color at the size of the scene color. After a resize, skip the redraw until it
     // has been recreated.
@@ -633,10 +630,9 @@ static void ClearRecordedDraws(bool release_uploads) {
         context->OMSetDepthStencilState(redraw_depth_state, recorded.stencil_ref);
       }
       IssueDraw(context, draw);
-      // A museum glass draw also writes its device depth where it passes the stock depth test. The target's MIN blend
-      // keeps the nearest pane (a smaller device depth is nearer), and the prepare pass gives that pane the camera's
-      // motion.
-      // The shader reads SV_Position from the register that the game vertex shader writes.
+      // Also write a museum glass draw's device depth where it passes the stock depth test. The target's MIN blend
+      // keeps the nearest pane, and the prepare pass gives that pane the camera's motion. The shader reads SV_Position
+      // from the register that the game vertex shader writes.
       if (const ComputeTarget& glass_depth = resolve_state.outputs[3]; translucency_bracket.museum_glass && glass_depth.rtv.handle != 0u) {
         ID3D11GeometryShader* geometry_shader = nullptr;
         context->GSGetShader(&geometry_shader, nullptr, nullptr);
@@ -863,7 +859,7 @@ static void ClearRecordedDraws(bool release_uploads) {
   return true;
 }
 
-// Finds what is needed to replay an instanced draw of a pool or CPU-instanced emitter from last frame's records.
+// Collects the last-frame replay data of an instanced draw of a pool or CPU-instanced emitter.
 // - The slot bound with the engine instance buffer, which Render creates on its first draw of the emitter data.
 // - Whether the engine draws as many instances as its emitter data counts (one per record).
 // - The instanced translation parameter that Set recorded for the vertex shader of the draw.
@@ -942,10 +938,9 @@ static void PairPoolInstances(reshade::api::command_list* cmd_list, const DrawAr
 }
 
 // Records a player-view sprite draw: each quad's four vertices by particle (emitter instance, slot, the slot's spawn
-// serial) and the instance's VS b0 from the engine RHI's CPU copy.
-// Also builds its last frame: this render's quads with last render's vertices of the same particles, and last render's
-// b0 of the instance. These are staged before the replay changes the pipeline. A quad whose particle last render did
-// not draw keeps this render's vertices and is excluded (the mask).
+// serial) and the instance's VS b0. Also stages last render's quads of the same particles and last render's b0, before
+// the replay changes the pipeline. A quad whose particle last render did not draw keeps this render's vertices and
+// falls back to the mask.
 static void PairSpriteQuads(const std::array<ID3D11Buffer*, VERTEX_CONSTANT_SLOTS>& current_constants, MarkedDraw* marked) {
   const std::uint64_t frame = resolve_state.player_render;
   const std::vector<std::uint16_t>& slots = sprite_fill.slots;

@@ -25,9 +25,8 @@ static T EngineField(const void* object, std::size_t offset) {
 constexpr std::uintptr_t VIEW_STRIDE = 0x17B0u;
 
 // A pooled mesh particle update, with one instance per pool slot in slot order. Its serial comes from the same counter
-// as the pool's slot adds.
-// The 64-byte instance records are copied verbatim from the instance stream. Each instance also stores the engine
-// particle id (slot +0x4) and the serial of that id's last add before the update.
+// as the pool's slot adds. Each instance stores its 64-byte stream record, the engine particle id (slot +0x4) and the
+// serial of that id's last add before the update.
 constexpr std::size_t POOL_INSTANCE_BYTES = 64u;
 
 // The render pass of a DrawMesh call, identified by its caller in the engine.
@@ -185,10 +184,9 @@ constexpr std::size_t EMITTER_INSTANCE_GET_DYNAMIC_DATA_SLOT = 0xA8u;
 constexpr std::uintptr_t SPRITE_EMITTER_DATA_VTABLE_OFFSET = 0xF843A8u;
 constexpr std::uintptr_t MESH_EMITTER_DATA_VTABLE_OFFSET = 0xF92E48u;
 constexpr std::size_t SPRITE_DATA_FILL_SLOT = 0x48u;
-// Each class's scalar deleting destructor (vtable slot 0) calls its destructor body. That body calls the base
-// destructor body shared by every emitter instance or emitter data.
-// The fields are the return offsets of the call in slot 0 and of the base call in the body. The second is 0 when slot 0
-// calls the base directly.
+// Each class's scalar deleting destructor (vtable slot 0) calls its destructor body, which calls the base destructor
+// body shared by every emitter instance or emitter data. The fields are the return offsets of the call in slot 0 and of
+// the base call in the body. The second is 0 when slot 0 calls the base directly.
 struct BaseDestructorCall {
   std::uintptr_t vtable_offset = 0u;
   std::size_t slot_call_return_offset = 0u;
@@ -332,12 +330,10 @@ constexpr std::size_t INTERPOLATED_RING_T_STACK_OFFSET = 0x7Cu;
 constexpr std::uint32_t ROPE_LEAF_VTABLE_OFFSET = 0x10BA148u;
 constexpr std::uint32_t ROPE_NODE_VTABLE_OFFSET = 0x10BA14Cu;
 
-// BatmanAC.exe's Ocean SetParameters. It is __thiscall on the Waves or Skirt vertex shader with 13 stack arguments, the
-// view first.
-// Its only callers are in the Ocean proxy's DrawDynamicElements, which calls it once before each of its two draws with
-// no other draw in between. The callers keep the proxy in ebx, which the call preserves.
-// The proxy's waves vertex buffer (+0x84) holds the grid's point count per side (+0x1C, clamped to 4-100) and side
-// length (+0x20).
+// Ocean SetParameters, __thiscall on the Waves or Skirt vertex shader with 13 stack arguments, the view first.
+// - The Ocean proxy's DrawDynamicElements calls it once before each of its two draws, with the proxy in ebx.
+// - The proxy's waves vertex buffer (+0x84) holds the grid's point count per side (+0x1C, clamped to 4-100) and side
+//   length (+0x20).
 constexpr std::array<std::uint32_t, 2> OCEAN_PARAMETERS_RETURN_OFFSETS = {0x1BA56Bu, 0x1BA798u};
 constexpr std::size_t OCEAN_WAVES_VERTEX_BUFFER_FIELD = 0x84u;
 constexpr std::uintptr_t OCEAN_WAVES_VERTEX_BUFFER_VTABLE_OFFSET = 0xE8C2C8u;
@@ -345,20 +341,17 @@ constexpr std::size_t OCEAN_GRID_POINTS_FIELD = 0x1Cu;
 constexpr std::size_t OCEAN_GRID_SIZE_FIELD = 0x20u;
 constexpr std::size_t VIEW_PRE_VIEW_TRANSLATION_FIELD = 0x240u;
 
-// The engine RHI's constant buffer arrays (data, count) for the vertex, hull, domain and pixel stages. Its commits bind
-// them with VSSetConstantBuffers, HSSetConstantBuffers, DSSetConstantBuffers and PSSetConstantBuffers.
-// Each slot the engine writes holds an object with its D3D buffers (+0x20, count +0x34) and its CPU copy (+0x2C). The
-// commit before a draw uploads the CPU copy.
+// The engine RHI's constant buffer arrays (data, count) for the vertex, hull, domain and pixel stages. Each written
+// slot holds an object with its D3D buffers (+0x20, count +0x34) and its CPU copy (+0x2C), which the commit before a
+// draw uploads.
 constexpr std::array<std::size_t, 4> RHI_STAGE_BUFFERS = {0x41Cu, 0x428u, 0x434u, 0x440u};
 // Allocated size in bytes of the slot object's CPU copy (+0x2C).
 constexpr std::size_t RHI_CONSTANT_BUFFER_COPY_BYTES_FIELD = 0x24u;
 
-// Material SetMesh parameters, with the maximum bytes each setter writes. The vertex, hull, domain and pixel stages
-// have copies of one SetMesh body that writes them from the same scene info, mesh element and view. With a null scene
-// info it writes none.
-// Each is a 6-byte FShaderParameters entry from +0x6: buffer index, byte offset, byte count. In order:
-// ObjectWorldPositionAndRadius, ObjectOrientation, WindDirectionAndSpeed, FoliageImpulseDirection,
-// FoliageNormalizedRotationAxisAndAngle and the LOD fade.
+// Material SetMesh parameters, with the maximum bytes each setter writes. Every stage has a copy of one SetMesh body,
+// which writes none of them with a null scene info. Each is a 6-byte FShaderParameters entry from +0x6: buffer index,
+// byte offset, byte count. In order: ObjectWorldPositionAndRadius, ObjectOrientation, WindDirectionAndSpeed,
+// FoliageImpulseDirection, FoliageNormalizedRotationAxisAndAngle and the LOD fade.
 constexpr std::size_t MESH_PARAMETERS_FIELD = 0x6u;
 constexpr std::size_t SHADER_PARAMETER_BYTES = 6u;
 constexpr std::array<std::uint16_t, 6> MESH_PARAMETER_BYTES = {16u, 12u, 16u, 12u, 16u, 4u};
@@ -384,10 +377,9 @@ constexpr std::size_t STATIC_MESH_SCENE_INFO_FIELD = MESH_ELEMENT_BYTES + 0x8u;
 // from the mesh element's LocalToWorld alone.
 constexpr std::size_t TESSELLATION_MATERIAL_PARAMETERS_FIELD = 0x6Cu;
 constexpr std::size_t DOMAIN_LOCAL_TO_WORLD_PARAMETER_FIELD = 0xBCu;
-// The parameter that only the vertex stage's SetMesh writes, after the shared body. It is the mesh element's
-// LocalToWorld with rows 0-2 normalized by BatmanAC.exe's matrix row normalize.
-// That function is __thiscall on the matrix with one float argument (ret 4), and scales each row whose squared length
-// exceeds the argument. It reads only the matrix, the argument, constants and its statics. SetMesh passes the float at
+// The parameter that only the vertex stage's SetMesh writes, after the shared body: the mesh element's LocalToWorld
+// with rows 0-2 normalized. The row normalize is __thiscall on the matrix with one float argument (ret 4), and scales
+// each row whose squared length exceeds the argument. SetMesh passes the float at
 // NORMALIZED_LOCAL_TO_WORLD_TOLERANCE_OFFSET.
 constexpr std::size_t VERTEX_NORMALIZED_LOCAL_TO_WORLD_PARAMETER_FIELD = 0x50u;
 constexpr std::uintptr_t NORMALIZED_LOCAL_TO_WORLD_TOLERANCE_OFFSET = 0xE1BADCu;
@@ -397,14 +389,13 @@ constexpr std::uintptr_t NORMALIZED_LOCAL_TO_WORLD_TOLERANCE_OFFSET = 0xE1BADCu;
 constexpr std::size_t VIEW_ORIGIN_FIELD = 0x3E0u;
 constexpr std::size_t VIEW_ORIGIN_W_FIELD = 0x3ECu;
 constexpr std::size_t VIEW_OTHER_ORIGIN_FIELD = 0x6F0u;
-// BatmanAC.exe's 1.0 and 0.5 constants used by the LOD fade.
+// The 1.0 and 0.5 constants used by the LOD fade.
 constexpr std::uintptr_t LOD_FADE_ONE_OFFSET = 0x10F2E3Cu;
 constexpr std::uintptr_t LOD_FADE_HALF_OFFSET = 0x10DDED4u;
 
 // Inputs of SetMesh's wind value: the scene info's FScene and the scene's wind-source list (source addresses, then
-// their count). The UE3 wind function reads WIND_SOURCE_BYTES of each source.
-// SetMesh evaluates that function on the list and the scene info's bounds origin, which only the transform update
-// command changes. GetFoliageParameters is a slot of the primitive proxy's vtable.
+// their count). The UE3 wind function reads WIND_SOURCE_BYTES of each source and evaluates them at the scene info's
+// bounds origin. GetFoliageParameters is a slot of the primitive proxy's vtable.
 constexpr std::size_t SCENE_INFO_SCENE_FIELD = 0x9Cu;
 constexpr std::size_t SCENE_WIND_SOURCES_FIELD = 0x263Cu;
 constexpr std::size_t SCENE_WIND_SOURCE_COUNT_FIELD = 0x2640u;
@@ -477,26 +468,27 @@ constexpr std::size_t GET_MATERIAL_RESOURCE_SLOT = 0x188u;
 constexpr std::size_t MATERIAL_USED_WITH_DECALS_SLOT = 0xB4u;
 constexpr std::size_t DEFAULT_INSTANCE_SELECTED_FIELD = 0xB0u;
 constexpr std::size_t DEFAULT_INSTANCE_HOVERED_FIELD = 0xB4u;
-// The viewport client's two calls of it, by return address: one for the players' family and one for the extra family.
+// Return offsets of the viewport client's two BeginRenderingViewFamily calls: one for the players' family and one for
+// the extra family.
 constexpr std::uint32_t PLAYER_FAMILY_RETURN_OFFSET = 0x3CD93Bu;
 constexpr std::uint32_t EXTRA_FAMILY_RETURN_OFFSET = 0x3CCD08u;
-// Its callers, by return address. BeginRenderingViewFamily calls it for rendered families.
-// The renderers from these callers are not recorded: BeginRenderingViewFamily's branch without a Render, the scene
-// capture probes' two direct calls and their helper.
+// Return offsets of the FSceneRenderer constructor's callers. BeginRenderingViewFamily calls it for rendered families.
+// The unrecorded callers are its branch without a Render, the scene capture probes' two direct calls and their helper.
 constexpr std::uint32_t VIEW_FAMILY_RENDERER_RETURN_OFFSET = 0x5B24F1u;
 constexpr std::array<std::uint32_t, 4> UNRECORDED_RENDERER_RETURN_OFFSETS = {0x40ACE2u, 0x40B667u, 0x5B1431u, 0x5B263Du};
-// Its callers, by return address: RenderViewFamily_RenderThread after the Render, BeginRenderingViewFamily's branch
-// without a Render (inline and its command), and the scene capture probes' three cleanups.
+// Return offsets of the FSceneRenderer destructor's callers: RenderViewFamily_RenderThread after the Render,
+// BeginRenderingViewFamily's branch without a Render (inline and its command), and the scene capture probes' three
+// cleanups.
 constexpr std::array<std::uint32_t, 6> DESTROY_RENDERER_RETURN_OFFSETS = {0x40AD94u, 0x40B719u, 0x5B13A9u, 0x5B1542u, 0x5B22FDu, 0x5B271Au};
-// Its callers, by return address. RenderViewFamily_RenderThread renders the families that BeginRenderingViewFamily
-// queued. The other four calls are in the scene capture probes' CaptureScene functions.
+// Return offsets of the FSceneRenderer::Render callers. RenderViewFamily_RenderThread renders the families that
+// BeginRenderingViewFamily queued. The other four calls are in the scene capture probes' CaptureScene functions.
 constexpr std::uint32_t VIEW_FAMILY_RENDER_RETURN_OFFSET = 0x5B22F0u;
 constexpr std::array<std::uint32_t, 4> CAPTURE_RENDER_RETURN_OFFSETS = {0x409D47u, 0x40A1ECu, 0x40AD31u, 0x40B6B6u};
 
 // The material render proxy bound by the drawing policy's pass. The depth-only pass may use the UE3 default material
 // here instead of the mesh element's.
 constexpr std::size_t POLICY_MATERIAL_FIELD = 0x8u;
-// The drawing policy's vertex factory. It matched the mesh element's (+0x84) in every logged bracket.
+// The drawing policy's vertex factory, the same one as the mesh element's (+0x84).
 constexpr std::size_t POLICY_VERTEX_FACTORY_FIELD = 0x4u;
 // Sprite, beam, trail and lens flare vertex factory types, as image offsets. The CPU builds their vertices. Their
 // shader parameters' Set uploads camera vectors and factory scalars but no mesh transform.
@@ -578,17 +570,16 @@ constexpr std::array<DrawMeshCaller, 65> DRAW_MESH_CALLERS = {{
     {.return_offset = 0x5EF54Cu, .pass = MeshPass::BASE_FOG_DENSITY, .direct = true},
     {.return_offset = 0x5EF772u, .pass = MeshPass::BASE_FOG_DENSITY, .direct = true},
 }};
-// Their vtable slots, as offsets from the exe base: the scene vtable 0x136C290 at +0xB4, which the release command
-// calls, and the GPU-skin mesh object vtable 0x131AC5C.
+// Vtable slots of the scene and GPU-skin mesh object deleting destructors, as offsets from the exe base: the scene
+// vtable 0x136C290 at +0xB4, which the release command calls, and the mesh object vtable 0x131AC5C.
 constexpr std::uint32_t SCENE_DELETE_SLOT_OFFSET = 0xF6C344u;
 constexpr std::uint32_t MESH_OBJECT_DELETE_SLOT_OFFSET = 0xF1AC5Cu;
 
-// The RHI constant buffer outside the per-stage arrays (+0x4C), which holds a view's world-space camera. The RHI call
-// at 0xB7CA10 fills it whole from a global at SLOT_10_CONSTANTS_OFFSET from the exe base and binds it at VS, DS and PS
-// slot 10.
-// The global (0x168B870) is written only by 0x996520, whose one caller runs it before that call. The engine writes
-// SLOT_10_CONSTANTS_BYTES of it.
-// The view matrix is row-vector with an orthonormal rotation, so the camera position is -t * transpose(R).
+// The RHI constant buffer outside the per-stage arrays (+0x4C), which holds a view's world-space camera.
+// - The RHI call at 0xB7CA10 fills it from the global at SLOT_10_CONSTANTS_OFFSET (0x168B870) and binds it at VS, DS
+//   and PS slot 10.
+// - Only 0x996520 writes the global, right before that call. It writes SLOT_10_CONSTANTS_BYTES.
+// - The view matrix is row-vector with an orthonormal rotation, so the camera position is -t * transpose(R).
 constexpr std::size_t RHI_SLOT_10_BUFFER = 0x4Cu;
 constexpr std::uint32_t SLOT_10_CONSTANTS_OFFSET = 0x128B870u;
 constexpr UINT SLOT_10_CONSTANTS_BYTES = 1072u;

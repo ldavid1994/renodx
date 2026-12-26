@@ -1,6 +1,6 @@
-// XeGTAO setup for GT-VBAO, with full-precision view depths and XeGTAO's default constants compiled in.
-// Every pass reads the same constant buffer: XeGTAO's constants, then the scene depth's linearization for the normal
-// from depth, and the bitmask's thickness in world units.
+// XeGTAO setup for GT-VBAO, with full-precision view depths and XeGTAO's default constants compiled in. Every pass
+// reads the same constant buffer: XeGTAO's constants, the scene depth's linearization and the bitmask thickness in
+// world units.
 
 #define XE_GTAO_USE_HALF_FLOAT_PRECISION 0
 #define XE_GTAO_FP32_DEPTHS              1

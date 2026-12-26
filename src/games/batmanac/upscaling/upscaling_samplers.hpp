@@ -85,9 +85,9 @@ static void RestoreGameSamplers(ID3D11DeviceContext* context) {
   ReleaseTwinBindings();
 }
 
-// BatmanAC.exe's FMaterialPixelShaderParameters::Set(shader, material render context, view), __thiscall, ret 0Ch. It
-// binds the material's textures and sets its constants. The 2D textures are bound in SetShader, which only Set calls.
-// The context's first field is the material render proxy.
+// FMaterialPixelShaderParameters::Set(shader, material render context, view), __thiscall, ret 0Ch. It binds the
+// material's textures and sets its constants. The 2D textures are bound in SetShader, which only Set calls. The
+// context's first field is the material render proxy.
 using MaterialPixelSetFunction = std::uintptr_t(__fastcall*)(void*, void*, void*, void*, void*);
 static MaterialPixelSetFunction material_pixel_set_trampoline = nullptr;
 // The Set running on this thread: none (or outside BindsBiasedSamplers()), a material whose textures get the twins, or
@@ -181,9 +181,7 @@ static void OnInitSampler(reshade::api::device* device, const reshade::api::samp
     return;
   }
   // D3D11 returns the same object for identical descriptions, so the same game sampler can arrive again. Release the
-  // reference to its earlier twin in that case.
-  // Release outside the lock. A twin can also be another game sampler, and its last release runs the sampler destroy
-  // callback.
+  // reference to its earlier twin outside the lock, because a last release runs the sampler destroy callback.
   ID3D11SamplerState* replaced_twin = nullptr;
   RunAtBoundary("out of memory at sampler creation", [&]() {
     const std::unique_lock lock(biased_samplers.mutex);

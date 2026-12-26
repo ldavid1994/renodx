@@ -1,5 +1,5 @@
-// Bokeh depth of field, half-resolution gather of the layer that GATHER_NEAR selects. Each sample spreads over everything
-// within its own blur radius.
+// Bokeh depth of field, half-resolution gather of the layer that GATHER_NEAR selects. Each sample spreads over
+// everything within its blur radius.
 
 #include "./bokeh_dof.hlsli"
 

@@ -73,11 +73,9 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
   const float2 character_ndc_motion = character_motion_texture.Load(int3(pixel, 0));
   const float character_depth = character_depth_texture.Load(int3(pixel, 0));
 
-  // Where the mask marks a moving draw, use the depth that the motion pass wrote with the mask. A museum glass pane in
-  // front of that surface (a smaller device depth) replaces it and uses the camera's motion. At equal depth the surface
-  // keeps its captured motion.
-  // Device depth reaches P[2][2] at infinity, and the clear value beyond it also counts as infinity. Divide by P[2][2]
-  // so that infinity is 1, as DLSS and FSR expect.
+  // Where the mask marks a moving draw, use the depth that its motion pass wrote. A museum glass pane in front of that
+  // surface replaces it and uses the camera's motion. Device depth reaches P[2][2] at infinity, so divide by it to make
+  // infinity 1, as DLSS and FSR expect.
   const float infinite_depth = 1.f - projection_terms.z;
   const float surface_depth = (character_marked ? character_depth : scene_depth_texture.Load(int3(pixel, 0)));
   const float glass_depth = (glass_depth_valid != 0.f ? glass_depth_texture.Load(int3(pixel, 0)) : 1.f);
@@ -117,8 +115,8 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
   }
 
   // The later passes read depth from the scene alpha, where the jitter makes an edge pixel switch between near and far.
-  // The history averages the frames of one jitter cycle with equal weights, then holds that average while it stays
-  // within this frame's 3x3 range. Leaving the range restarts the average from the range's edge.
+  // Average the frames of one jitter cycle, then hold that average while it stays within this frame's 3x3 range.
+  // Leaving the range restarts the average from the range's edge.
   float neighborhood_min = scene.a;
   float neighborhood_max = scene.a;
   for (int y = -1; y <= 1; ++y) {
@@ -140,7 +138,7 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
   }
   // Filter at the fractional position, so sub-pixel motion moves the history too.
   const float2 history_position = float2(pixel) + history_motion;
-  // A frame without a jitter sample restarts the average, because its alpha is not one of the cycle's phases.
+  // Restart the average on a frame without a jitter sample, because its alpha is not part of the jitter cycle.
   float accumulated_alpha = scene.a;
   float accumulated_frames = jitter_sampled;
   if (jitter_sampled != 0.f && depth_history_valid != 0.f && history_reprojected && all(history_position >= -0.5f)
@@ -182,8 +180,8 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
     // Motion passed to DLSS, full brightness at 16 pixels.
     output_color = lerp(dimmed_scene, MotionColor(motion, 1.f), saturate(length(motion) / 16.f));
   } else if (CUSTOM_DLAA_DEBUG_VIEW == 2.f) {
-    // Characters' own motion relative to the camera's, full brightness at 4 pixels. Black when they stand still, red
-    // without motion.
+    // Character motion relative to the camera's, full brightness at 4 pixels. Black when they stand still, red without
+    // motion.
     if (has_character_motion) {
       output_color = MotionColor(motion - camera_motion, 4.f);
     } else if (is_character) {
@@ -194,9 +192,8 @@ void main(uint3 dispatch_thread_id: SV_DispatchThreadID) {
     output_color = float3(max(handed_motion, 0.f), 0.f);
   } else if (CUSTOM_DLAA_DEBUG_VIEW == 4.f && depth_history_valid != 0.f) {
     // Warp error: the difference between this frame's input and the previous input at the position that the motion
-    // gives for this pixel's surface. Each image is shifted by the jitter it was rendered with.
-    // Black where the motion is correct, blue when the position is off screen. The screen spans texel indices [-0.5,
-    // size - 0.5].
+    // gives, each shifted by its jitter. Black where the motion is correct, blue when the position is off screen. The
+    // screen spans texel indices [-0.5, size - 0.5].
     const float2 previous_pixel = float2(pixel) + handed_motion - jitter_pixels + previous_jitter_pixels;
     if (all(previous_pixel >= -0.5f) && all(previous_pixel <= screen_size - 0.5f)) {
       const float2 sample_pixel = clamp(previous_pixel, 0.f, screen_size - 1.f);

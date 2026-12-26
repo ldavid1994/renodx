@@ -34,14 +34,13 @@
 #include "../upscaling/host_protocol.h"
 #include "./bridge_protocol.h"
 
-// Replaces the CUDA runtime behind PhysXCore.dll's cudart32_*.dll imports. PhysXCore registers its PTX modules,
-// kernels, texture references and constant variables while it loads. The bridge records these on their way to CUDA and
-// passes them to the 64-bit host.
-// Until the host is ready, every call goes to CUDA, and the bridge only records device ranges and texture binds. The
-// next cudaThreadSynchronize then copies PhysX device memory to the host mirror ("cutover").
-// From then on, device work is recorded into shared memory and the host runs it in call order. It is submitted at
-// cudaEventRecord. cudaEventQuery, cudaEventSynchronize, cudaThreadSynchronize and synchronous copies wait for it.
-// Allocation, events, host memory and registrations stay with CUDA.
+// Replaces the CUDA runtime behind PhysXCore.dll's cudart32_*.dll imports.
+// - PhysXCore's registrations are recorded on their way to CUDA and passed to the 64-bit host.
+// - Every call goes to CUDA until the host is ready. The next cudaThreadSynchronize then copies PhysX device memory to
+//   the host mirror ("cutover").
+// - After the cutover, device work is recorded into shared memory and submitted at cudaEventRecord. Event queries,
+//   synchronizes and synchronous copies wait for it.
+// - Allocation, events, host memory and registrations stay with CUDA.
 namespace batmanac::physx_bridge {
 
 namespace internal {
@@ -132,7 +131,7 @@ enum class Phase : std::uint8_t {
   WAITING,
   // CUDA runs everything. The host is starting.
   STARTING,
-  // The snapshot is being recorded. CUDA's memory is still current.
+  // The host mirror is being filled. CUDA's memory is still current.
   CUTTING_OVER,
   // The host runs all device work.
   CUT_OVER,
@@ -168,9 +167,9 @@ struct BridgeState {
   std::uint64_t host_started_tick = 0u;
   std::byte* shared = nullptr;
   SharedHeader* header = nullptr;
-  // PhysXCore's registrations: module fatbin containers by number, the module number of each handle that CUDA returned,
-  // and kernels, textures and variables by number and by host address. If the bridge cannot read a registration, it
-  // stores the reason and stays off.
+  // PhysXCore's registrations: module fatbin containers by number, the module number of each CUDA handle, and kernels,
+  // textures and variables by number and by host address. An unreadable registration stores its reason and keeps the
+  // bridge off.
   std::vector<std::span<const std::byte>> modules;
   std::unordered_map<void**, std::uint32_t> module_by_handle;
   std::vector<Symbol> kernels;
@@ -273,8 +272,8 @@ static void Decline(std::string_view reason) {
   bridge.done_event = nullptr;
 }
 
-// Handles a failure once the host owns PhysX's memory. CUDA's copy is stale and PhysXCore cannot continue, so log the
-// reason and end the game. During the cutover CUDA's memory is still current, so abandon the cutover instead.
+// Ends the game after a failure once the host owns PhysX's memory, because CUDA's copy is stale. During the cutover
+// CUDA's memory is still current, so abandon the cutover instead.
 [[noreturn]] static void Fail(std::string_view reason) {
   if (bridge.phase == Phase::CUTTING_OVER) throw std::runtime_error(std::string(reason));
   Log(reshade::log::level::error, std::format("{}; the game ends (PhysX's device memory lives in the host)", reason));
@@ -363,8 +362,8 @@ static Command* NextCommand(CommandType type) {
   return command;
 }
 
-// Reserves `bytes` of arena space (at most the arena's size) for the command recorded next. If the arena or the command
-// array is full, first runs everything recorded, so that the command and its bytes are in the same batch.
+// Reserves `bytes` of arena space (at most the arena's size) for the next command. Runs everything recorded first when
+// the arena or the command array is full, so the command and its bytes are in the same batch.
 static std::uint32_t ReserveUpload(std::uint32_t bytes) {
   if (bytes > UPLOAD_ARENA_BYTES - bridge.upload_used || bridge.command_count == COMMAND_CAPACITY) {
     KickAndWait();
@@ -485,8 +484,8 @@ static void NoteDeviceAddress(std::uint32_t address) {
   return true;
 }
 
-// Runs a hook's work under the bridge's lock. An exception (out of memory, or a failed cutover) turns the bridge off
-// while CUDA still holds PhysX's memory. After the cutover it ends the game.
+// Runs a hook's work under the bridge's lock. An exception turns the bridge off while CUDA still holds PhysX's memory,
+// and ends the game after the cutover.
 template <typename Work>
 static CudaError RunHook(Work&& work) noexcept {
   const std::unique_lock lock(bridge.mutex);
@@ -809,8 +808,8 @@ static CudaError __stdcall OnThreadSynchronize() {
       return result;
     }
     if (bridge.phase != Phase::STARTING) return result;
-    // Runs after a successful cudaThreadSynchronize while the host starts. Once the host is ready, copies every known
-    // device range, the variables and the texture binds to the mirror, and the host takes over.
+    // Runs after a successful cudaThreadSynchronize while the host starts. Once the host is ready, copy every known
+    // device range, the variables and the texture binds to the mirror, then hand the device work over.
     const HostState host_state = std::atomic_ref<HostState>(bridge.header->host_state).load(std::memory_order_acquire);
     if (host_state == HostState::FAILED || WaitForSingleObject(bridge.host_process, 0u) == WAIT_OBJECT_0) {
       Decline(std::format("the host stopped: {}", std::string_view(bridge.header->host_status, strnlen(bridge.header->host_status, sizeof(bridge.header->host_status)))));
@@ -1163,10 +1162,9 @@ static void Use(DWORD fdw_reason) {
         bridge_internal::Log(reshade::log::level::warning, "LdrRegisterDllNotification failed; PhysX stays on CUDA");
         break;
       }
-      // ReShade unloads the add-on after the first, short-lived game devices. PhysXCore.dll loads and registers its
-      // kernels before the next game device loads the add-on again.
-      // Take one more reference to keep the add-on, and this notification, in the process until it ends. ReShade then
-      // treats the add-on as an external one and does not run DllMain again.
+      // ReShade unloads the add-on after the first, short-lived game devices, and PhysXCore.dll registers its kernels
+      // before the add-on loads again. Take one more reference to keep the add-on and this notification in the process.
+      // ReShade then does not run DllMain again.
       HMODULE addon = nullptr;
       if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&Use), &addon) == FALSE) {
         bridge_internal::Log(reshade::log::level::warning, std::format("cannot keep the add-on loaded (error {}); PhysX stays on CUDA", GetLastError()));

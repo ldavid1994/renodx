@@ -14,41 +14,41 @@ Native HDR10, DLAA/FSR anti-aliasing, modern AO/DoF/motion blur, a 64-bit GPU Ph
    - **DirectX 11 Features:** On (DX9 is not supported).
    - **Anti-Aliasing:** Off when using DLAA/FSR (enabling MSAA disables DLAA/FSR and custom AO).
    - **Motion Blur:** Off if you want to use the mod's Motion Blur.
-   - **Depth of Field:** Keep **On** in the launcher; turning it off skips the game's color grading. Use the mod's **Depth of Field** slider if you want to turn blur off.
+   - **Depth of Field:** Keep **On** in the launcher; turning it off also skips color grading. To disable the blur, set the mod's **Depth of Field** slider to `0`.
    - **In-game Brightness:** Leave at 50% and adjust **Game Brightness** in the RenoDX overlay.
 
 ## Features
 
 ### HDR & Color
-- **True HDR10 output** on a borderless flip-model swap chain, pulling linear HDR straight from the float scene buffer before the game's SDR clip.
+- **True HDR10 output** on a borderless flip-model swap chain, read from the linear float scene buffer before the stock SDR clip.
 - **Tone mapping:** **Prism** (default, by Jon), **None**, or **Vanilla** (matches original SDR).
-- **Color-grade bridge & 16-bit targets:** Runs HDR highlights cleanly through UE3's 16³ 3D LUT without crushing the vanilla look below white, and upgrades the LUT strip, DoF blur targets, and FXAA input to `RGBA16F`.
-- **Effect fixes (outside Vanilla):** Unclips particle, lamp, puddle, and electric glows; keeps bloom hue intact; fixes dim flame cores (Steel Mill, Clayface, Wonder Tower); and restores clipped orange-to-white fire cores on 8-bit flipbook explosions instead of turning lime-green.
+- **Color-grade bridge & 16-bit targets:** Applies UE3's 16³ 3D LUT to HDR highlights and preserves the vanilla look below white. Upgrades the LUT strip, DoF blur targets, and FXAA input to `RGBA16F`.
+- **Effect fixes (outside Vanilla):** Unclips particle, lamp, puddle, and electric glows, and preserves bloom hue. Fixes dim flame cores (Steel Mill, Clayface, Wonder Tower). Restores the clipped red of 8-bit flipbook fire and explosions, which would otherwise turn lime-green.
 
 ### DLAA & FSR Anti-Aliasing
-Since `BatmanAC.exe` is 32-bit and DLSS/FSR 3.1+ are 64-bit only, `renodx-batmanac-dlaa-host64.exe` runs the upscaler out-of-process over shared DX11/DX12 textures and a GPU fence:
+`BatmanAC.exe` is 32-bit, while DLSS and FSR 3.1+ are 64-bit only. `renodx-batmanac-dlaa-host64.exe` runs the upscaler in a separate process, with shared DX11/DX12 textures and a GPU fence:
 - **Inputs:** Pre-tonemap `RGBA16F` color, 8-phase Halton jitter (with `-1` texture LOD bias), 24-bit hardware depth, and temporally stabilized depth for flicker-free DoF.
 - **Per-object motion vectors:** Tracks skinned characters, cloth/capes, rigid movers, PhysX debris, DX11 tessellated meshes, shader-animated foliage/vines, ropes/chains, ocean waves, and depth-writing particles.
-- **Masks & edge cases:** Feeds translucency into DLSS/FSR reactive masks, delays falling rain and menu dirt until after upscaling, and keeps museum glass wire-mesh straight.
+- **Masks & edge cases:** Writes translucency into the DLSS/FSR reactive masks, draws rain and menu dirt after upscaling, and prevents moire on museum glass wire mesh.
 
 ### Post-Processing (Optional)
 - **Ambient Occlusion:** Replaces stock HBAO with **CORTAO** or **GT-VBAO** (requires MSAA off). Temporally filtered when DLAA/FSR is on, or denoised standalone when off.
-- **Bokeh Depth of Field:** Replaces the game's quarter-res blur with a half-res split near/far bokeh DoF that preserves HDR highlights and follows the game's focus limits.
+- **Bokeh Depth of Field:** Replaces the stock quarter-res blur with a half-res near/far bokeh DoF that preserves HDR highlights and uses the stock focus limits.
 - **Motion Blur:** Jimenez 2014 reconstruction (`Object Only` or `Camera + Object`) driven by the same per-object motion vectors as DLAA/FSR (requires DLAA/FSR on).
 
 ### 64-bit GPU PhysX Bridge (NVIDIA)
-Intercepts `PhysXCore.dll`'s 32-bit CUDA calls and executes the original PhysX PTX kernels on D3D12 via NVAPI inside the 64-bit helper, instead of in the game's 32-bit CUDA runtime.
+Intercepts `PhysXCore.dll`'s 32-bit CUDA calls and executes the original PhysX PTX kernels on D3D12 through NVAPI in the 64-bit helper.
 - Ships with `renodx-batmanac-physx-host64.cache` to pre-build known kernels at startup (Courthouse, open world, Wonder City, challenge maps) and appends new ones automatically.
 - Falls back cleanly to stock PhysX behavior on AMD/Intel or unsupported drivers. Can be toggled under **PhysX (Advanced)** (requires restart).
 
 ### UE3 & PhysX CPU Optimizations
 - **Input layout caching:** Deduplicates UE3's per-frame `CreateInputLayout` churn (~`2.65 ms/frame` saved even with AA off).
-- **Fast `_CIfmod` & radix particle sort:** Replaces `msvcr90`'s hot `fmod` calls on the x87 path (bit-identical) and swaps `Sort<FParticleOrder>` to a stable radix sort above 64 particles.
-- **Render ring wakeups:** Short 100 us spin-poll on `GRenderCommandBuffer` before sleeping, skipping redundant `SetEvent` kernel calls when the render thread is already awake.
+- **Fast `_CIfmod` & radix particle sort:** Replaces `msvcr90`'s `fmod` with a bit-identical x87 fast path, and `Sort<FParticleOrder>` with a stable radix sort above 64 particles.
+- **Render ring wakeups:** Polls `GRenderCommandBuffer` for 100 us before sleeping, and skips `SetEvent` kernel calls when the render thread is already awake.
 - **Staging-free texture uploads:** Replaces per-mip DX11 staging textures in `FD3D11Texture2D::Lock` with a reused CPU upload buffer (capped at 16 MB idle) + `UpdateSubresource`.
 - **Multithreaded GC walk:** Runs UE3's `UObject` reachability walk across up to 6 worker threads with prefetching.
 - **AVX2 / SSE4.1 PhysX ID search:** Vectorizes `PhysXCore.dll!IDPool::getNewID`'s `O(N)` free-list scan (32 IDs/step on AVX2, 16 on SSE4.1), eliminating 20-30 ms PhysX actor-burst hitches.
-- **Automatic `PoolSize` overflow guard:** `BatmanAC.exe` shifts `BmEngine.ini`'s `PoolSize` left by 20 bits into a signed 32-bit int, so values like `2048` or `4096` (including texture pack launcher presets) wrap negative or to zero and cause heavy texture-creation stalls. Any value outside `1..2000` is automatically clamped in memory to half of available GPU VRAM (`512-1536 MiB`) without editing your ini file.
+- **Automatic `PoolSize` overflow guard:** `BatmanAC.exe` shifts `BmEngine.ini`'s `PoolSize` left by 20 bits into a signed 32-bit int. Values like `2048` or `4096` (including texture pack launcher presets) wrap negative or to zero and cause heavy texture-creation stalls. The mod replaces any value outside `1..2000` in memory with half of the available GPU VRAM (`512-1536 MiB`), without editing the ini file.
 
 ## Settings Quick Reference
 

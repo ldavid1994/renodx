@@ -10,8 +10,7 @@
 #include <cstdint>
 
 // Shared between the add-on (32-bit game process), which records PhysX's CUDA work, and the 64-bit host, which runs it
-// on D3D12 through NVAPI. Use only fixed-width fields, so that both see the same layout.
-// The mapping contains, in this order:
+// on D3D12. Use only fixed-width fields, so that both see the same layout. The mapping contains, in this order:
 // - the header
 // - the command array
 // - the upload arena (host-to-device data and launch parameters)
@@ -69,9 +68,8 @@ enum class RegistrationKind : std::uint32_t {
 };
 
 // One of PhysXCore's CUDA registrations. The registration arena holds header.registration_count of these, every MODULE
-// first, followed by the data they point at. That data is a module's fatbin container, or the device name of a kernel,
-// texture reference or variable (no terminator).
-// Kernels, textures and variables are each numbered in order within their kind. A LAUNCH or TEXTURE_SLOT command's
+// first, followed by the data they point at: a module's fatbin container, or the unterminated device name of any other
+// kind. Kernels, textures and variables are numbered in order within their kind. A LAUNCH or TEXTURE_SLOT command's
 // `registration` is that number.
 struct Registration {
   RegistrationKind kind;
@@ -99,8 +97,8 @@ struct Command {
 };
 static_assert(sizeof(Command) == 56u, "the add-on and the 64-bit host must see the same Command layout");
 
-// What a texture reference reads: `count` elements of `channels` 32-bit values from `device_address`. A fetch outside
-// [0, count) and an unbound reference (count 0) read zeros.
+// Slot of a texture reference: `count` elements of `channels` 32-bit values from `device_address`. A fetch outside [0,
+// count) and an unbound reference (count 0) read zeros.
 struct TextureSlot {
   std::uint32_t device_address;
   std::uint32_t count;
@@ -128,7 +126,7 @@ struct SharedHeader {
   // Written by the host.
   HostState host_state;
   std::int32_t host_error;
-  // Why the host failed, null-terminated.
+  // Failure reason, null-terminated.
   char host_status[128];
   // Batches are numbered from 1. Batch n's ranges are in batches[n % BATCH_RING_SIZE]. The add-on increments
   // kicked_batches after writing a batch. The host increments completed_batches once its downloads are in the arena.

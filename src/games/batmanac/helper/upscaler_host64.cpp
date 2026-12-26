@@ -4,9 +4,8 @@
  */
 
 // 64-bit helper that runs NVIDIA DLAA, or AMD FSR at native resolution, for the 32-bit Batman: Arkham City add-on. The
-// add-on starts it with its process id and shares the inputs and the output as textures on the same adapter. A shared
-// fence orders access to them, and one event is signaled per frame.
-// With "physx" after the process id, it instead runs PhysXCore's CUDA work for the add-on (physx_bridge_host.hpp).
+// add-on passes its process id and shares textures on the same adapter, synchronized by a shared fence. With "physx"
+// after the process id, it runs PhysXCore's CUDA work instead (physx_bridge_host.hpp).
 
 #include <d3d11_4.h>
 #include <d3d12.h>
@@ -150,8 +149,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
     block->dlss_available = 0u;
   };
   block->dlss_available = (dlss_available != 0 ? 1u : 0u);
-  // The game exposure, passed to DLSS instead of using its auto exposure. A scene value of 1 is game white, with no eye
-  // adaptation. 0x3C00 is 1 in half precision.
+  // Exposure passed to DLSS instead of its auto exposure. A scene value of 1 is game white, with no eye adaptation.
+  // 0x3C00 is 1 in half precision.
   ID3D11Texture2D* exposure_texture = nullptr;
   if (block->dlss_available == 0u) {
     give_up_dlss("DLSS is not available on this GPU or driver", ngx_result);
@@ -213,8 +212,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
     write_status(status);
     Log(std::format("{}: {}x{}, generation {}", status, block->width, block->height, block->texture_generation));
   };
-  // Waits for the D3D11 work submitted so far. Returns S_OK when it finished, otherwise the timeout or the error. The
-  // limit is 3 s, so a stall is reported before the add-on gives up after 5 s and ends this host.
+  // Waits up to 3 s for the D3D11 work submitted so far, so a stall is reported before the add-on gives up after 5 s.
+  // Returns S_OK when it finished, otherwise the timeout or the error.
   auto wait_for_d3d11_idle = [&]() {
     const D3D11_QUERY_DESC idle_desc = {.Query = D3D11_QUERY_EVENT};
     ID3D11Query* idle_query = nullptr;
@@ -232,13 +231,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
     }
     return (idle_result == S_FALSE ? HRESULT_FROM_WIN32(WAIT_TIMEOUT) : idle_result);
   };
-  // Tells the add-on that the request's answer is coming. The value after the request's has been signaled or queued.
+  // Publishes the request's answer. Its fence value has already been signaled or queued.
   auto publish = [&]() {
     block->done_value = block->request_value + 1u;
     SetEvent(done_event);
   };
-  // Signals the value after the request's, whether or not the frame succeeded, so the game GPU never waits for a frame
-  // that will not arrive. Returns false when the signal failed, and the host then stops.
+  // Signals the value after the request's, whether or not the frame succeeded, so the game GPU never waits for a
+  // missing frame. Returns false when the signal failed, and the host then stops.
   auto answer = [&]() {
     if (const HRESULT result = context4->Signal(fence, block->request_value + 1u); FAILED(result)) {
       fail("cannot signal the add-on", result);
@@ -339,8 +338,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous_instance, PWSTR comma
     if (new_generation) {
       fsr.CloseShared();
     }
-    // The inputs are complete once the request value is signaled, and every answer after this wait is ordered behind
-    // it. After a failed wait there is no answer, and the host stops.
+    // Wait for the request value before reading the inputs. Every answer after this wait is ordered behind it. After a
+    // failed wait there is no answer, and the host stops.
     if (const HRESULT result = context4->Wait(fence, block->request_value); FAILED(result)) {
       fail("cannot wait for the add-on", result);
       break;

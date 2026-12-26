@@ -33,13 +33,12 @@
 #include "../physx_bridge/bridge_protocol.h"
 #include "./ptx_lifter.hpp"
 
-// Host side of the PhysX bridge. Runs the batches of CUDA work that the add-on records for PhysXCore.dll on a D3D12
-// device.
-// The kernels are PhysXCore's own PTX, lifted to 64-bit addressing and created through NVAPI's cubin shader extension.
-// One buffer mirrors PhysX's device memory.
-// Each batch is one COPY-queue upload, one compute list with every step in add-on call order, and one COPY-queue
-// readback. The list has a UAV barrier before and after each launch, and between transfers whose byte ranges conflict.
-// Texture slots are stored on the CPU. The slot table is written in one copy before launching a kernel that reads it.
+// Host side of the PhysX bridge. Runs the recorded batches of CUDA work on a D3D12 device, with PhysXCore's PTX lifted
+// to 64-bit addressing and created through NVAPI's cubin shader extension.
+// - One buffer mirrors PhysX's device memory.
+// - Each batch is a COPY-queue upload, a compute list with every step in call order, and a COPY-queue readback.
+// - UAV barriers surround each launch and separate transfers with conflicting byte ranges.
+// - The CPU stores the texture slots. One copy writes the slot table before a launch that reads it.
 namespace batmanac::physx_bridge {
 
 namespace internal {
@@ -463,7 +462,7 @@ template <typename FindAdapter>
   // Create at least one slot, since D3D12 does not allow empty buffers.
   const std::size_t texture_slot_count = (std::max<std::size_t>)(textures.size(), 1u);
   const std::uint64_t texture_table_bytes = texture_slot_count * sizeof(TextureSlot);
-  // Room for every table write in one batch. After the first one, each write requires another TEXTURE_SLOT and another
+  // Room for every table write in one batch, since each write after the first needs another TEXTURE_SLOT and another
   // launch.
   constexpr std::uint32_t TEXTURE_TABLE_WRITES = COMMAND_CAPACITY / 2u + 1u;
   if (const HRESULT result = create_buffer(D3D12_HEAP_TYPE_DEFAULT, texture_table_bytes, &texture_table); FAILED(result)) {
@@ -499,9 +498,9 @@ template <typename FindAdapter>
   if (FAILED(buffers_result)) return fail("cannot create the staging buffers", buffers_result);
 
 
-  // Lifts every module with the symbols' device addresses that the add-on read from CUDA. Each texture load path
-  // (LaunchVariant) is lifted once, and the coherent one only when a launch first requests it. Returns the first lift
-  // error, or an empty string.
+  // Lifts every module with the device addresses that the add-on read from CUDA. Each texture load path (LaunchVariant)
+  // is lifted once, the coherent one only when a launch first requests it. Returns the first lift error, or an empty
+  // string.
   std::array<std::vector<std::string>, 2> lifted;
   // Kernels whose lifted PTX reads the texture slot table.
   std::vector<bool> reads_textures(kernels.size());
@@ -677,10 +676,9 @@ template <typename FindAdapter>
   transition({texture_table.Get(), nullptr, nullptr, nullptr}, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
   if (const std::uint64_t cleared = submit(compute_queue.Get(), compute_list.Get(), 0u); cleared == 0u || !wait_for_gpu(cleared)) return device_failure("the texture table clear did not finish");
 
-  // Rounds a launch's dynamic shared bytes up to a few sizes, so launches that differ only in them share one shader. A
-  // kernel only indexes the bytes it requested.
-  // 46 KiB leaves room for the kernel's static shared memory under the 48 KiB per-block limit. A larger request keeps
-  // its exact size.
+  // Rounds a launch's dynamic shared bytes up to a few sizes, so launches that differ only in them share one shader. 46
+  // KiB leaves room for the kernel's static shared memory under the 48 KiB per-block limit. A larger request keeps its
+  // exact size.
   auto shared_bytes_bucket = [](std::uint32_t requested) {
     for (const std::uint32_t bucket : {0u, 16384u, 32768u, 47104u}) {
       if (requested <= bucket) return bucket;
@@ -701,11 +699,8 @@ template <typename FindAdapter>
     return status;
   };
   // Cache of the launch configurations seen during play, one line each: "<module PTX hash> <LaunchVariant> <block x>
-  // <y> <z> <dynamic shared bytes bucket> <kernel>".
-  // Each one is created before the host reports ready, so that its first launch does not stall a frame. The game runs
-  // PhysX on CUDA until then.
-  // A line whose kernel is not registered in a module with that hash is skipped. One that the driver cannot create is
-  // left for its first launch.
+  // <y> <z> <dynamic shared bytes bucket> <kernel>". Create each one before the host reports ready, so its first launch
+  // does not stall a frame. Skip a line whose kernel is not registered in a module with that hash.
   const std::filesystem::path cache_path = host_folder / L"renodx-batmanac-physx-host64.cache";
   const std::uint64_t prewarm_start = GetTickCount64();
   std::uint32_t cache_skipped = 0u;
@@ -1039,7 +1034,7 @@ template <typename FindAdapter>
     running = (exit_code == 0);
   }
 
-  // Every batch has been waited for, so no GPU work uses the shaders anymore.
+  // All batches have completed, so no GPU work uses the shaders anymore.
   for (const auto& [key, shader] : kernel_shaders) {
     destroy_cubin(device.Get(), shader);
   }

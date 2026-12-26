@@ -19,8 +19,8 @@
 #include <thread>
 #include <vector>
 
-// The reachability walk of the UE3 garbage collection on several threads. It clears the unreachable flag of every
-// object the root objects lead to, and nulls references to pending-kill objects, as the engine's walk does.
+// Multithreaded reachability walk of the UE3 garbage collection. Clears the unreachable flag of every object reachable
+// from the root objects and nulls references to pending-kill objects, matching the stock walk.
 namespace batmanac::engine_cpu {
 
 // Object flags, in the low dword.
@@ -72,7 +72,7 @@ enum class ReferenceToken : std::uint8_t {
   SCRIPT_DELEGATE = 7u,
 };
 
-// What the walk needs from the engine.
+// Engine data that the walk reads.
 struct GcEngine {
   // References into this address range are skipped.
   std::uintptr_t permanent_objects_begin;
@@ -108,9 +108,9 @@ class ReachabilityWalker {
     claimed_.resize(object_count);
   }
 
-  // Walks from the root objects until nothing new is reachable. Reserve comes first.
-  // add_referenced_objects(object, objects) runs on the calling thread. It calls the object's AddReferencedObjects and
-  // appends what that function added, whose unreachable flags it has already cleared.
+  // Walks from the root objects until no new object is reachable. Call Reserve first. add_referenced_objects(object,
+  // objects) runs on the calling thread. It calls the object's AddReferencedObjects and appends the added objects,
+  // whose unreachable flags are already cleared.
   template <typename AddReferencedObjects>
   void Walk(const EngineArray<GcObject*>& roots, const GcEngine& engine, const AddReferencedObjects& add_referenced_objects) {
     engine_ = engine;
@@ -128,7 +128,7 @@ class ReachabilityWalker {
           if (poll < POLLS_PER_CLOCK_READ * POLLS_PER_CLOCK_READ) {
             _mm_pause();
           } else {
-            // A worker lost its core in the middle of a chunk.
+            // Yield, since the OS may have preempted a worker in the middle of a chunk.
             std::this_thread::yield();
           }
         }
@@ -146,13 +146,13 @@ class ReachabilityWalker {
 
  private:
   static constexpr std::uint32_t CHUNK_OBJECTS = 128u;
-  // How far ahead objects and references are prefetched.
+  // Prefetch distance of objects and references.
   static constexpr std::size_t OBJECT_PREFETCH_DISTANCE = 8u;
   static constexpr std::uint32_t REFERENCE_PREFETCH_DISTANCE = 16u;
   static constexpr std::size_t MAX_ARRAY_DEPTH = 128u;
   // Marks a wave entry whose AddReferencedObjects has already run.
   static constexpr std::uintptr_t REFERENCES_ADDED = 1u;
-  // How long a worker polls for the next wave before it sleeps.
+  // Time a worker polls for the next wave before it sleeps.
   static constexpr std::chrono::microseconds WORKER_SPIN_TIME{100};
   static constexpr std::int32_t POLLS_PER_CLOCK_READ = 64;
 
@@ -324,8 +324,8 @@ class ReachabilityWalker {
     FlushClaimed(participant);
   }
 
-  // Everything a claimed chunk reads was written before unclaimed_chunks_ was published, also when the claiming thread
-  // slept through earlier waves.
+  // unclaimed_chunks_ is published after all data that a chunk reads. A claim therefore sees that data even on a thread
+  // that slept through earlier waves.
   void WalkUnclaimedChunks(Participant* participant) {
     std::uint32_t unclaimed = unclaimed_chunks_.load(std::memory_order_relaxed);
     while (unclaimed != 0u) {
@@ -374,9 +374,9 @@ class ReachabilityWalker {
   }
 
   GcEngine engine_ = {};
-  // The objects to walk now.
+  // Objects of the current wave.
   std::vector<GcObject*> wave_;
-  // The objects the current wave made reachable, and those whose AddReferencedObjects has to run.
+  // Objects that the current wave made reachable, and those with a pending AddReferencedObjects call.
   std::vector<GcObject*> claimed_;
   std::vector<GcObject*> deferred_;
   alignas(64) std::atomic<std::uint32_t> claimed_count_ = 0u;
@@ -388,7 +388,7 @@ class ReachabilityWalker {
   std::atomic<bool> stopping_ = false;
   // The calling thread's scratch memory comes first, then one per worker.
   std::vector<Participant> participants_;
-  // Last, so that the threads are joined before anything they use is destroyed.
+  // Declare last, so the threads are joined before the data they use is destroyed.
   std::vector<std::jthread> workers_;
 };
 

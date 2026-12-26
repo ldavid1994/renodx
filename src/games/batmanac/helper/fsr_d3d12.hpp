@@ -36,9 +36,9 @@
 
 namespace batmanac::upscaling {
 
-// Runs AMD FSR at native resolution on a dedicated D3D12 device, using the textures and fence shared by the add-on. Its
-// queue waits for the request's fence value, runs FSR and signals the next value, even when FSR could not be recorded.
-// A failure sets `failure` and `failure_code`, and the caller then stops.
+// Runs AMD FSR at native resolution on a dedicated D3D12 device, using the textures and fence shared by the add-on.
+// Each request waits for its fence value and signals the next one, even when FSR could not be recorded. A failure sets
+// `failure` and `failure_code`, and the caller then stops.
 struct FsrUpscaler {
   struct Slot {
     ID3D12CommandAllocator* allocator = nullptr;
@@ -186,8 +186,8 @@ struct FsrUpscaler {
       };
       ffxCreateContextDescUpscale create_desc = {
           .header = {.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, .pNext = &version_desc.header},
-          // Use auto exposure. FSR needs either that or an exposure texture, and its output reverses the exposure.
-          // The depth runs from 0 at the near plane toward 0.999 at infinity (the projection's z, not reversed).
+          // Use auto exposure, since FSR needs either that or an exposure texture. The depth runs from 0 at the near
+          // plane toward 0.999 at infinity (not reversed).
           .flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_DEPTH_INFINITE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE,
           .maxRenderSize = {.width = block.width, .height = block.height},
           .maxUpscaleSize = {.width = block.width, .height = block.height},
@@ -209,8 +209,8 @@ struct FsrUpscaler {
 #endif
   }
 
-  // Processes one request. `evaluated` reports whether FSR ran. Returns false (no answer) when waiting for the request
-  // value or signaling failed. Otherwise the answer is signaled, even when FSR did not run.
+  // Processes one request. `evaluated` reports whether FSR ran. Returns false when waiting for the request value or
+  // signaling the answer failed.
   [[nodiscard]] bool Evaluate(const SharedBlock& block, bool* evaluated) {
     *evaluated = false;
 #if defined(BATMANAC_FSR_SDK)
@@ -247,8 +247,8 @@ struct FsrUpscaler {
           .color = ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::COLOR)], FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .depth = ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::DEPTH)], FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .motionVectors = ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::MOTION_VECTORS)], FFX_API_RESOURCE_STATE_COMPUTE_READ),
-          // Moving meshes without per-object motion, such as a mesh's first frames or a rope whose vertex count
-          // changes. FSR relies on the current frame there instead of reprojecting history with the camera's motion.
+          // Moving meshes without per-object motion, such as a mesh's first frames. FSR favors the current frame there
+          // instead of reprojecting history with the camera's motion.
           .reactive = ffxApiGetResourceDX12(textures[static_cast<std::uint32_t>(SharedTexture::BIAS_CURRENT_COLOR_MASK)], FFX_API_RESOURCE_STATE_COMPUTE_READ),
           // Translucent effects. FSR keeps their history, but clamps it more tightly and does not use its locks.
           .transparencyAndComposition =

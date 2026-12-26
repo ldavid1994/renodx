@@ -40,9 +40,9 @@ enum class SharedTexture : std::uint32_t {
 inline constexpr std::uint32_t SHARED_TEXTURE_COUNT = 6u;
 inline constexpr const wchar_t* SHARED_TEXTURE_NAMES[SHARED_TEXTURE_COUNT] = {L"color", L"depth", L"motion", L"bias", L"output", L"composition"};
 
-// A shared fence orders access to the textures. The add-on signals a request's value (odd) once its inputs are written.
-// The host waits for it on its GPU, evaluates, and signals the next value (even). The GPU queue of the add-on waits for
-// that value before reading the output.
+// A shared fence orders access to the textures. The add-on signals an odd request value once its inputs are written.
+// The host waits for it on the GPU, evaluates, and signals the next (even) value. The add-on's GPU queue waits for that
+// value before reading the output.
 struct SharedBlock {
   std::uint32_t protocol_version;
   // Written by the add-on.
@@ -78,8 +78,8 @@ struct SharedBlock {
   HostState host_state;
   std::int32_t host_error;
   std::uint32_t completed_frame;
-  // 1 while DLSS can run, set before the host is ready. 0 once it cannot (no DLSS on this GPU or driver, or its feature
-  // failed). DLSS requests are then answered without an evaluation, and the add-on switches to FSR.
+  // 1 while DLSS can run, set before the host is ready. 0 without DLSS on this GPU or driver, or after its feature
+  // failed. The host then answers DLSS requests without an evaluation, and the add-on switches to FSR.
   std::uint32_t dlss_available;
   // The value that the host signaled after this frame's work, whether or not it succeeded.
   std::uint64_t done_value;

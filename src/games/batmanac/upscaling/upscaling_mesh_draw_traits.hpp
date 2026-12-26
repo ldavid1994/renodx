@@ -7,7 +7,7 @@
 
 namespace batmanac::upscaling {
 
-// How the engine built and moved the mesh of a draw, known before any D3D11 state is read.
+// Engine state of a draw's mesh, known before any D3D11 state is read.
 struct MeshDrawTraits {
   bool skinned_factory = false;
   // Whether the draw uses a sprite, beam, trail or lens flare vertex factory.
@@ -28,8 +28,8 @@ struct MeshDrawTraits {
   bool in_rope_draw_call = false;
 };
 
-// Whether a mesh looks exactly as it did in the last player render, so that the camera's motion is right for it.
-// Mesh particles and rope draw calls return false even when they hold still, because their draws are also recorded.
+// Returns whether a mesh is unchanged since the last player render, so the camera's motion is correct for it. Mesh
+// particles and rope draw calls always return false, because their draws are also recorded.
 [[nodiscard]] constexpr bool StaysInPlace(const MeshDrawTraits& traits) {
   if (traits.skinned_factory || traits.mesh_particle || traits.cpu_built || traits.in_rope_draw_call || traits.shader_animated) return false;
   return !traits.reads_object_transform || (!traits.apex_chunks && !traits.moved);

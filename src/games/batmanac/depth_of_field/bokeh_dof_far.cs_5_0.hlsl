@@ -38,11 +38,11 @@ void main(uint3 group: SV_GroupID, uint3 id: SV_DispatchThreadID) {
       float4 blended = 0.f;
       [branch]
       if (radii.w >= radii.y * SAME_SURFACE_RATIO) {
-        // Every far surface in reach is blurred about as much, so there is nothing to sort.
+        // All far surfaces in reach have a similar blur, so skip the sort.
         blended = GatherSurfaces(id.xy, max_radius, radii.y, radii.w, radius, false).same;
       } else {
-        // Blend nearer surfaces over farther ones by opacity. A light then shows on a nearer surface only where that
-        // surface's own blur lets it through, and no blur is cut at an outline.
+        // Blend nearer surfaces over farther ones by opacity. A light then shows on a nearer surface only as far as
+        // that surface's blur lets it through, and no blur is cut at an outline.
         const Surfaces surfaces = GatherSurfaces(id.xy, max_radius, radii.y, radii.w, radius, true);
         // The prefilter fades lightly blurred surfaces. Undo that for the pixel's own surface, since it still hides the
         // ones behind it.

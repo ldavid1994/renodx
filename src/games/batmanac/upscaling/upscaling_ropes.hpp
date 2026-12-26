@@ -176,8 +176,7 @@ static bool SameRenderPoint(std::span<const std::byte> point, const RenderPoint&
 }
 
 // Stores a fill's record under the render data it built, replacing any record of earlier render data at the same
-// address. Adds a leaf tree component's latest restructure. Without a record, rebuilding from the render data finds
-// none and its draws keep the mask.
+// address. Adds a leaf tree component's latest restructure. Without a record, the build's draws fall back to the mask.
 static void KeepRopeFill(std::uintptr_t render_data, std::uintptr_t leaf_tree_component, RopeFill* fill) {
   const std::unique_lock lock(rope_fills.mutex);
   fill->serial = ++rope_fills.serial;
@@ -223,8 +222,8 @@ static bool FillFreesRenderData(const void* component) {
   return scene_info == nullptr || EngineField<const void*>(scene_info, SCENE_INFO_PROXY_FIELD) == nullptr;
 }
 
-// Records that a leaf, node or capsule was freed. A later object at the same address is not the one that an existing
-// build's key refers to.
+// Records that a leaf, node or capsule was freed, so an existing build's key no longer matches a later object at its
+// address.
 static void NoteRopeFree(const void* object) {
   const std::unique_lock lock(rope_fills.mutex);
   rope_fills.freed.insert_or_assign(reinterpret_cast<std::uintptr_t>(object), ++rope_fills.serial);
@@ -352,9 +351,8 @@ static std::uint32_t __fastcall OnCheckEndAttachment(void* physics, void*) {
 }
 
 // The RRope2 render updater's refresh. The physics updater's calculation, the end connections and the render offsets
-// write the render points. The capacity shrink afterwards does not change them.
-// The render offsets' copies take the key of the point they copy (the append and insert hooks). An end point was moved
-// by its offset if its bytes differ from before the offsets.
+// write the render points. The append and insert hooks give each offset copy the key of the point it copies. An end
+// point whose bytes changed was moved by its offset.
 static std::uint32_t __fastcall OnRefreshRenderPoints(void* updater, void*, float delta_time) {
   open_render_point_refresh = OpenRenderPointRefresh{.updater = reinterpret_cast<std::uintptr_t>(updater)};
   const std::uint32_t refreshed = refresh_render_points_trampoline(updater, delta_time);
@@ -424,10 +422,9 @@ static std::uintptr_t __fastcall OnFinaliseBasePhysics(void* physics, void*) {
   return finalise_base_physics_trampoline(physics);
 }
 
-// The end connections inside a refresh. If no hooked calculation ran, the points are the previous refresh's (no physics
-// updater), come from an unhooked calculation (points already exist), or come from the connections alone.
-// Each append adds its connection's key (the append hook). An end point was overwritten by its connection if its bytes
-// at the exit differ from its bytes after the appends. A single point is both ends.
+// The end connections inside a refresh. Without a hooked calculation, the points are the previous refresh's, an
+// unhooked calculation's or the connections' alone. The append hook adds each connection's key. An end point whose
+// bytes changed after the appends was overwritten by its connection. A single point is both ends.
 static void __fastcall OnAddEndConnections(void* updater, void*) {
   if (!open_render_point_refresh.has_value() || open_render_point_refresh->updater != reinterpret_cast<std::uintptr_t>(updater)) {
     add_end_connections_trampoline(updater);
@@ -479,9 +476,9 @@ static void __fastcall OnAddEndConnections(void* updater, void*) {
   }
 }
 
-// A render point appended inside a refresh, identified by its return offset. It is an end connection's point (end 1 or
-// 2), one of the two points of a rope from the connections alone, or the render offsets' copy of the last point, which
-// keeps that point's key.
+// A render point appended inside a refresh, identified by its return offset: an end connection's point, one of the two
+// points of a rope from the connections alone, or the render offsets' copy of the last point, which keeps that point's
+// key.
 static std::uintptr_t __fastcall OnAddRenderPoint(void* render_points, void*, const void* point) {
   const std::uintptr_t index = add_render_point_trampoline(render_points, point);
   if (!open_render_point_refresh.has_value()) return index;
@@ -543,10 +540,9 @@ static float* __fastcall OnSpoolGetPosition(void* spooled_effect, void*, float* 
   return spool_get_position_trampoline(spooled_effect, out, position, rotation, s, w);
 }
 
-// AddSpooledEffect inside the node array fill. When it replaces the fill's render data, the output points are input
-// point 0, then per segment i its sub-points (the GetPosition records) and input point i, up to the last input point. A
-// single input point produces two copies, with the second one tagged.
-// Output that does not match the records in that order keeps the mask.
+// AddSpooledEffect inside the node array fill. Its output is input point 0, then per segment its sub-points (the
+// GetPosition records) and input point, up to the last input point. A single input point produces two copies, with the
+// second one tagged. Output that does not match the records in that order falls back to the mask.
 static void* __fastcall OnAddSpooledEffect(void* spooled_effect, void*, void* render_data, float ratio, float strength, std::int32_t* previous_size) {
   // A spooled output replaces the input, which AddSpooledEffect frees.
   auto forget_freed_input = [&](const void* output) {
@@ -714,10 +710,9 @@ static std::uintptr_t __fastcall OnRopeAddTransform(void* renderer, void*, const
 }
 
 // A rope proxy's draw. With the cached-draw flag clear on entry, it rebuilds the proxy's mesh builder from its render
-// data (a new build). With the flag set, it draws the builder's last build again. Each draw copies the builder's
-// vertices and indices unchanged into new buffers and draws them with the identity LocalToWorld.
-// On a rebuild, save the render data's points, take its fill's record, and look up each point in the previous build by
-// key.
+// data. Otherwise it draws the last build again. Each draw copies the builder's vertices and indices unchanged into new
+// buffers and uses the identity LocalToWorld. On a rebuild, save the points, take the fill's record, and look up each
+// point in the previous build by key.
 static void __fastcall OnRopeDrawDynamicElements(void* proxy, void*, void* pdi, void* view, std::uint32_t group, std::uint32_t flags) {
   const bool cached = EngineField<std::uint8_t>(proxy, ROPE_CACHED_DRAW_FIELD) != 0u;
   const bool player_view = render_bracket.render == SceneRender::PLAYER && reinterpret_cast<std::uintptr_t>(view) == resolve_state.player_view;
@@ -832,8 +827,8 @@ __declspec(naked) static void __cdecl RopeSegmentLength(const float*, const floa
   }
 }
 
-// Matches a player-view rope draw's build against the one last render drew: cached, rebuilt, or the miss that keeps its
-// mask. For a rebuilt draw, returns that build's vertices at last frame's positions. Returns null when there are none.
+// Matches a player-view rope draw's build against the one last render drew: cached, rebuilt or missed. For a rebuilt
+// draw, returns that build's vertices at last frame's positions. Returns null when there are none.
 [[nodiscard]] __declspec(noinline) static const std::vector<std::byte>* RebuiltRopeVertices(MarkedDraw* marked) {
   const auto builds = resolve_state.rope_builds.find(rope_draw_call.proxy);
   assert(builds != resolve_state.rope_builds.end() && "a rope draw call keeps its proxy's builds until it returns");
@@ -855,10 +850,9 @@ __declspec(naked) static void __cdecl RopeSegmentLength(const float*, const floa
   } else if (LastRenderHistoryLost()) {
     marked->rope_rebuild_miss = RopeRebuildMiss::OTHER;
   } else if (build.last_frame_vertices.empty()) {
-    // The rings cover the mesh builder's vertices in order, and each one is at points of the build.
     // Build last frame's ring from the previous build's points, the same way the rebuild made this ring from this
-    // build's points. Then move each vertex with it: transform its offset from the ring's position by the inverse of
-    // the ring's matrix, then by the rows of last frame's ring.
+    // build's points. Then transform each vertex's offset from the ring's position by the inverse of the ring's matrix
+    // and by the rows of last frame's ring. The rings cover the mesh builder's vertices in order.
     assert(previous.build + 1u == build.build && "a build matched by key keeps the build before it");
     const auto* rope_builder = reinterpret_cast<const std::byte*>(rope_draw_call.proxy) + ROPE_BUILDER_FIELD;
     const auto* builder_vertices = EngineField<const std::byte*>(rope_builder, MESH_BUILDER_VERTICES_FIELD);

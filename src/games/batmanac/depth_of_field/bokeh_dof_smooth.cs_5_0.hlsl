@@ -52,8 +52,8 @@ void main(uint3 group: SV_GroupID, uint3 id: SV_DispatchThreadID) {
     }
     [branch]
     if (-radii.x > BOKEH_SHARP_RADIUS) {
-      // Where the near layer spreads over other surfaces, the pixel has no near blur of its own. It then takes the full
-      // width, which fades to the own blur's width as that blur appears.
+      // Where the near layer spreads over other surfaces, the pixel has no near blur. Use the full width there, and
+      // fade to the pixel's width as its near blur appears.
       smooth_near[id.xy] = SampleTent(near_texture, center, texel_size, max(TentWidth(own_radii.y), 1.f - BokehBlend(own_radii.y)));
     }
   }

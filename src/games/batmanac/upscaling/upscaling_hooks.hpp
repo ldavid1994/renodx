@@ -119,8 +119,7 @@ static void* __fastcall OnConstructShaderState(void* state, void*, std::uintptr_
   return constructed;
 }
 
-// A vertex shader created later at this address would find the held states in the cache, so release them before the
-// cache's next lookup.
+// Release the held states before the next cache lookup, which could match them to a new vertex shader at this address.
 static void __fastcall OnDestroyVertexShader(void* shader, void*) {
   RunAtBoundary("out of memory releasing held bound shader states", [&]() {
     const std::unique_lock lock(shared_shader_states.mutex);
@@ -320,8 +319,7 @@ static void UninstallEngineHooks() {
       set_parent_command_trampoline = nullptr;
       material_resolution_writer_trampolines = {};
       {
-        // Without the release hook, a stamped resource's address would keep its entry. Without the writer hooks, a
-        // stamp would miss later writes.
+        // Clear the stamps, since releases and writes that happen while unhooked would leave stale ones.
         const std::unique_lock lock(proxy_material_records.mutex);
         proxy_material_records.written_renders.clear();
         proxy_material_records.resolution_stamps.clear();
@@ -341,8 +339,8 @@ static void UninstallEngineHooks() {
       release_render_resource_trampoline = nullptr;
       destroy_shader_map_trampoline = nullptr;
       {
-        // Instances and data destroyed while unhooked would leave their spawn serials and pairings to a later object at
-        // the same address.
+        // Clear the records, since objects destroyed while unhooked would leave theirs to a later object at the same
+        // address.
         const std::unique_lock lock(mesh_particles.mutex);
         mesh_particles.instance_spawns.clear();
         mesh_particles.emitter_datas.clear();
@@ -376,8 +374,8 @@ static void UninstallEngineHooks() {
       slerp_quat = nullptr;
       quat_rotation_translation_matrix = nullptr;
       {
-        // Frees and restructures that happen while unhooked are missed, so a cached key could match a later object at
-        // the same address.
+        // Clear the records, since a free or restructure missed while unhooked could match a cached key to a later
+        // object at the same address.
         const std::unique_lock lock(rope_fills.mutex);
         rope_fills.fills.clear();
         rope_fills.freed.clear();
@@ -484,7 +482,7 @@ static void UninstallEngineHooks() {
   }
 }
 
-// Installs each hook once. A hook can outlive a device whose teardown failed to remove it. Returns false when a
+// Installs each hook once, since a hook can outlive a device whose teardown failed to remove it. Returns false when a
 // required hook cannot be installed. Anti-aliasing is then off, and the caller removes the hooks that were installed.
 [[nodiscard]] static bool InstallEngineHooks(reshade::api::device* device) {
   if (scene_view_trampoline != nullptr && draw_mesh_trampoline != nullptr && init_views_trampoline != nullptr && post_process_runner_trampoline != nullptr

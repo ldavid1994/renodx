@@ -1,9 +1,7 @@
-// GT-VBAO's main pass, with GTVBAO_SLICE_COUNT slices of GTVBAO_STEPS_PER_SIDE steps on each side.
-// It uses XeGTAO's slices, steps, noise and depth-mip sampling, but replaces the horizon search with a visibility
-// bitmask (Therrien, Levesque, Gilet 2023, "Screen Space Indirect Lighting with Visibility Bitmask").
-// The bitmask has 32 sectors, uniform in angle across the hemisphere around the projected normal. A sample occludes the
-// sectors between its front point and a point one thickness behind it along the view ray. A slice's visibility is its
-// unoccluded share.
+// GT-VBAO's main pass, with GTVBAO_SLICE_COUNT slices of GTVBAO_STEPS_PER_SIDE steps on each side. Replaces XeGTAO's
+// horizon search with a 32-sector visibility bitmask (Therrien, Levesque, Gilet 2023, "Screen Space Indirect Lighting
+// with Visibility Bitmask"). Each sample occludes the sectors between its front point and a point one thickness behind
+// it along the view ray.
 
 #include "./gtvbao_common.hlsli"
 #include "../cortao/cortao_depth_normal.hlsli"
@@ -22,10 +20,8 @@ float2 SpatioTemporalNoise(uint2 pixel, uint temporal_index) {
   return frac(0.5f + index * float2(0.75487766624669276005f, 0.5698402909980532659114f));
 }
 
-// Returns the sectors between two angles from the view vector, with the hemisphere centered on the projected normal's
-// angle. A sector counts when the range covers at least half of it.
-// For a range of half a sector or more, those are exactly the sectors between its ends, rounded outwards at ties. A
-// shorter range covers half of none.
+// Returns the sectors between two angles from the view vector, over the hemisphere centered on the projected normal's
+// angle. A sector counts when the range covers at least half of it, so a range shorter than half a sector sets none.
 uint OccludedSectors(float first_angle, float second_angle, float normal_angle) {
   const float2 sector_range = saturate((float2(min(first_angle, second_angle), max(first_angle, second_angle)) - normal_angle + XE_GTAO_PI_HALF) / XE_GTAO_PI) * GTVBAO_SECTOR_COUNT;
   if (sector_range.y - sector_range.x < 0.5f) return 0u;
@@ -99,17 +95,16 @@ void main(uint2 pixel : SV_DispatchThreadID) {
         if (any(uint2(sample_pixel) >= uint2(consts.ViewportSize))) continue;
         const float side_sign = (side_index == 0u ? 1.f : -1.f);
         const float2 sample_screen_position = (float2(sample_pixel) + 0.5f) * consts.ViewportPixelSize;
-        // Mip m contains floor(size / 2^m) blocks of 2^m pixels, starting at the top left. Normalized coordinates drift
-        // off those blocks when the size is not a multiple of 2^m, so address them directly.
-        // Use the nearest mip, as point mip filtering selects it, or a finer one for a partial block at the right or
-        // bottom edge.
+        // Mip m holds floor(size / 2^m) blocks of 2^m pixels from the top left. Normalized coordinates drift off those
+        // blocks when the size is not a multiple of 2^m, so address texels directly. Use a finer mip for a partial
+        // block at the right or bottom edge.
         uint level = uint(mip + 0.5f);
         [loop]
         while (level > 0u && any((sample_pixel >> level) >= (int2(consts.ViewportSize) >> level))) --level;
         const float sample_z = view_depth.Load(int3(sample_pixel >> level, level));
         const float3 front_position = XeGTAO_ComputeViewspacePosition(sample_screen_position, sample_z, consts);
-        // A point on or below the tangent plane occludes nothing. After the snap, a point of the same flat surface can
-        // be off the slice, and would otherwise measure above the hemisphere's edge and set sectors.
+        // A point on or below the tangent plane occludes nothing. Snapping can move a point of the same flat surface
+        // off the slice, where it would otherwise set sectors.
         if (dot(front_position - center_position, view_normal) <= 0.f) continue;
         const float3 back_position = front_position - thickness * view_vector;
         // Use exact angles, since XeGTAO_FastACos's error alone sets sectors on a flat surface. Clamp because rounding
